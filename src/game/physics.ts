@@ -1,0 +1,317 @@
+import { createOrdersForDay, TOWN_A, TOWN_B, TOWN_C } from './alchemy';
+import type { AabbCollider, DeliveryOrder } from './types';
+
+export { TOWN_A, TOWN_B, TOWN_C };
+export const WORLD_RADIUS = 102;
+export const PLAYER_RADIUS = 0.45;
+export const PLAYER_EYE_HEIGHT = 1.68;
+export const WALK_SPEED = 5.4;
+export const SPRINT_SPEED = 8.6;
+export const JUMP_VELOCITY = 6.8;
+export const GRAVITY = 18.5;
+export const COYOTE_TIME = 0.11;
+export const JUMP_BUFFER_TIME = 0.12;
+
+export const CABIN_CENTER = { x: 0, z: 0 };
+export const PIER_CENTER = { x: 0, z: 14 };
+
+export interface PlayerBodyState {
+  x: number;
+  y: number;
+  z: number;
+  vx: number;
+  vy: number;
+  vz: number;
+  yaw: number;
+  pitch: number;
+  grounded: boolean;
+  coyoteTimer: number;
+  jumpBufferTimer: number;
+  walkDistance: number;
+  isMounted: boolean;
+}
+
+export interface MoveInput {
+  forward: number; // -1..1
+  strafe: number; // -1..1
+  sprint: boolean;
+  jumpJustPressed: boolean;
+  jumpHeld: boolean;
+  ascend: number; // -1..1 for dragonfly flight
+  sprintBoostActive?: boolean;
+  dragonflySpeedMult?: number;
+  dragonflyAgilityMult?: number;
+}
+
+/**
+ * Deterministic terrain heightfield.
+ * Keeps the cabin clearing (r < 12), pier, and all 3 4-block towns flat so foundations sit flush.
+ */
+export function groundHeightAt(x: number, z: number): number {
+  const dCabin = Math.hypot(x - CABIN_CENTER.x, z - CABIN_CENTER.z);
+  const dPier = Math.hypot(x - PIER_CENTER.x, z - PIER_CENTER.z);
+  const dTownA = Math.hypot(x - TOWN_A.x, z - TOWN_A.z);
+  const dTownB = Math.hypot(x - TOWN_B.x, z - TOWN_B.z);
+  const dTownC = Math.hypot(x - TOWN_C.x, z - TOWN_C.z);
+
+  // Smooth clearing plateaus around key landmarks
+  const cabinFlat = smoothstep(8.5, 17.0, dCabin);
+  const pierFlat = smoothstep(5.0, 12.0, dPier);
+  const townAFlat = smoothstep(16.0, 26.0, dTownA);
+  const townBFlat = smoothstep(16.0, 26.0, dTownB);
+  const townCFlat = smoothstep(16.0, 26.0, dTownC);
+  const flatness = cabinFlat * pierFlat * townAFlat * townBFlat * townCFlat;
+
+  // Gentle rolling low-poly forest hills + rim elevation beyond playable zone
+  const rolling =
+    Math.sin(x * 0.08) * Math.cos(z * 0.08) * 1.45 +
+    Math.sin(x * 0.19 + 1.2) * Math.sin(z * 0.16) * 0.55;
+
+  const distOrigin = Math.hypot(x, z);
+  const rimLift = Math.max(0, distOrigin - 78) * 0.35;
+
+  return Math.max(0, rolling * flatness + rimLift);
+}
+
+function smoothstep(edge0: number, edge1: number, x: number): number {
+  const t = Math.max(0, Math.min(1, (x - edge0) / (edge1 - edge0)));
+  return t * t * (3 - 2 * t);
+}
+
+function addModularTownBlockColliders(
+  out: AabbCollider[],
+  cx: number,
+  cz: number
+) {
+  // 4 city blocks arranged around +/-5.2m..10.6m leaving 6.4m wide intersecting streets & central plaza
+  const blocks: Array<[number, number, number, number]> = [
+    [-10.6, -4.4, -10.6, -4.4], // NW block
+    [4.4, 10.6, -10.6, -4.4], // NE block
+    [-10.6, -4.4, 4.4, 10.6], // SW block (Shop 1 booth fronts at x~-4.2, z~4.5)
+    [4.4, 10.6, 4.4, 10.6], // SE block (Shop 2 booth fronts at x~4.2, z~4.5)
+  ];
+  for (const [minX, maxX, minZ, maxZ] of blocks) {
+    out.push({
+      minX: cx + minX,
+      maxX: cx + maxX,
+      minZ: cz + minZ,
+      maxZ: cz + maxZ,
+      maxY: 5.5,
+    });
+  }
+}
+
+export function createStaticColliders(): AabbCollider[] {
+  // Cabin is 7m wide (-3.5..3.5), 7m deep (-3.5..3.5), with an open 2.8m wide front doorway at +Z (-1.4..1.4)
+  const colliders: AabbCollider[] = [
+    // Cabin back wall
+    { minX: -3.7, maxX: 3.7, minZ: -3.7, maxZ: -3.2, maxY: 4.0 },
+    // Cabin left wall
+    { minX: -3.7, maxX: -3.2, minZ: -3.7, maxZ: 3.7, maxY: 4.0 },
+    // Cabin right wall
+    { minX: 3.2, maxX: 3.7, minZ: -3.7, maxZ: 3.7, maxY: 4.0 },
+    // Cabin front-left wall (leaves doorway open from x=-1.4 to x=+1.4)
+    { minX: -3.7, maxX: -1.35, minZ: 3.2, maxZ: 3.7, maxY: 4.0 },
+    // Cabin front-right wall
+    { minX: 1.35, maxX: 3.7, minZ: 3.2, maxZ: 3.7, maxY: 4.0 },
+    // Interior workbench (left-back)
+    { minX: -3.1, maxX: -1.5, minZ: -2.9, maxZ: -1.7, maxY: 1.2 },
+    // Interior oil tank (right-back)
+    { minX: 1.7, maxX: 3.1, minZ: -2.9, maxZ: -1.7, maxY: 1.4 },
+    // Interior bed (left-front corner)
+    { minX: -3.1, maxX: -1.7, minZ: 0.4, maxZ: 2.5, maxY: 0.8 },
+    // Interior packing station workbench (right-front corner)
+    { minX: 1.75, maxX: 3.15, minZ: 0.4, maxZ: 2.2, maxY: 1.25 },
+  ];
+
+  addModularTownBlockColliders(colliders, TOWN_A.x, TOWN_A.z);
+  addModularTownBlockColliders(colliders, TOWN_B.x, TOWN_B.z);
+  addModularTownBlockColliders(colliders, TOWN_C.x, TOWN_C.z);
+
+  return colliders;
+}
+
+export function resolveHorizontalCollision(
+  x: number,
+  y: number,
+  z: number,
+  radius: number,
+  colliders: AabbCollider[]
+): { x: number; z: number } {
+  let outX = x;
+  let outZ = z;
+
+  for (const box of colliders) {
+    if (y >= box.maxY) continue;
+    const closestX = Math.max(box.minX, Math.min(outX, box.maxX));
+    const closestZ = Math.max(box.minZ, Math.min(outZ, box.maxZ));
+    const dx = outX - closestX;
+    const dz = outZ - closestZ;
+    const distSq = dx * dx + dz * dz;
+
+    if (distSq < radius * radius) {
+      const dist = Math.sqrt(distSq);
+      if (dist > 0.0001) {
+        const push = radius - dist;
+        outX += (dx / dist) * push;
+        outZ += (dz / dist) * push;
+      } else {
+        // Inside AABB: push out along nearest edge
+        const leftPen = Math.abs(outX - box.minX);
+        const rightPen = Math.abs(box.maxX - outX);
+        const topPen = Math.abs(outZ - box.minZ);
+        const botPen = Math.abs(box.maxZ - outZ);
+        const minPen = Math.min(leftPen, rightPen, topPen, botPen);
+        if (minPen === leftPen) outX = box.minX - radius;
+        else if (minPen === rightPen) outX = box.maxX + radius;
+        else if (minPen === topPen) outZ = box.minZ - radius;
+        else outZ = box.maxZ + radius;
+      }
+    }
+  }
+
+  // Clamp inside natural perimeter radius
+  const r = Math.hypot(outX, outZ);
+  const maxPlayable = WORLD_RADIUS - 6;
+  if (r > maxPlayable) {
+    const scale = maxPlayable / r;
+    outX *= scale;
+    outZ *= scale;
+  }
+
+  return { x: outX, z: outZ };
+}
+
+export function stepPlayerMovement(
+  body: PlayerBodyState,
+  input: MoveInput,
+  dt: number,
+  colliders: AabbCollider[],
+  stamina: number
+): { stamina: number; jumped: boolean; landed: boolean } {
+  const clampedDt = Math.min(dt, 0.05);
+
+  if (body.isMounted) {
+    // Dragonfly flight kinematics: responsive glide + altitude control + Oficina da Libélula upgrades
+    const speedUpgrade = input.dragonflySpeedMult ?? 1;
+    const agilityUpgrade = input.dragonflyAgilityMult ?? 1;
+    const flySpeed = (input.sprint ? 16.5 : 11.2) * speedUpgrade;
+    const sinYaw = Math.sin(body.yaw);
+    const cosYaw = Math.cos(body.yaw);
+
+    // Forward vector is (-sinYaw, -cosYaw) in Three.js standard YXZ camera space
+    const wishX = -sinYaw * input.forward + cosYaw * input.strafe;
+    const wishZ = -cosYaw * input.forward - sinYaw * input.strafe;
+    const wishLen = Math.hypot(wishX, wishZ);
+    const nx = wishLen > 0.001 ? wishX / wishLen : 0;
+    const nz = wishLen > 0.001 ? wishZ / wishLen : 0;
+
+    const dampFactor = 1 - Math.exp(-6.5 * agilityUpgrade * clampedDt);
+    body.vx += (nx * flySpeed - body.vx) * dampFactor;
+    body.vz += (nz * flySpeed - body.vz) * dampFactor;
+
+    const targetVy = input.ascend * 7.5 * agilityUpgrade;
+    body.vy += (targetVy - body.vy) * (1 - Math.exp(-7.0 * agilityUpgrade * clampedDt));
+
+    const nextX = body.x + body.vx * clampedDt;
+    const nextZ = body.z + body.vz * clampedDt;
+    const resolved = resolveHorizontalCollision(nextX, body.y, nextZ, 0.95, colliders);
+    body.x = resolved.x;
+    body.z = resolved.z;
+
+    const ground = groundHeightAt(body.x, body.z);
+    body.y = Math.max(ground + 0.9, Math.min(26, body.y + body.vy * clampedDt));
+    body.grounded = false;
+    body.walkDistance += Math.hypot(body.vx, body.vz) * clampedDt;
+    return { stamina, jumped: false, landed: false };
+  }
+
+  // On-foot FPP physics
+  const wantsMove = Math.abs(input.forward) > 0.01 || Math.abs(input.strafe) > 0.01;
+  const boostActive = Boolean(input.sprintBoostActive);
+  const canSprint = (input.sprint || boostActive) && wantsMove && (stamina > 4 || boostActive);
+  const speed = canSprint ? SPRINT_SPEED * (boostActive ? 1.38 : 1) : WALK_SPEED;
+
+  let nextStamina = stamina;
+  if (boostActive) {
+    nextStamina = 100;
+  } else if (canSprint) {
+    nextStamina = Math.max(0, stamina - 22 * clampedDt);
+  } else {
+    nextStamina = Math.min(100, stamina + 16 * clampedDt);
+  }
+
+  const sinYaw = Math.sin(body.yaw);
+  const cosYaw = Math.cos(body.yaw);
+  const wishX = -sinYaw * input.forward + cosYaw * input.strafe;
+  const wishZ = -cosYaw * input.forward - sinYaw * input.strafe;
+  const wishLen = Math.hypot(wishX, wishZ);
+  const nx = wishLen > 0.001 ? wishX / wishLen : 0;
+  const nz = wishLen > 0.001 ? wishZ / wishLen : 0;
+
+  const accel = body.grounded ? 14 : 6;
+  const damp = 1 - Math.exp(-accel * clampedDt);
+  body.vx += (nx * speed - body.vx) * damp;
+  body.vz += (nz * speed - body.vz) * damp;
+
+  // Coyote time & jump buffer
+  if (body.grounded) {
+    body.coyoteTimer = COYOTE_TIME;
+  } else {
+    body.coyoteTimer = Math.max(0, body.coyoteTimer - clampedDt);
+  }
+
+  if (input.jumpJustPressed) {
+    body.jumpBufferTimer = JUMP_BUFFER_TIME;
+  } else {
+    body.jumpBufferTimer = Math.max(0, body.jumpBufferTimer - clampedDt);
+  }
+
+  let jumped = false;
+  if (body.jumpBufferTimer > 0 && body.coyoteTimer > 0) {
+    body.vy = JUMP_VELOCITY;
+    body.grounded = false;
+    body.coyoteTimer = 0;
+    body.jumpBufferTimer = 0;
+    jumped = true;
+  }
+
+  // Variable jump cut on early release
+  if (!input.jumpHeld && body.vy > 2.0) {
+    body.vy *= Math.pow(0.45, clampedDt * 12);
+  }
+
+  body.vy -= GRAVITY * clampedDt;
+
+  const prevGrounded = body.grounded;
+  const nextX = body.x + body.vx * clampedDt;
+  const nextZ = body.z + body.vz * clampedDt;
+  const resolved = resolveHorizontalCollision(nextX, body.y, nextZ, PLAYER_RADIUS, colliders);
+  body.x = resolved.x;
+  body.z = resolved.z;
+
+  const floorY = groundHeightAt(body.x, body.z);
+  body.y += body.vy * clampedDt;
+
+  let landed = false;
+  if (body.y <= floorY) {
+    body.y = floorY;
+    if (!prevGrounded && body.vy < -3.0) {
+      landed = true;
+    }
+    body.vy = 0;
+    body.grounded = true;
+  } else {
+    body.grounded = false;
+  }
+
+  if (body.grounded) {
+    body.walkDistance += Math.hypot(body.vx, body.vz) * clampedDt;
+  }
+
+  return { stamina: nextStamina, jumped, landed };
+}
+
+export function createInitialDeliveries(day = 1): DeliveryOrder[] {
+  return createOrdersForDay(day);
+}

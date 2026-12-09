@@ -1,0 +1,281 @@
+import type {
+  DeliveryOrder,
+  IngredientId,
+  IngredientInventory,
+  OrderTag,
+  PackedBoxInventory,
+  PlantIngredientId,
+  PlantSeedInventory,
+  PotionId,
+  PotionInventory,
+  TownId,
+} from './types';
+
+export interface IngredientMeta {
+  id: IngredientId;
+  name: string;
+  shortHint: string;
+  accentHex: string;
+}
+
+export const PLANT_IDS: PlantIngredientId[] = [
+  'flor_orvalho',
+  'cogumelo_vidro',
+  'folha_cinza',
+];
+
+export const INGREDIENT_LIST: IngredientMeta[] = [
+  {
+    id: 'flor_orvalho',
+    name: 'Flor-de-Orvalho',
+    shortHint: 'Canteiro azulado / Floresta',
+    accentHex: '#68d8ff',
+  },
+  {
+    id: 'cogumelo_vidro',
+    name: 'Cogumelo Vidro',
+    shortHint: 'Canteiro violeta / Floresta',
+    accentHex: '#b97cff',
+  },
+  {
+    id: 'folha_cinza',
+    name: 'Folha de Cinza',
+    shortHint: 'Canteiro prateado / Floresta',
+    accentHex: '#a4d4b4',
+  },
+  {
+    id: 'oleo_luminoso',
+    name: 'Óleo Luminoso',
+    shortHint: 'Besouro-Lanterna',
+    accentHex: '#ffb347',
+  },
+  {
+    id: 'resina',
+    name: 'Resina de Musgo',
+    shortHint: 'Sapo-de-Musgo',
+    accentHex: '#7ad975',
+  },
+];
+
+export const INGREDIENT_NAMES: Record<IngredientId, string> = {
+  flor_orvalho: 'Flor-de-Orvalho',
+  cogumelo_vidro: 'Cogumelo Vidro',
+  folha_cinza: 'Folha de Cinza',
+  oleo_luminoso: 'Óleo Luminoso',
+  resina: 'Resina de Musgo',
+};
+
+export const POTION_NAMES: Record<PotionId, string> = {
+  elixir_orvalho: 'Elixir de Orvalho',
+  tonico_nevoa: 'Tônico de Névoa',
+  essencia_cinzas: 'Essência de Cinzas',
+};
+
+export interface CraftResult {
+  kind: 'order_potion' | 'lantern_oil' | 'field_tonic';
+  title: string;
+  description: string;
+  potionId?: PotionId;
+  oilGain?: number;
+  oilFlaskGain?: number;
+  healthPotionGain?: number;
+}
+
+export function createEmptyIngredients(): IngredientInventory {
+  return {
+    flor_orvalho: 0,
+    cogumelo_vidro: 0,
+    folha_cinza: 0,
+    oleo_luminoso: 0,
+    resina: 0,
+  };
+}
+
+export function createEmptySeeds(): PlantSeedInventory {
+  return {
+    flor_orvalho: 0,
+    cogumelo_vidro: 0,
+    folha_cinza: 0,
+  };
+}
+
+export function createEmptyPotions(): PotionInventory {
+  return {
+    elixir_orvalho: 0,
+    tonico_nevoa: 0,
+    essencia_cinzas: 0,
+  };
+}
+
+export function createEmptyPackedBoxes(): PackedBoxInventory {
+  return {
+    mushroom_skylight: 0,
+    mirror_bridge: 0,
+    willow_root: 0,
+  };
+}
+
+export function getPackedBoxLabel(townName: string): string {
+  return `Caixa Embalada [${townName}]`;
+}
+
+export function packPotionIntoBox(
+  order: DeliveryOrder,
+  craftedPotions: PotionInventory,
+  packedBoxes: PackedBoxInventory
+): {
+  ok: boolean;
+  craftedPotions: PotionInventory;
+  packedBoxes: PackedBoxInventory;
+  message: string;
+} {
+  if (craftedPotions[order.potionId] <= 0) {
+    return {
+      ok: false,
+      craftedPotions,
+      packedBoxes,
+      message: `Falta preparar ${order.potionName} solta no Caldeirão antes de embalar.`,
+    };
+  }
+  const nextPotions: PotionInventory = {
+    ...craftedPotions,
+    [order.potionId]: craftedPotions[order.potionId] - 1,
+  };
+  const nextBoxes: PackedBoxInventory = {
+    ...packedBoxes,
+    [order.townId]: packedBoxes[order.townId] + 1,
+  };
+  return {
+    ok: true,
+    craftedPotions: nextPotions,
+    packedBoxes: nextBoxes,
+    message: `${getPackedBoxLabel(order.townName)} lacrada com palha, barbante e cera!`,
+  };
+}
+
+export function previewCraft(a: IngredientId, b: IngredientId): CraftResult {
+  const pair = [a, b].sort().join('+');
+
+  if (pair === 'cogumelo_vidro+flor_orvalho') {
+    return {
+      kind: 'order_potion',
+      potionId: 'elixir_orvalho',
+      title: 'Elixir de Orvalho (Solto)',
+      description: 'Encomenda da Clarabóia dos Cogumelos — embale antes de entregar',
+    };
+  }
+  if (pair === 'cogumelo_vidro+folha_cinza') {
+    return {
+      kind: 'order_potion',
+      potionId: 'tonico_nevoa',
+      title: 'Tônico de Névoa (Solto)',
+      description: "Encomenda de Ponte do Espelho d'Água — embale antes de entregar",
+    };
+  }
+  if (pair === 'flor_orvalho+folha_cinza') {
+    return {
+      kind: 'order_potion',
+      potionId: 'essencia_cinzas',
+      title: 'Essência de Cinzas (Solta)',
+      description: 'Encomenda da Raiz Oca do Salgueiro — embale antes de entregar',
+    };
+  }
+  if (pair === 'oleo_luminoso+resina') {
+    return {
+      kind: 'lantern_oil',
+      oilGain: 30,
+      oilFlaskGain: 2,
+      title: 'Frascos de Óleo Solar',
+      description: '+2 frascos de óleo [R] e +30% no lampião',
+    };
+  }
+  if (a === 'oleo_luminoso' || b === 'oleo_luminoso') {
+    return {
+      kind: 'lantern_oil',
+      oilGain: 20,
+      oilFlaskGain: 1,
+      title: 'Frasco de Óleo Luminoso',
+      description: '+1 frasco de óleo [R] e +20% no lampião',
+    };
+  }
+  if (a === 'resina' || b === 'resina') {
+    return {
+      kind: 'field_tonic',
+      healthPotionGain: 1,
+      title: 'Poção de Viagem',
+      description: '+1 frasco de cura [Q] na mochila',
+    };
+  }
+
+  return {
+    kind: 'field_tonic',
+    oilGain: 20,
+    healthPotionGain: 1,
+    title: 'Extrato Puro de Ervas',
+    description: '+1 frasco de cura [Q] e +20% óleo',
+  };
+}
+
+export const TOWN_A = { x: -46, z: 54 };
+export const TOWN_B = { x: 50, z: 62 };
+export const TOWN_C = { x: 2, z: 76 };
+
+export const TOWN_NAMES: Record<TownId, string> = {
+  mushroom_skylight: 'Clarabóia dos Cogumelos',
+  mirror_bridge: "Ponte do Espelho d'Água",
+  willow_root: 'Raiz Oca do Salgueiro',
+};
+
+const RECIPIENTS_A = ['Boticária Elara', 'Esporólogo Milo', 'Guardião Ivo'];
+const RECIPIENTS_B = ['Faroleiro Orin', 'Barqueira Selene', 'Vidraceiro Bram'];
+const RECIPIENTS_C = ['Tecelã Nori', 'Escultor Tarek', 'Vigia Lira'];
+const TAG_POOL: OrderTag[] = ['frasco frágil', 'entrega urgente', 'receita pura', 'selo noturno'];
+
+export function createOrdersForDay(day: number, startingOrderNumber?: number): DeliveryOrder[] {
+  const idx = Math.max(0, day - 1);
+  const baseOrder = startingOrderNumber ?? idx * 3 + 1;
+  return [
+    {
+      id: 'order-moss',
+      orderNumber: baseOrder,
+      townId: 'mushroom_skylight',
+      townName: TOWN_NAMES.mushroom_skylight,
+      recipient: RECIPIENTS_A[idx % RECIPIENTS_A.length],
+      potionId: 'elixir_orvalho',
+      potionName: POTION_NAMES.elixir_orvalho,
+      recipeLabel: 'Flor-de-Orvalho + Cogumelo Vidro',
+      tag: TAG_POOL[idx % TAG_POOL.length],
+      x: TOWN_A.x,
+      z: TOWN_A.z - 1.5,
+      delivered: false,
+    },
+    {
+      id: 'order-violet',
+      orderNumber: baseOrder + 1,
+      townId: 'mirror_bridge',
+      townName: TOWN_NAMES.mirror_bridge,
+      recipient: RECIPIENTS_B[idx % RECIPIENTS_B.length],
+      potionId: 'tonico_nevoa',
+      potionName: POTION_NAMES.tonico_nevoa,
+      recipeLabel: 'Cogumelo Vidro + Folha de Cinza',
+      tag: TAG_POOL[(idx + 1) % TAG_POOL.length],
+      x: TOWN_B.x,
+      z: TOWN_B.z - 1.5,
+      delivered: false,
+    },
+    {
+      id: 'order-ash',
+      orderNumber: baseOrder + 2,
+      townId: 'willow_root',
+      townName: TOWN_NAMES.willow_root,
+      recipient: RECIPIENTS_C[idx % RECIPIENTS_C.length],
+      potionId: 'essencia_cinzas',
+      potionName: POTION_NAMES.essencia_cinzas,
+      recipeLabel: 'Flor-de-Orvalho + Folha de Cinza',
+      tag: TAG_POOL[(idx + 2) % TAG_POOL.length],
+      x: TOWN_C.x,
+      z: TOWN_C.z - 1.5,
+      delivered: false,
+    },
+  ];
+}

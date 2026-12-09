@@ -1,0 +1,167 @@
+import { useEffect, useRef, useState } from 'react';
+import { CabinStationModal } from './components/CabinStationModal';
+import { GameHud } from './components/GameHud';
+import { GameModals } from './components/GameModals';
+import { TitleScreen } from './components/TitleScreen';
+import { TownDialogueModal } from './components/TownDialogueModal';
+import {
+  createEmptyIngredients,
+  createEmptyPackedBoxes,
+  createEmptyPotions,
+  createEmptySeeds,
+  createOrdersForDay,
+} from './game/alchemy';
+import { VesperaEngine } from './game/engine';
+import { createInitialGardenBeds } from './game/garden';
+import { START_HOUR } from './game/timeCycle';
+import { createInitialConsumables, createInitialUpgrades } from './game/townCatalog';
+import type { HudSnapshot } from './game/types';
+
+const INITIAL_HUD: HudSnapshot = {
+  mode: 'title',
+  outcome: 'none',
+  activeStation: 'none',
+  activeBedId: null,
+  activeDialogue: null,
+  day: 1,
+  hourFloat: START_HOUR,
+  clockText: '13:30',
+  phase: 'Tarde',
+  health: 100,
+  maxHealth: 100,
+  stamina: 100,
+  maxStamina: 100,
+  lanternOil: 100,
+  maxLanternOil: 100,
+  lanternMode: 'strong',
+  lanternEmber: false,
+  oilFlasks: 2,
+  potionsCarried: 1,
+  maxPotions: 4,
+  barkCoins: 35,
+  upgrades: createInitialUpgrades(),
+  consumables: createInitialConsumables(),
+  sprintBoostTimer: 0,
+  ingredients: createEmptyIngredients(),
+  seeds: createEmptySeeds(),
+  craftedPotions: createEmptyPotions(),
+  packedBoxes: createEmptyPackedBoxes(),
+  hasWateringCan: false,
+  gardenBeds: createInitialGardenBeds(),
+  leftHandItem: 'none',
+  isMounted: false,
+  isPointerLocked: false,
+  nightEscalation: 0,
+  inCrossroadsFog: false,
+  playerX: 0,
+  playerZ: 0,
+  playerYaw: Math.PI,
+  altitude: 0,
+  currentDeliveryNumber: 1,
+  deliveries: createOrdersForDay(1, 1),
+  activePrompt: null,
+  toastMessage: null,
+  settings: {
+    headBobEnabled: true,
+    ps1JitterEnabled: true,
+    muted: false,
+  },
+  score: 0,
+  bestScore: 0,
+};
+
+export default function App() {
+  const canvasMountRef = useRef<HTMLDivElement | null>(null);
+  const engineRef = useRef<VesperaEngine | null>(null);
+  const [hud, setHud] = useState<HudSnapshot>(INITIAL_HUD);
+
+  useEffect(() => {
+    const mount = canvasMountRef.current;
+    if (!mount) return;
+    const params = new URLSearchParams(window.location.search);
+    const autostart = params.get('autostart') === '1';
+
+    const engine = new VesperaEngine(
+      mount,
+      (snap) => {
+        setHud(snap);
+      },
+      autostart
+    );
+    engineRef.current = engine;
+
+    return () => {
+      engine.dispose();
+      engineRef.current = null;
+    };
+  }, []);
+
+  return (
+    <main className="relative h-screen w-screen overflow-hidden bg-[#070b17]">
+      <div
+        ref={canvasMountRef}
+        className="absolute inset-0 h-full w-full"
+        aria-label="Mundo 3D de Vespera"
+      />
+
+      <div
+        className="ps1-scanlines pointer-events-none fixed inset-0 z-[5] opacity-20"
+        aria-hidden="true"
+      />
+
+      {hud.mode === 'title' && (
+        <TitleScreen
+          bestScore={hud.bestScore}
+          onStart={() => engineRef.current?.startNewGame()}
+        />
+      )}
+
+      {hud.mode === 'playing' && (
+        <GameHud
+          hud={hud}
+          onTogglePause={() => engineRef.current?.togglePause()}
+          onToggleMute={() => engineRef.current?.toggleMute()}
+          onToggleHeadBob={() => engineRef.current?.toggleHeadBob()}
+          onEquipLeftHand={(item) => engineRef.current?.equipLeftHand(item)}
+          onToggleLanternMode={() => engineRef.current?.toggleLanternMode()}
+          onUseOilFlask={() => engineRef.current?.useOilFlask()}
+          onUseSoundFlask={() => engineRef.current?.useSoundFlask()}
+          onUseFairySweet={() => engineRef.current?.useFairySweet()}
+          onUseSprintTonic={() => engineRef.current?.useSprintTonic()}
+          onRequestLock={() => engineRef.current?.requestPointerLock()}
+        />
+      )}
+
+      {hud.mode === 'playing' && hud.activeStation !== 'none' && (
+        <CabinStationModal
+          hud={hud}
+          onClose={() => engineRef.current?.closeStationModal()}
+          onCraft={(a, b) => engineRef.current?.craftInCauldron(a, b)}
+          onPackOrder={(orderId) => engineRef.current?.packOrderBox(orderId)}
+          onPlantSeed={(seedId) => engineRef.current?.plantSeedInActiveBed(seedId)}
+        />
+      )}
+
+      {hud.mode === 'playing' && hud.activeDialogue !== null && (
+        <TownDialogueModal
+          hud={hud}
+          onClose={() => engineRef.current?.closeDialogueModal()}
+          onBuyOffer={(shopId, offerId) => engineRef.current?.buyShopOffer(shopId, offerId)}
+          onConfirmDelivery={() => engineRef.current?.confirmRecipientDelivery()}
+        />
+      )}
+
+      {(hud.mode === 'paused' || hud.mode === 'gameover') && (
+        <GameModals
+          hud={hud}
+          onResume={() => engineRef.current?.resumeGame()}
+          onRestartDay={() => engineRef.current?.startNewGame()}
+          onNextDay={() => engineRef.current?.startNextDay()}
+          onReturnTitle={() => engineRef.current?.returnToTitle()}
+          onToggleHeadBob={() => engineRef.current?.toggleHeadBob()}
+          onTogglePs1Jitter={() => engineRef.current?.togglePs1Jitter()}
+        />
+      )}
+    </main>
+  );
+}

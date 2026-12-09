@@ -1,0 +1,8 @@
+{
+  "name": "Vespera: Entregas de Lampião",
+  "description": "Jogo 3D em primeira pessoa com estética low-poly retrô estilo PS1, lampião dinâmico, ciclo de dia e noite e entregas montado em uma libélula gigante.",
+  "requestFramePermissions": [],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}

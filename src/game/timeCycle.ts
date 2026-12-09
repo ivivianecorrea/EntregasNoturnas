@@ -1,0 +1,216 @@
+import type { TimePhase } from './types';
+
+export interface AtmosphereState {
+  phase: TimePhase;
+  skyHex: number;
+  fogHex: number;
+  fogDensity: number;
+  fogNear: number;
+  fogFar: number;
+  sunColorHex: number;
+  sunIntensity: number;
+  hemiSkyHex: number;
+  hemiGroundHex: number;
+  hemiIntensity: number;
+  lanternWarmth: number;
+  starAlpha: number;
+  sunElevationRad: number;
+  isDragonflyReady: boolean;
+  canSleep: boolean;
+}
+
+export const START_HOUR = 13.5; // 13:30 - Inicio da Tarde
+export const DUSK_HOUR = 17.5; // 17:30 - Anoitecer
+export const NIGHT_HOUR = 19.5; // 19:30 - Noite
+export const DAWN_HOUR = 3.0; // 03:00 - Madrugada
+export const DAY_HOURS = 24;
+
+// 1 game hour = 32 real seconds -> full day-night cycle feels atmospheric yet playable
+export const GAME_HOURS_PER_SECOND = 1 / 32;
+
+export function normalizeHour(hour: number): number {
+  const mod = hour % DAY_HOURS;
+  return mod < 0 ? mod + DAY_HOURS : mod;
+}
+
+export function getTimePhase(hourFloat: number): TimePhase {
+  const h = normalizeHour(hourFloat);
+  if (h >= 12.0 && h < 17.5) return 'Tarde';
+  if (h >= 17.5 && h < 19.5) return 'Anoitecer';
+  if (h >= 19.5 || h < 3.0) return 'Noite';
+  return 'Madrugada';
+}
+
+export function formatClock(hourFloat: number): string {
+  const h = normalizeHour(hourFloat);
+  const wholeHours = Math.floor(h);
+  const minutes = Math.floor((h - wholeHours) * 60);
+  return `${String(wholeHours).padStart(2, '0')}:${String(minutes).padStart(2, '0')}`;
+}
+
+export function isDragonflyFlightWindow(hourFloat: number): boolean {
+  const phase = getTimePhase(hourFloat);
+  return phase === 'Anoitecer' || phase === 'Noite' || phase === 'Madrugada';
+}
+
+export function canPlayerSleep(hourFloat: number): boolean {
+  const h = normalizeHour(hourFloat);
+  // Late night or early morning (22:00 through 08:00)
+  return h >= 22.0 || h < 8.0;
+}
+
+function lerpColorHex(hexA: number, hexB: number, t: number): number {
+  const clamped = Math.max(0, Math.min(1, t));
+  const rA = (hexA >> 16) & 0xff;
+  const gA = (hexA >> 8) & 0xff;
+  const bA = hexA & 0xff;
+  const rB = (hexB >> 16) & 0xff;
+  const gB = (hexB >> 8) & 0xff;
+  const bB = hexB & 0xff;
+  const r = Math.round(rA + (rB - rA) * clamped);
+  const g = Math.round(gA + (gB - gA) * clamped);
+  const b = Math.round(bA + (bB - bA) * clamped);
+  return (r << 16) | (g << 8) | b;
+}
+
+function lerp(a: number, b: number, t: number): number {
+  const c = Math.max(0, Math.min(1, t));
+  return a + (b - a) * c;
+}
+
+interface PhasePalette {
+  skyHex: number;
+  fogHex: number;
+  fogDensity: number;
+  fogNear: number;
+  fogFar: number;
+  sunColorHex: number;
+  sunIntensity: number;
+  hemiSkyHex: number;
+  hemiGroundHex: number;
+  hemiIntensity: number;
+  lanternWarmth: number;
+  starAlpha: number;
+}
+
+// Golden late-afternoon warmth contrasting into deep blue, purple, and moss-green night
+const TARDE_PALETTE: PhasePalette = {
+  skyHex: 0x695443,
+  fogHex: 0x735b46,
+  fogDensity: 0.019,
+  fogNear: 15,
+  fogFar: 62,
+  sunColorHex: 0xffc673,
+  sunIntensity: 1.5,
+  hemiSkyHex: 0xb8966e,
+  hemiGroundHex: 0x2f3b26,
+  hemiIntensity: 0.72,
+  lanternWarmth: 0.65,
+  starAlpha: 0.0,
+};
+
+const ANOITECER_PALETTE: PhasePalette = {
+  skyHex: 0x1e1636,
+  fogHex: 0x241a3f,
+  fogDensity: 0.036,
+  fogNear: 10,
+  fogFar: 46,
+  sunColorHex: 0xd97354,
+  sunIntensity: 0.55,
+  hemiSkyHex: 0x4b3b75,
+  hemiGroundHex: 0x16241c,
+  hemiIntensity: 0.45,
+  lanternWarmth: 1.05,
+  starAlpha: 0.45,
+};
+
+const NOITE_PALETTE: PhasePalette = {
+  skyHex: 0x090e21,
+  fogHex: 0x12152e,
+  fogDensity: 0.048,
+  fogNear: 7.5,
+  fogFar: 36,
+  sunColorHex: 0x5c75b8,
+  sunIntensity: 0.34,
+  hemiSkyHex: 0x222c59,
+  hemiGroundHex: 0x0d1b16,
+  hemiIntensity: 0.34,
+  lanternWarmth: 1.35,
+  starAlpha: 1.0,
+};
+
+const MADRUGADA_PALETTE: PhasePalette = {
+  skyHex: 0x131d33,
+  fogHex: 0x1b253d,
+  fogDensity: 0.044,
+  fogNear: 8.5,
+  fogFar: 40,
+  sunColorHex: 0x7e96bd,
+  sunIntensity: 0.44,
+  hemiSkyHex: 0x394b70,
+  hemiGroundHex: 0x162620,
+  hemiIntensity: 0.42,
+  lanternWarmth: 1.15,
+  starAlpha: 0.65,
+};
+
+function blendPalette(a: PhasePalette, b: PhasePalette, t: number): PhasePalette {
+  return {
+    skyHex: lerpColorHex(a.skyHex, b.skyHex, t),
+    fogHex: lerpColorHex(a.fogHex, b.fogHex, t),
+    fogDensity: lerp(a.fogDensity, b.fogDensity, t),
+    fogNear: lerp(a.fogNear, b.fogNear, t),
+    fogFar: lerp(a.fogFar, b.fogFar, t),
+    sunColorHex: lerpColorHex(a.sunColorHex, b.sunColorHex, t),
+    sunIntensity: lerp(a.sunIntensity, b.sunIntensity, t),
+    hemiSkyHex: lerpColorHex(a.hemiSkyHex, b.hemiSkyHex, t),
+    hemiGroundHex: lerpColorHex(a.hemiGroundHex, b.hemiGroundHex, t),
+    hemiIntensity: lerp(a.hemiIntensity, b.hemiIntensity, t),
+    lanternWarmth: lerp(a.lanternWarmth, b.lanternWarmth, t),
+    starAlpha: lerp(a.starAlpha, b.starAlpha, t),
+  };
+}
+
+export function computeAtmosphere(hourFloat: number): AtmosphereState {
+  const h = normalizeHour(hourFloat);
+  const phase = getTimePhase(h);
+
+  let pal: PhasePalette;
+  if (h >= 12.0 && h < 17.0) {
+    pal = TARDE_PALETTE;
+  } else if (h >= 17.0 && h < 18.5) {
+    pal = blendPalette(TARDE_PALETTE, ANOITECER_PALETTE, (h - 17.0) / 1.5);
+  } else if (h >= 18.5 && h < 20.5) {
+    pal = blendPalette(ANOITECER_PALETTE, NOITE_PALETTE, (h - 18.5) / 2.0);
+  } else if (h >= 20.5 || h < 2.5) {
+    pal = NOITE_PALETTE;
+  } else if (h >= 2.5 && h < 5.5) {
+    pal = blendPalette(NOITE_PALETTE, MADRUGADA_PALETTE, (h - 2.5) / 3.0);
+  } else {
+    pal = blendPalette(MADRUGADA_PALETTE, TARDE_PALETTE, (h - 5.5) / 6.5);
+  }
+
+  // Sun/moon elevation angle across 24h cycle
+  const sunElevationRad = ((h - 6) / 24) * Math.PI * 2;
+
+  return {
+    phase,
+    ...pal,
+    sunElevationRad,
+    isDragonflyReady: isDragonflyFlightWindow(h),
+    canSleep: canPlayerSleep(h),
+  };
+}
+
+export function advanceGameHour(hourFloat: number, dtSeconds: number, rate = GAME_HOURS_PER_SECOND): {
+  hourFloat: number;
+  wrappedDay: boolean;
+} {
+  const prev = normalizeHour(hourFloat);
+  const nextRaw = prev + dtSeconds * rate;
+  const wrappedDay = nextRaw >= DAY_HOURS;
+  return {
+    hourFloat: normalizeHour(nextRaw),
+    wrappedDay,
+  };
+}

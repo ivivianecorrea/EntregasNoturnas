@@ -1,0 +1,202 @@
+export type TimePhase = 'Tarde' | 'Anoitecer' | 'Noite' | 'Madrugada';
+
+export type LeftHandItem = 'none' | 'potion' | 'list' | 'map' | 'watering_can';
+
+export type LanternMode = 'strong' | 'low' | 'off';
+
+export type MonsterArchetype =
+  | 'moss_statue'
+  | 'dew_tracker'
+  | 'thorn_runner'
+  | 'magpie_fairy';
+
+export type TownId = 'mushroom_skylight' | 'mirror_bridge' | 'willow_root';
+
+export type ShopId =
+  | 'lantern_atelier'
+  | 'pocket_warehouse'
+  | 'flask_cork_shop'
+  | 'map_stall'
+  | 'travel_apothecary'
+  | 'dragonfly_workshop';
+
+export type GameMode = 'title' | 'playing' | 'paused' | 'gameover';
+
+export type GameOutcome = 'none' | 'day_complete' | 'oil_depleted' | 'forest_lost';
+
+export type PlantIngredientId = 'flor_orvalho' | 'cogumelo_vidro' | 'folha_cinza';
+
+export type IngredientId =
+  | PlantIngredientId
+  | 'oleo_luminoso'
+  | 'resina';
+
+export type PotionId =
+  | 'elixir_orvalho'
+  | 'tonico_nevoa'
+  | 'essencia_cinzas';
+
+export type OrderTag = 'frasco frágil' | 'entrega urgente' | 'receita pura' | 'selo noturno';
+
+export type IngredientInventory = Record<IngredientId, number>;
+export type PlantSeedInventory = Record<PlantIngredientId, number>;
+export type PotionInventory = Record<PotionId, number>;
+export type PackedBoxInventory = Record<TownId, number>;
+
+export type PlantBedStage = 'empty' | 'planted_dry' | 'growing' | 'ready';
+
+export interface GardenBedStatus {
+  id: string;
+  stage: PlantBedStage;
+  ingredientId: PlantIngredientId | null;
+  watered: boolean;
+  nightsRemaining: number;
+}
+
+export interface DeliveryOrder {
+  id: string;
+  orderNumber: number;
+  townId: TownId;
+  townName: string;
+  recipient: string;
+  potionId: PotionId;
+  potionName: string;
+  recipeLabel: string;
+  tag: OrderTag;
+  x: number;
+  z: number;
+  delivered: boolean;
+}
+
+export interface PlayerUpgrades {
+  lanternLevel: number; // Ateliê de Lanternas: 0..2 (+capacidade e economia de óleo)
+  bagLevel: number; // Armazém de Bolsos: 0..2 (+slots e proteção a frasco frágil)
+  fragileSeals: number; // Loja de Frascos e Rolhas: lacres resistentes acumuláveis
+  mapShortcutsUnlocked: boolean; // Banca de Mapas: marca atalhos no mapa e bosque
+  dragonflySpeedLevel: number; // Oficina da Libélula: 0..2 (+velocidade de voo)
+  dragonflyAgilityLevel: number; // Oficina da Libélula: 0..2 (+agilidade de pouso/decolagem)
+}
+
+export interface SpecialConsumables {
+  soundFlasks: number; // Frasco de Suspiro/Som [G]
+  fairySweets: number; // Doces para distrair Fadas-Gralha [T]
+  sprintTonics: number; // Tônico de Corrida [V]
+}
+
+export interface AabbCollider {
+  minX: number;
+  maxX: number;
+  minZ: number;
+  maxZ: number;
+  maxY: number;
+  minY?: number;
+}
+
+export type InteractableKind =
+  | 'plant_bed'
+  | 'wild_plant'
+  | 'watering_can'
+  | 'critter'
+  | 'order_board'
+  | 'cauldron'
+  | 'packing_station'
+  | 'oil_barrel'
+  | 'bed'
+  | 'dragonfly'
+  | 'delivery_box'
+  | 'shop_counter'
+  | 'signpost';
+
+export interface InteractableInfo {
+  id: string;
+  kind: InteractableKind;
+  label: string;
+  hint: string;
+  x: number;
+  y: number;
+  z: number;
+  radius: number;
+  ingredientId?: IngredientId;
+  shopId?: ShopId;
+  townId?: TownId;
+}
+
+export interface GameSettings {
+  headBobEnabled: boolean;
+  ps1JitterEnabled: boolean;
+  muted: boolean;
+}
+
+export type ActiveStationModal =
+  | 'none'
+  | 'order_board'
+  | 'cauldron'
+  | 'packing_station'
+  | 'plant_bed';
+
+export type ActiveDialogue =
+  | {
+      kind: 'shop';
+      shopId: ShopId;
+      townName: string;
+      shopName: string;
+      keeperName: string;
+      greeting: string;
+    }
+  | {
+      kind: 'recipient';
+      orderId: string;
+      townName: string;
+      recipientName: string;
+      greeting: string;
+      deliveredLine: string;
+    };
+
+export interface HudSnapshot {
+  mode: GameMode;
+  outcome: GameOutcome;
+  activeStation: ActiveStationModal;
+  activeBedId: string | null;
+  activeDialogue: ActiveDialogue | null;
+  day: number;
+  hourFloat: number;
+  clockText: string;
+  phase: TimePhase;
+  health: number;
+  maxHealth: number;
+  stamina: number;
+  maxStamina: number;
+  lanternOil: number;
+  maxLanternOil: number;
+  lanternMode: LanternMode;
+  lanternEmber: boolean;
+  oilFlasks: number;
+  potionsCarried: number;
+  maxPotions: number;
+  barkCoins: number;
+  upgrades: PlayerUpgrades;
+  consumables: SpecialConsumables;
+  sprintBoostTimer: number;
+  ingredients: IngredientInventory;
+  seeds: PlantSeedInventory;
+  craftedPotions: PotionInventory;
+  packedBoxes: PackedBoxInventory;
+  hasWateringCan: boolean;
+  gardenBeds: GardenBedStatus[];
+  leftHandItem: LeftHandItem;
+  isMounted: boolean;
+  isPointerLocked: boolean;
+  nightEscalation: number;
+  inCrossroadsFog: boolean;
+  playerX: number;
+  playerZ: number;
+  playerYaw: number;
+  altitude: number;
+  currentDeliveryNumber: number;
+  deliveries: DeliveryOrder[];
+  activePrompt: { label: string; hint: string; available: boolean } | null;
+  toastMessage: string | null;
+  settings: GameSettings;
+  score: number;
+  bestScore: number;
+}
