@@ -1,12 +1,14 @@
 import React from 'react';
-import type { HudSnapshot, LeftHandItem } from '../game/types';
+import type { HudSnapshot } from '../game/types';
 
 interface GameHudProps {
   hud: HudSnapshot;
   onTogglePause: () => void;
   onToggleMute: () => void;
   onToggleHeadBob: () => void;
-  onEquipLeftHand: (item: LeftHandItem) => void;
+  onToggleOverlay: (overlay: 'list' | 'map') => void;
+  onToggleCarryBox: () => void;
+  onUseHealingPotion: () => void;
   onToggleLanternMode: () => void;
   onUseOilFlask: () => void;
   onUseSoundFlask: () => void;
@@ -19,10 +21,10 @@ const PhaseIcon: React.FC<{ phase: HudSnapshot['phase'] }> = ({ phase }) => {
   if (phase === 'Tarde') {
     return (
       <svg viewBox="0 0 24 24" className="h-5 w-5 shrink-0" aria-hidden="true">
-        <circle cx="12" cy="12" r="5" fill="#f2b866" stroke="#090d1a" strokeWidth="1.5" />
+        <circle cx="12" cy="12" r="5" fill="#d9872b" stroke="#2b1b0e" strokeWidth="1.5" />
         <path
           d="M12 2v3M12 19v3M2 12h3M19 12h3M4.9 4.9l2.1 2.1M17 17l2.1 2.1M19.1 4.9L17 7M7 17l-2.1 2.1"
-          stroke="#f2b866"
+          stroke="#8a4b14"
           strokeWidth="1.6"
           strokeLinecap="round"
         />
@@ -33,8 +35,8 @@ const PhaseIcon: React.FC<{ phase: HudSnapshot['phase'] }> = ({ phase }) => {
     <svg viewBox="0 0 24 24" className="h-5 w-5 shrink-0" aria-hidden="true">
       <path
         d="M15.5 3.5a8.5 8.5 0 1 0 5 14.5 7 7 0 0 1-5-14.5Z"
-        fill={phase === 'Anoitecer' ? '#e08b67' : '#a4b9ff'}
-        stroke="#090d1a"
+        fill={phase === 'Anoitecer' ? '#b84c27' : '#3a4a6e'}
+        stroke="#2b1b0e"
         strokeWidth="1.5"
       />
     </svg>
@@ -46,7 +48,9 @@ export const GameHud: React.FC<GameHudProps> = ({
   onTogglePause,
   onToggleMute,
   onToggleHeadBob,
-  onEquipLeftHand,
+  onToggleOverlay,
+  onToggleCarryBox,
+  onUseHealingPotion,
   onToggleLanternMode,
   onUseOilFlask,
   onUseSoundFlask,
@@ -54,8 +58,19 @@ export const GameHud: React.FC<GameHudProps> = ({
   onUseSprintTonic,
   onRequestLock,
 }) => {
-  const deliveredCount = hud.deliveries.filter((d) => d.delivered).length;
-  const modalOpen = hud.activeStation !== 'none' || hud.activeDialogue !== null;
+  const openOrdersCount = hud.deliveries.filter((d) => !d.delivered).length;
+  const totalIngredients = Object.values(hud.ingredients).reduce((a, b) => a + b, 0);
+  const totalPackedBoxes = Object.values(hud.packedBoxes).reduce((a, b) => a + b, 0);
+  const activeContract = hud.activeContractOrderId
+    ? hud.deliveries.find((d) => d.id === hud.activeContractOrderId && !d.delivered) ?? null
+    : null;
+  const activeParcelOrder = hud.activeParcelTownId
+    ? hud.deliveries.find((d) => d.townId === hud.activeParcelTownId)
+    : null;
+  const modalOpen =
+    hud.activeStation !== 'none' ||
+    hud.activeDialogue !== null ||
+    hud.activeOverlay !== 'none';
   const oilPct = Math.round((hud.lanternOil / Math.max(1, hud.maxLanternOil)) * 100);
   const lanternLabel = hud.lanternEmber
     ? 'Brasa no Pavio'
@@ -67,45 +82,98 @@ export const GameHud: React.FC<GameHudProps> = ({
 
   return (
     <div className="pointer-events-none fixed inset-0 z-10 flex flex-col justify-between p-4 sm:p-5">
-      {/* Subtle low-health peripheral frame */}
-      {hud.health < 45 && (
+      {/* Pulsing dark-crimson border & vignette when dragged into the dark forest or low health */}
+      {(hud.isBeingDragged || hud.dragIntensity > 0.05) && (
         <div
-          className="pointer-events-none fixed inset-0 border-4 border-[#c93e53]/60"
+          className="vignette-drag-pulse pointer-events-none fixed inset-0 z-20"
           aria-hidden="true"
         />
+      )}
+      {!hud.isBeingDragged && hud.health < 45 && (
+        <div
+          className="vignette-low-health pointer-events-none fixed inset-0 border-4 border-[#a6261d]/70"
+          aria-hidden="true"
+        />
+      )}
+      {hud.isBeingDragged && (
+        <div className="pointer-events-none fixed inset-x-0 top-16 z-30 flex justify-center px-4">
+          <div className="wood-frame w-full max-w-md p-2">
+            <div className="parchment-sheet px-4 py-3">
+              <div className="flex items-center justify-between gap-2 font-mono-tabular text-sm font-bold text-[#751812]">
+                <span>{(hud.dragMonsterName ?? 'Criatura').toUpperCase()} AGARROU VOCÊ!</span>
+                <span>{Math.round(Math.min(100, Math.max(0, hud.struggleProgress * 100)))}%</span>
+              </div>
+              <div className="mt-1 text-center text-base font-bold text-[#2b1b0e]">
+                [Aperte E repetidamente para se soltar]
+              </div>
+              <div className="parchment-bar-track mt-2 grid grid-cols-[repeat(16,minmax(0,1fr))] gap-0.5 p-1">
+                {Array.from({ length: 16 }).map((_, segIdx) => {
+                  const filled = hud.struggleProgress * 16 > segIdx;
+                  return (
+                    <div
+                      key={segIdx}
+                      className={`h-3 ${
+                        filled
+                          ? hud.struggleProgress > 0.7
+                            ? 'bg-[#2a7a42]'
+                            : 'bg-[#b8601c]'
+                          : 'bg-[#2e1c0f]'
+                      }`}
+                    />
+                  );
+                })}
+              </div>
+              <div className="mt-1 text-center text-xs font-bold text-[#52351b]">
+                (ou Espaço · Luz Forte [F] ajuda a resistir)
+              </div>
+            </div>
+          </div>
+        </div>
       )}
 
       {/* TOP BAR CLUSTER */}
       <div className="flex items-start justify-between gap-4">
-        {/* Top-Left: Day, Time Cycle & Objective */}
-        <div className="max-w-xs border border-[#374263] bg-[#0b1020]/85 px-3.5 py-2.5">
+        {/* Top-Left: Day, Time Cycle & Active Contract Parchment Note */}
+        <div className="parchment-sheet max-w-xs px-4 py-3">
           <div className="flex items-center gap-2.5">
             <PhaseIcon phase={hud.phase} />
             <div>
               <div className="flex items-baseline gap-2">
-                <span className="font-mono-tabular text-lg font-bold leading-none text-[#f2eadb]">
+                <span className="font-mono-tabular text-xl font-bold leading-none text-[#2b1b0e]">
                   {hud.clockText}
                 </span>
-                <span className="text-xs font-semibold tracking-wide text-[#e09d4c]">
+                <span className="font-display text-sm font-extrabold tracking-wide text-[#753912]">
                   {hud.phase}
                 </span>
               </div>
-              <div className="mt-1 font-mono-tabular text-[11px] text-[#9aa5c4]">
+              <div className="mt-1 font-mono-tabular text-xs font-bold text-[#52351b]">
                 Dia {hud.day} · {hud.isMounted ? `Em Voo (${hud.altitude}m)` : 'A Pé'}
               </div>
             </div>
           </div>
-          <div className="mt-2 border-t border-[#26304a] pt-1.5 text-[11px] leading-snug text-[#d4cfc3]">
-            {hud.phase === 'Tarde'
-              ? `Entrega ${hud.currentDeliveryNumber}: colha/regue no quintal, misture no Caldeirão e embale na Bancada`
-              : deliveredCount < hud.deliveries.length
-              ? `Entregue ${hud.deliveries.length - deliveredCount} Caixa(s) Embalada(s) na Libélula`
-              : 'Volte à cabana e durma na cama até a tarde seguinte'}
+          <div className="mt-2 border-t parchment-divider pt-2 text-sm font-bold leading-snug text-[#2b1b0e]">
+            {openOrdersCount === 0
+              ? 'Volte à cabana e durma na cama até a tarde seguinte'
+              : activeContract
+              ? hud.packedBoxes[activeContract.townId] > 0
+                ? `Contrato ativo: entregue em ${activeContract.townName}`
+                : `Contrato #${activeContract.orderNumber}: prepare para ${activeContract.townName}`
+              : 'Escolha 1 pedido no Mural da cabana'}
           </div>
-          {(hud.inCrossroadsFog || hud.nightEscalation > 0.1) && (
-            <div className="mt-1.5 flex items-center justify-between gap-2 font-mono-tabular text-[10px]">
-              <span className={hud.inCrossroadsFog ? 'text-[#9cb4ff]' : 'text-[#c9849e]'}>
-                {hud.inCrossroadsFog
+          {(hud.inCrossroadsFog || hud.onSafeShortcut || hud.nightEscalation > 0.1) && (
+            <div className="mt-1.5 flex items-center justify-between gap-2 font-mono-tabular text-xs font-bold">
+              <span
+                className={
+                  hud.onSafeShortcut
+                    ? 'text-[#1c5e3a]'
+                    : hud.inCrossroadsFog
+                    ? 'text-[#2b3f66]'
+                    : 'text-[#781f17]'
+                }
+              >
+                {hud.onSafeShortcut
+                  ? 'Atalho Seguro (Mapa)'
+                  : hud.inCrossroadsFog
                   ? 'Névoa da Encruzilhada'
                   : hud.nightEscalation >= 0.75
                   ? 'Noite Crítica'
@@ -114,7 +182,7 @@ export const GameHud: React.FC<GameHudProps> = ({
                   : 'Anoitecer'}
               </span>
               {hud.nightEscalation > 0.1 && (
-                <span className="text-[#9aa5c4]">
+                <span className="text-[#52351b]">
                   Risco {Math.round(Math.min(100, hud.nightEscalation * 100))}%
                 </span>
               )}
@@ -122,10 +190,10 @@ export const GameHud: React.FC<GameHudProps> = ({
           )}
         </div>
 
-        {/* Top-Center: Transient toast or pointer lock nudge */}
-        <div className="flex flex-col items-center gap-1.5">
+        {/* Top-Center: Transient parchment toast & pointer lock wood button */}
+        <div className="flex flex-col items-center gap-2">
           {hud.toastMessage && (
-            <div className="border border-[#614a35] bg-[#121426]/90 px-4 py-1.5 text-center text-xs font-medium text-[#f2dfbe]">
+            <div className="parchment-sheet max-w-lg px-5 py-2 text-center text-sm font-bold text-[#2b1b0e]">
               {hud.toastMessage}
             </div>
           )}
@@ -137,15 +205,15 @@ export const GameHud: React.FC<GameHudProps> = ({
                 e.currentTarget.blur();
                 onRequestLock();
               }}
-              className="pointer-events-auto cursor-pointer border border-[#3a4668] bg-[#0c1122]/80 px-3 py-1 text-[11px] text-[#b8c2de] hover:border-[#d9944a] hover:text-[#f2eadb]"
+              className="btn-wood pointer-events-auto cursor-pointer px-4 py-1.5 text-sm font-bold"
             >
               Clique na tela para travar o mouse (ou arraste / setas)
             </button>
           )}
         </div>
 
-        {/* Top-Right: Compact Icon Utility Controls */}
-        <div className="pointer-events-auto flex items-center gap-1.5">
+        {/* Top-Right: Rustic Wood Utility Buttons */}
+        <div className="pointer-events-auto flex items-center gap-2">
           <button
             type="button"
             tabIndex={-1}
@@ -155,10 +223,8 @@ export const GameHud: React.FC<GameHudProps> = ({
               e.currentTarget.blur();
               onToggleHeadBob();
             }}
-            className={`cursor-pointer border px-2.5 py-2 text-xs font-mono-tabular transition-colors ${
-              hud.settings.headBobEnabled
-                ? 'border-[#d9944a] bg-[#1b1929]/90 text-[#f2c485]'
-                : 'border-[#333c59] bg-[#0b1020]/85 text-[#8a94b0]'
+            className={`cursor-pointer px-3 py-2 text-sm font-bold ${
+              hud.settings.headBobEnabled ? 'btn-leather' : 'btn-wood'
             }`}
           >
             Balanço [B]
@@ -172,7 +238,7 @@ export const GameHud: React.FC<GameHudProps> = ({
               e.currentTarget.blur();
               onToggleMute();
             }}
-            className="cursor-pointer border border-[#333c59] bg-[#0b1020]/85 px-2.5 py-2 text-xs font-mono-tabular text-[#cfd6ea] hover:border-[#d9944a]"
+            className="btn-wood cursor-pointer px-3 py-2 text-sm font-bold"
           >
             {hud.settings.muted ? 'Mudo [M]' : 'Som [M]'}
           </button>
@@ -185,7 +251,7 @@ export const GameHud: React.FC<GameHudProps> = ({
               e.currentTarget.blur();
               onTogglePause();
             }}
-            className="cursor-pointer border border-[#333c59] bg-[#0b1020]/85 px-2.5 py-2 text-xs font-mono-tabular text-[#cfd6ea] hover:border-[#d9944a]"
+            className="btn-wood cursor-pointer px-3 py-2 text-sm font-bold"
           >
             Pausa [P]
           </button>
@@ -193,66 +259,71 @@ export const GameHud: React.FC<GameHudProps> = ({
       </div>
 
       {/* CENTER RETICLE & INTERACT PROMPT */}
-      <div className="pointer-events-none fixed left-1/2 top-1/2 -translate-x-1/2 -translate-y-1/2 flex flex-col items-center">
+      <div className="pointer-events-none fixed left-1/2 top-1/2 flex -translate-x-1/2 -translate-y-1/2 flex-col items-center">
         <div
           className={`transition-transform duration-150 ${
             hud.activePrompt?.available
-              ? 'h-2.5 w-2.5 scale-110 border border-[#090d1a] bg-[#ffbe63]'
-              : 'h-1.5 w-1.5 bg-[#f2eadb]/85 shadow-[0_0_2px_#05070f]'
+              ? 'h-3 w-3 scale-110 border-2 border-[#2b1b0e] bg-[#f5c26b]'
+              : 'h-2 w-2 border border-[#2b1b0e] bg-[#f5e7c9]/90'
           }`}
         />
         {hud.activePrompt && (
-          <div className="mt-4 border border-[#7d5a34] bg-[#0c1020]/90 px-3 py-1.5 text-center">
-            <div className="text-xs font-semibold text-[#f5d093]">{hud.activePrompt.label}</div>
-            <div className="font-mono-tabular text-[11px] text-[#cfd6ea]">{hud.activePrompt.hint}</div>
+          <div className="parchment-sheet mt-4 px-4 py-2 text-center">
+            <div className="font-display text-sm font-extrabold text-[#2b1b0e]">
+              {hud.activePrompt.label}
+            </div>
+            <div className="font-hand text-sm font-bold text-[#6e1c14]">
+              {hud.activePrompt.hint}
+            </div>
           </div>
         )}
       </div>
 
       {/* BOTTOM CLUSTER */}
       <div className="flex items-end justify-between gap-4">
-        {/* Bottom-Left: Lantern Oil, Health, and Left-Hand Viewmodel Slots */}
+        {/* Bottom-Left: Lantern Oil, Health Parchment Ledger & Rustic Inventory Tags */}
         <div className="flex flex-col gap-2">
-          <div className="w-[276px] border border-[#374263] bg-[#0b1020]/85 p-3">
-            <div className="flex items-center justify-between text-[11px] text-[#d99b52]">
-              <span className="font-semibold tracking-wide">
-                Lampião · {lanternLabel}
-              </span>
+          <div className="parchment-sheet w-[310px] p-3.5">
+            <div className="flex items-center justify-between text-sm font-bold text-[#753912]">
+              <span>Lampião · {lanternLabel}</span>
               <span className="font-mono-tabular">{oilPct}%</span>
             </div>
-            <div className="mt-1 h-2 w-full bg-[#1a2038]">
+            <div className="parchment-bar-track mt-1 h-2.5 w-full">
               <div
                 className={`h-full transition-[width] duration-150 ${
                   hud.lanternEmber
-                    ? 'bg-[#d94d26]'
+                    ? 'bg-[#a6261d]'
                     : hud.lanternMode === 'off'
-                    ? 'bg-[#4f5878]'
+                    ? 'bg-[#6b5a48]'
                     : hud.lanternMode === 'low'
-                    ? 'bg-[#c9853b]'
-                    : 'bg-[#ffad4d]'
+                    ? 'bg-[#b87128]'
+                    : 'bg-[#e39632]'
                 }`}
                 style={{ width: `${Math.max(hud.lanternEmber ? 4 : 0, Math.min(100, oilPct))}%` }}
               />
             </div>
 
-            <div className="mt-2.5 flex items-center justify-between text-[11px] text-[#7ed6a3]">
-              <span className="font-semibold tracking-wide">Vitalidade</span>
+            <div className="mt-2.5 flex items-center justify-between text-sm font-bold text-[#1d542e]">
+              <span>Vitalidade</span>
               <span className="font-mono-tabular">{hud.health}%</span>
             </div>
-            <div className="mt-1 h-2 w-full bg-[#1a2038]">
+            <div className="parchment-bar-track mt-1 h-2.5 w-full">
               <div
-                className="h-full bg-[#45b87b] transition-[width] duration-150"
+                className="h-full bg-[#36854d] transition-[width] duration-150"
                 style={{ width: `${Math.max(0, Math.min(100, hud.health))}%` }}
               />
             </div>
 
-            <div className="mt-2 flex items-center justify-between border-t border-[#222a45] pt-1.5 font-mono-tabular text-[10px] text-[#b8c2de]">
-              <span>Ingr.: {Object.values(hud.ingredients).reduce((a, b) => a + b, 0)}</span>
-              <span>Caixas: {Object.values(hud.packedBoxes).reduce((a, b) => a + b, 0)}/{hud.deliveries.length}</span>
-              <span className="text-[#f5c77e]">{hud.barkCoins} cascas</span>
+            <div className="mt-2.5 flex items-center justify-between border-t parchment-divider pt-2 font-mono-tabular text-xs font-bold text-[#2b1b0e]">
+              <span>Ingr.: {totalIngredients}/{hud.maxIngredients}</span>
+              <span>
+                Caixas: {totalPackedBoxes}
+                {hud.upgrades.fragileSeals > 0 ? ' (Reforç.)' : ''}
+              </span>
+              <span className="text-[#6e380d]">{hud.barkCoins} cascas</span>
             </div>
 
-            <div className="pointer-events-auto mt-2 flex items-center gap-1.5">
+            <div className="pointer-events-auto mt-2.5 flex items-center gap-2">
               <button
                 type="button"
                 tabIndex={-1}
@@ -260,7 +331,7 @@ export const GameHud: React.FC<GameHudProps> = ({
                   e.currentTarget.blur();
                   onToggleLanternMode();
                 }}
-                className="flex-1 cursor-pointer whitespace-nowrap border border-[#5c4328] bg-[#14192b] px-2 py-1 font-mono-tabular text-[10px] text-[#f2c485] hover:border-[#e09d4c]"
+                className="btn-leather flex-1 cursor-pointer whitespace-nowrap px-2.5 py-1.5 text-xs font-bold"
               >
                 [F / Dir.] {lanternLabel}
               </button>
@@ -271,31 +342,27 @@ export const GameHud: React.FC<GameHudProps> = ({
                   e.currentTarget.blur();
                   onUseOilFlask();
                 }}
-                className="cursor-pointer whitespace-nowrap border border-[#3a4668] bg-[#14192b] px-2 py-1 font-mono-tabular text-[10px] text-[#e09d4c] hover:border-[#e09d4c]"
+                className="btn-wood cursor-pointer whitespace-nowrap px-2.5 py-1.5 text-xs font-bold"
               >
-                [R] Óleo ({hud.oilFlasks})
+                [R] Óleo ({hud.oilFlasks}/{hud.maxOilFlasks})
               </button>
             </div>
           </div>
 
-          {/* Left-Hand Equipment Slots [1] [2] [3] */}
-          <div className="pointer-events-auto flex items-center gap-1.5">
+          {/* 2D Parchment Overlays & Quick Pouch Buttons */}
+          <div className="pointer-events-auto flex flex-wrap items-center gap-2">
             <button
               type="button"
               tabIndex={-1}
               onClick={(e) => {
                 e.currentTarget.blur();
-                onEquipLeftHand('potion');
+                onUseHealingPotion();
               }}
-              className={`cursor-pointer border px-2.5 py-1.5 text-left transition-colors ${
-                hud.leftHandItem === 'potion'
-                  ? 'border-[#54d98c] bg-[#132920]/95 text-[#c7ffe0]'
-                  : 'border-[#333c59] bg-[#0b1020]/85 text-[#b8c2de] hover:border-[#54d98c]'
-              }`}
+              className="btn-wood cursor-pointer px-3 py-1.5 text-left"
             >
-              <div className="font-mono-tabular text-[10px] text-[#8f9bb8]">[1] Mão Esq.</div>
-              <div className="text-xs font-medium">
-                Frasco ({hud.potionsCarried}/{hud.maxPotions})
+              <div className="text-[11px] font-bold text-[#d9c196]">[1 / Q] Bolsa</div>
+              <div className="text-sm font-bold text-[#a9e3b5]">
+                Cura ({hud.potionsCarried}/{hud.maxPotions})
               </div>
             </button>
 
@@ -304,17 +371,15 @@ export const GameHud: React.FC<GameHudProps> = ({
               tabIndex={-1}
               onClick={(e) => {
                 e.currentTarget.blur();
-                onEquipLeftHand('list');
+                onToggleOverlay('list');
               }}
-              className={`cursor-pointer border px-2.5 py-1.5 text-left transition-colors ${
-                hud.leftHandItem === 'list'
-                  ? 'border-[#e0a24c] bg-[#261f18]/95 text-[#ffe8c2]'
-                  : 'border-[#333c59] bg-[#0b1020]/85 text-[#b8c2de] hover:border-[#e0a24c]'
+              className={`cursor-pointer px-3 py-1.5 text-left ${
+                hud.activeOverlay === 'list' ? 'btn-wax' : 'btn-leather'
               }`}
             >
-              <div className="font-mono-tabular text-[10px] text-[#8f9bb8]">[2] Mão Esq.</div>
-              <div className="text-xs font-medium">
-                Lista ({deliveredCount}/{hud.deliveries.length})
+              <div className="text-[11px] font-bold text-[#f2dfc0]">[2] Carta</div>
+              <div className="text-sm font-bold">
+                Lista ({activeContract ? 'Ativa' : 'Vazia'})
               </div>
             </button>
 
@@ -323,47 +388,52 @@ export const GameHud: React.FC<GameHudProps> = ({
               tabIndex={-1}
               onClick={(e) => {
                 e.currentTarget.blur();
-                onEquipLeftHand('map');
+                onToggleOverlay('map');
               }}
-              className={`cursor-pointer border px-2.5 py-1.5 text-left transition-colors ${
-                hud.leftHandItem === 'map'
-                  ? 'border-[#8fa8ff] bg-[#161c33]/95 text-[#dce4ff]'
-                  : 'border-[#333c59] bg-[#0b1020]/85 text-[#b8c2de] hover:border-[#8fa8ff]'
+              className={`cursor-pointer px-3 py-1.5 text-left ${
+                hud.activeOverlay === 'map' ? 'btn-wax' : 'btn-leather'
               }`}
             >
-              <div className="font-mono-tabular text-[10px] text-[#8f9bb8]">[3] Mão Esq.</div>
-              <div className="text-xs font-medium">Mapa</div>
+              <div className="text-[11px] font-bold text-[#f2dfc0]">[3] Pergaminho</div>
+              <div className="text-sm font-bold">Mapa</div>
             </button>
 
             {hud.hasWateringCan && (
+              <div className="parchment-sheet px-3 py-1.5 text-left">
+                <div className="text-[11px] font-bold text-[#52351b]">Bolsa</div>
+                <div className="text-sm font-bold text-[#2b1b0e]">Regador</div>
+              </div>
+            )}
+
+            {totalPackedBoxes > 0 && (
               <button
                 type="button"
                 tabIndex={-1}
                 onClick={(e) => {
                   e.currentTarget.blur();
-                  onEquipLeftHand('watering_can');
+                  onToggleCarryBox();
                 }}
-                className={`cursor-pointer border px-2.5 py-1.5 text-left transition-colors ${
-                  hud.leftHandItem === 'watering_can'
-                    ? 'border-[#7ec8e3] bg-[#14262e]/95 text-[#d4f4ff]'
-                    : 'border-[#333c59] bg-[#0b1020]/85 text-[#b8c2de] hover:border-[#7ec8e3]'
+                className={`cursor-pointer px-3 py-1.5 text-left ${
+                  hud.isCarryingBox ? 'btn-wax' : 'btn-wood'
                 }`}
               >
-                <div className="font-mono-tabular text-[10px] text-[#8f9bb8]">[4] Mão Esq.</div>
-                <div className="text-xs font-medium">Regador</div>
+                <div className="text-[11px] font-bold text-[#f2dfc0]">[5] Em Mãos</div>
+                <div className="text-sm font-bold">
+                  Caixa ({activeParcelOrder ? activeParcelOrder.townName.split(' ')[0] : totalPackedBoxes})
+                </div>
               </button>
             )}
           </div>
         </div>
 
-        {/* Bottom-right kept clear for the right-hand swinging lantern viewmodel; compact quick triggers */}
-        <div className="pointer-events-auto flex flex-col items-end gap-1.5">
+        {/* Bottom-right quick consumable leather tags */}
+        <div className="pointer-events-auto flex flex-col items-end gap-2">
           {hud.sprintBoostTimer > 0 && (
-            <div className="border border-[#735b2a] bg-[#1e180d]/90 px-2.5 py-1 font-mono-tabular text-[11px] text-[#ffd479]">
+            <div className="parchment-sheet px-3 py-1 text-sm font-bold text-[#6e1c14]">
               Tônico Ativo {Math.ceil(hud.sprintBoostTimer)}s
             </div>
           )}
-          <div className="flex flex-wrap items-center justify-end gap-1.5">
+          <div className="flex flex-wrap items-center justify-end gap-2">
             {hud.consumables.soundFlasks > 0 && (
               <button
                 type="button"
@@ -372,7 +442,7 @@ export const GameHud: React.FC<GameHudProps> = ({
                   e.currentTarget.blur();
                   onUseSoundFlask();
                 }}
-                className="cursor-pointer whitespace-nowrap border border-[#4e6094] bg-[#12182b]/90 px-2 py-1 font-mono-tabular text-[10px] text-[#b8ccff] hover:border-[#8fa8ff]"
+                className="btn-wood cursor-pointer whitespace-nowrap px-3 py-1.5 text-xs font-bold"
               >
                 [G] Suspiro ({hud.consumables.soundFlasks})
               </button>
@@ -385,7 +455,7 @@ export const GameHud: React.FC<GameHudProps> = ({
                   e.currentTarget.blur();
                   onUseFairySweet();
                 }}
-                className="cursor-pointer whitespace-nowrap border border-[#754157] bg-[#24131b]/90 px-2 py-1 font-mono-tabular text-[10px] text-[#ffb8d0] hover:border-[#ff82a9]"
+                className="btn-leather cursor-pointer whitespace-nowrap px-3 py-1.5 text-xs font-bold"
               >
                 [T] Doces ({hud.consumables.fairySweets})
               </button>
@@ -398,13 +468,13 @@ export const GameHud: React.FC<GameHudProps> = ({
                   e.currentTarget.blur();
                   onUseSprintTonic();
                 }}
-                className="cursor-pointer whitespace-nowrap border border-[#755a2e] bg-[#241c0f]/90 px-2 py-1 font-mono-tabular text-[10px] text-[#ffd48a] hover:border-[#f0b467]"
+                className="btn-leather cursor-pointer whitespace-nowrap px-3 py-1.5 text-xs font-bold"
               >
                 [V] Corrida ({hud.consumables.sprintTonics})
               </button>
             )}
             {hud.potionsCarried > 0 && (
-              <div className="font-mono-tabular text-[11px] text-[#7ed6a3] hud-text-shadow">
+              <div className="parchment-sheet px-3 py-1 text-xs font-bold text-[#1d542e]">
                 [Q] Cura ({hud.potionsCarried})
               </div>
             )}

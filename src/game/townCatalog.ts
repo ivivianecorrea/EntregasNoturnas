@@ -104,8 +104,8 @@ export const SHOP_CATALOG: Record<ShopId, ShopDefinition> = {
     name: 'Armazém de Bolsos',
     keeperName: 'Alfaiate Trapo',
     greeting:
-      'Costurei bolsos extras no forro para você carregar vidro frágil sem ouvir "clec" no meio da floresta.',
-    signLines: ['ARMAZEM DE', 'BOLSOS', 'MOCHILA & PROTECAO'],
+      'Costurei bolsos extras no forro para você carregar muito mais ingredientes, frascos de óleo reserva e poções sem apertar.',
+    signLines: ['ARMAZEM DE', 'BOLSOS', 'INGRED. & OLEO'],
     accentHex: 0x62f5c0,
     localX: 4.2,
     localZ: 4.5,
@@ -113,11 +113,19 @@ export const SHOP_CATALOG: Record<ShopId, ShopDefinition> = {
     offers: [
       {
         id: 'bag_expansion',
-        name: 'Forro de Musgo Acolchoado',
+        name: 'Bolsos Amplos de Forro',
         cost: 35,
-        effectText: '+2 espaços na mochila e protege frascos frágeis de choques',
+        effectText: '+12 espaços de ingredientes, +2 Frascos de Óleo extra e +2 poções na bolsa',
         isAvailable: (u) => u.bagLevel < 2,
         statusLabel: (u) => (u.bagLevel >= 2 ? 'Máximo (Nv. 2)' : `Nível ${u.bagLevel}/2`),
+      },
+      {
+        id: 'extra_oil_pouch',
+        name: 'Cinturão de Óleo Extra',
+        cost: 18,
+        effectText: 'Ganha +2 Frascos de Óleo [R] imediatamente até o limite da bolsa',
+        isAvailable: () => true,
+        statusLabel: (u) => `Limite: ${getMaxOilFlasksForUpgrade(u)} frascos`,
       },
     ],
   },
@@ -128,8 +136,8 @@ export const SHOP_CATALOG: Record<ShopId, ShopDefinition> = {
     name: 'Loja de Frascos e Rolhas',
     keeperName: 'Velha Rolha',
     greeting:
-      'Vidro soprado na névoa e rolhas que não soltam nem se uma Estátua de Musgo te der um abraço.',
-    signLines: ['FRASCOS E', 'ROLHAS', 'SUSPIRO & LACRES'],
+      'Vidro soprado na névoa e caixas reforçadas com breu que não quebram nem se você cair ou for puxado para o mato.',
+    signLines: ['FRASCOS E', 'ROLHAS', 'CAIXA REFORCADA'],
     accentHex: 0x99b8ff,
     localX: -4.4,
     localZ: 4.4,
@@ -145,11 +153,11 @@ export const SHOP_CATALOG: Record<ShopId, ShopDefinition> = {
       },
       {
         id: 'sturdy_seal',
-        name: 'Lacre Resistente de Breu',
+        name: 'Caixa Reforçada de Breu',
         cost: 20,
-        effectText: 'Garante bônus intacto (+25 moedas) em entregas de frasco frágil',
+        effectText: 'Impede que Caixas Embaladas quebrem em quedas ou puxões (+25 moedas se frágil)',
         isAvailable: (u) => u.fragileSeals < 3,
-        statusLabel: (u) => `Lacres: ${u.fragileSeals}/3`,
+        statusLabel: (u) => `Reforços: ${u.fragileSeals}/3`,
       },
     ],
   },
@@ -160,8 +168,8 @@ export const SHOP_CATALOG: Record<ShopId, ShopDefinition> = {
     name: 'Banca de Mapas',
     keeperName: 'Cartógrafo Tinta',
     greeting:
-      'Se a Névoa da Encruzilhada embaralhar suas placas de novo, confie no pergaminho. O mapa não mente (quase nunca).',
-    signLines: ['BANCA DE', 'MAPAS', 'ATALHOS DO BOSQUE'],
+      'Se a Névoa da Encruzilhada embaralhar suas placas de novo, confie no pergaminho. Estes atalhos mantêm os monstros longe.',
+    signLines: ['BANCA DE', 'MAPAS', 'ATALHOS SEGUROS'],
     accentHex: 0xc29eff,
     localX: 4.4,
     localZ: 4.4,
@@ -169,11 +177,11 @@ export const SHOP_CATALOG: Record<ShopId, ShopDefinition> = {
     offers: [
       {
         id: 'shortcut_chart',
-        name: 'Carta dos Atalhos Antigos',
+        name: 'Carta dos Atalhos Seguros',
         cost: 30,
-        effectText: 'Marca atalhos iluminados no [3] Mapa e nos desvios da floresta',
+        effectText: 'Marca atalhos seguros no [3] Mapa e protege esses desvios contra emboscadas',
         isAvailable: (u) => !u.mapShortcutsUnlocked,
-        statusLabel: (u) => (u.mapShortcutsUnlocked ? 'Atalhos marcados' : 'Desbloqueia atalhos'),
+        statusLabel: (u) => (u.mapShortcutsUnlocked ? 'Atalhos seguros ativos' : 'Desbloqueia atalhos'),
       },
     ],
   },
@@ -184,7 +192,7 @@ export const SHOP_CATALOG: Record<ShopId, ShopDefinition> = {
     name: 'Botica de Viagem',
     keeperName: 'Vovó Sálvia',
     greeting:
-      'Fadas-Gralha adoram açúcar quase tanto quanto roubar suas coisas. E o tônico faz seus pés esquecerem o cansaço.',
+      'Fadas-Gralha adoram açúcar quase tanto quanto roubar suas coisas. E o tônico faz seus pés correrem direto de volta à libélula.',
     signLines: ['BOTICA DE', 'VIAGEM', 'DOCES & TONICOS'],
     accentHex: 0xff82a9,
     localX: -4.2,
@@ -203,7 +211,7 @@ export const SHOP_CATALOG: Record<ShopId, ShopDefinition> = {
         id: 'sprint_tonic',
         name: 'Tônico de Corrida [V]',
         cost: 22,
-        effectText: '+40% velocidade e vigor firme por 20s para escapar de perigos',
+        effectText: '+40% velocidade e vigor firme por 20s para fugir até a libélula',
         isAvailable: (_u, c) => c.sprintTonics < 4,
         statusLabel: (_u, c) => `Na bolsa: ${c.sprintTonics}/4`,
       },
@@ -216,8 +224,8 @@ export const SHOP_CATALOG: Record<ShopId, ShopDefinition> = {
     name: 'Oficina da Libélula',
     keeperName: 'Mecânica Asa-Verde',
     greeting:
-      'Polindo as quatro asas com cera de salgueiro! Sua libélula vai cortar o vento antes da madrugada piscar.',
-    signLines: ['OFICINA DA', 'LIBELULA', 'VOO & AGILIDADE'],
+      'Polindo as quatro asas com cera de salgueiro! Decolagem relâmpago e alcance de voo bem maior pela floresta.',
+    signLines: ['OFICINA DA', 'LIBELULA', 'DECOLAGEM & ALCANCE'],
     accentHex: 0x5df2a2,
     localX: 4.2,
     localZ: 4.4,
@@ -227,7 +235,7 @@ export const SHOP_CATALOG: Record<ShopId, ShopDefinition> = {
         id: 'wing_tuning',
         name: 'Cera de Asa & Sela Leve',
         cost: 35,
-        effectText: 'Aumenta velocidade de voo e agilidade de pouso/decolagem',
+        effectText: 'Decolagem mais rápida, maior alcance/altitude de voo e menor gasto de óleo no ar',
         isAvailable: (u) => u.dragonflySpeedLevel < 2,
         statusLabel: (u) =>
           u.dragonflySpeedLevel >= 2 ? 'Máximo (Nv. 2)' : `Nível ${u.dragonflySpeedLevel}/2`,
@@ -267,17 +275,31 @@ export function getMaxPotionsForUpgrade(upgrades: PlayerUpgrades): number {
   return 4 + upgrades.bagLevel * 2;
 }
 
+export function getMaxIngredientStockForUpgrade(upgrades: PlayerUpgrades): number {
+  return 18 + upgrades.bagLevel * 12;
+}
+
+export function getMaxOilFlasksForUpgrade(upgrades: PlayerUpgrades): number {
+  return 3 + upgrades.bagLevel * 2;
+}
+
 export function hasFragileProtection(upgrades: PlayerUpgrades): boolean {
-  return upgrades.bagLevel > 0 || upgrades.fragileSeals > 0;
+  return upgrades.fragileSeals > 0;
 }
 
 export function getDragonflyFlightModifiers(upgrades: PlayerUpgrades): {
   speedMult: number;
   agilityMult: number;
+  takeoffBoost: number;
+  maxAltitude: number;
+  flightOilEfficiencyMult: number;
 } {
   return {
-    speedMult: 1 + upgrades.dragonflySpeedLevel * 0.22,
-    agilityMult: 1 + upgrades.dragonflyAgilityLevel * 0.3,
+    speedMult: 1 + upgrades.dragonflySpeedLevel * 0.25,
+    agilityMult: 1 + upgrades.dragonflyAgilityLevel * 0.35,
+    takeoffBoost: 1 + upgrades.dragonflyAgilityLevel * 0.45,
+    maxAltitude: 26 + upgrades.dragonflySpeedLevel * 8,
+    flightOilEfficiencyMult: Math.max(0.55, 1 - upgrades.dragonflySpeedLevel * 0.2),
   };
 }
 
@@ -350,6 +372,9 @@ export function purchaseShopOffer(
       break;
     case 'bag_expansion':
       nextUpgrades.bagLevel += 1;
+      break;
+    case 'extra_oil_pouch':
+      oilFlasksGain = 2;
       break;
     case 'sound_flask':
       nextConsumables.soundFlasks += 1;

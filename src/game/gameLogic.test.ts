@@ -7,15 +7,21 @@ import {
   getPackedBoxLabel,
   packPotionIntoBox,
   previewCraft,
+  selectOrderContract,
 } from './alchemy';
 import {
   advanceGardenBedNight,
   createInitialGardenBeds,
   GARDEN_GROWTH_NIGHTS,
   harvestGardenBed,
+  interactWateringCanSpot,
   plantSeedInBed,
   waterGardenBed,
 } from './garden';
+import {
+  buildCanopyArchSide,
+  buildTwistedTreeGeometries,
+} from './treeBuilder';
 import { computePs1InternalSize } from './ps1Config';
 import {
   advanceGameHour,
@@ -29,22 +35,48 @@ import {
 import {
   checkForcedLandingZone,
   computeNightEscalation,
+  createMonsterSimState,
+  generateRouteEncounterPlan,
   getActiveMonsterCount,
+  getDeliveryStage,
   getLanternLightProfile,
   getMonsterSpeedMultiplier,
+  getReactionTimeMultiplier,
+  isHostileArchetype,
   isInCrossroadsFog,
+  MONSTER_MAX_ACTIVE_SECONDS,
   nextLanternMode,
+  rollSingleTripEncounterCount,
+  ROUTE_EXCLUSIVE_MONSTER,
   scrambleSignText,
   stepMonsterAI,
+  UNCANNY_ARCHETYPES,
   type MonsterSimState,
 } from './nightMonsters';
 import {
+  CABIN_CENTER,
+  canSafelyDismount,
   createInitialDeliveries,
   createStaticColliders,
+  floorHeightAt,
   groundHeightAt,
+  PIER_CENTER,
+  SAFE_DISMOUNT_ALTITUDE,
   stepPlayerMovement,
   type PlayerBodyState,
 } from './physics';
+import {
+  CANOPY_LANDING_ZONES,
+  getRouteLength,
+  NARROW_BRIDGES,
+  TOWN_ROUTES,
+  TRUNK_PATH,
+} from './routes';
+import {
+  FAUNA_SPECIES_META,
+  generateForestFaunaPlacements,
+  type FaunaSpecies,
+} from './faunaBuilder';
 
 test('time cycle transitions across all 4 phases (Tarde, Anoitecer, Noite, Madrugada)', () => {
   assert.equal(getTimePhase(13.5), 'Tarde');
@@ -220,8 +252,10 @@ test('lantern cycles strong -> low -> off and leaves faint ember when oil hits z
 
 test('forced dragonfly landing zones & crossroads fog scrambling work deterministically', () => {
   assert.equal(checkForcedLandingZone(0, 20), null);
-  const townZone = checkForcedLandingZone(-44, 53);
+  const townZone = checkForcedLandingZone(TOWN_A.x + 2, TOWN_A.z - 1);
   assert.ok(townZone !== null);
+  const canopyZone = checkForcedLandingZone(-168, 162);
+  assert.ok(canopyZone !== null);
   const fogZone = checkForcedLandingZone(0, 32);
   assert.ok(fogZone !== null);
 
@@ -375,9 +409,12 @@ import {
   createInitialUpgrades,
   getDragonflyFlightModifiers,
   getLanternDrainMultiplier,
+  getMaxIngredientStockForUpgrade,
   getMaxLanternOilForUpgrade,
+  getMaxOilFlasksForUpgrade,
   getMaxPotionsForUpgrade,
   getRecipientDialogue,
+  hasFragileProtection,
   purchaseShopOffer,
   SHOP_CATALOG,
 } from './townCatalog';
@@ -560,6 +597,720 @@ test('mandatory packing bench converts loose potion into Caixa Embalada [Destino
   assert.equal(okPack.craftedPotions.elixir_orvalho, 0);
   assert.equal(okPack.packedBoxes.mushroom_skylight, 1);
   assert.equal(getPackedBoxLabel(day1[0].townName), 'Caixa Embalada [Clarabóia dos Cogumelos]');
+});
+
+test('oppressive night darkness enforces near-pitch-black ambient and close dark fog', () => {
+  const noite = computeAtmosphere(23.5);
+  assert.ok(noite.sunIntensity <= 0.08, `Expected oppressive night sunIntensity <= 0.08, got ${noite.sunIntensity}`);
+  assert.ok(noite.hemiIntensity <= 0.08, `Expected oppressive night hemiIntensity <= 0.08, got ${noite.hemiIntensity}`);
+  assert.ok(noite.fogFar <= 22, `Expected close dense night fogFar <= 22, got ${noite.fogFar}`);
+  assert.ok(noite.fogNear <= 3.5);
+});
+
+test('long town routes span 600m+ and narrow bridges support foot crossing above ravines', () => {
+  for (const townId of ['mushroom_skylight', 'mirror_bridge', 'willow_root'] as const) {
+    const len = getRouteLength(townId);
+    assert.ok(len >= 600, `Expected long winding route for ${townId} (>= 600m), got ${len.toFixed(1)}m`);
+  }
+
+  assert.equal(NARROW_BRIDGES.length, 6);
+  const bridge = NARROW_BRIDGES[0];
+  const ravineY = groundHeightAt(bridge.x, bridge.z);
+  const deckY = floorHeightAt(bridge.x, bridge.z);
+  assert.ok(ravineY < -0.5, `Expected ravine dip under bridge, got ${ravineY}`);
+  assert.ok(deckY > ravineY + 0.8, `Expected bridge deck (${deckY}) well above ravine (${ravineY})`);
+
+  const colliders = createStaticColliders();
+  const dirX = Math.sin(bridge.yaw);
+  const dirZ = Math.cos(bridge.yaw);
+  const startX = bridge.x - dirX * 7;
+  const startZ = bridge.z - dirZ * 7;
+  const walker: PlayerBodyState = {
+    x: startX,
+    y: floorHeightAt(startX, startZ),
+    z: startZ,
+    vx: 0,
+    vy: 0,
+    vz: 0,
+    yaw: Math.atan2(-dirX, -dirZ),
+    pitch: 0,
+    grounded: true,
+    coyoteTimer: 0.1,
+    jumpBufferTimer: 0,
+    walkDistance: 0,
+    isMounted: false,
+  };
+  for (let i = 0; i < 180; i++) {
+    stepPlayerMovement(
+      walker,
+      { forward: 1, strafe: 0, sprint: false, jumpJustPressed: false, jumpHeld: false, ascend: 0 },
+      1 / 60,
+      colliders,
+      100
+    );
+  }
+  const distFromStart = Math.hypot(walker.x - startX, walker.z - startZ);
+  assert.ok(distFromStart > 10, `Expected unobstructed crossing over narrow bridge, moved ${distFromStart.toFixed(2)}m`);
+  assert.ok(walker.y >= -0.2, `Expected walker to stay on bridge deck, got y=${walker.y}`);
+});
+
+test('route encounter director rolls 0 to 3 encounters per trip with silent suspense gaps', () => {
+  let seed = 1337;
+  const rng = () => {
+    seed = (seed * 1664525 + 1013904223) >>> 0;
+    return seed / 4294967296;
+  };
+
+  const countsSeen = new Set<number>();
+  for (let i = 0; i < 200; i++) {
+    const c = rollSingleTripEncounterCount(3, rng);
+    assert.ok(c >= 0 && c <= 3, `Encounter count must be between 0 and 3, got ${c}`);
+    countsSeen.add(c);
+
+    const plan = generateRouteEncounterPlan(3, rng);
+    for (const townId of ['mushroom_skylight', 'mirror_bridge', 'willow_root'] as const) {
+      const slots = plan[townId];
+      assert.ok(slots.length >= 0 && slots.length <= 3);
+      for (let k = 1; k < slots.length; k++) {
+        const gap = slots[k].triggerProgress - slots[k - 1].triggerProgress;
+        assert.ok(gap >= 0.11, `Expected silent stretch between encounters (>=0.11), got ${gap.toFixed(3)}`);
+      }
+    }
+  }
+  assert.deepEqual([...countsSeen].sort(), [0, 1, 2, 3]);
+});
+
+test('progressive delivery scaling separates Entrega 1 (tutorial), Entrega 2 (uncanny), and Entrega 3+ (hostile + route exclusives)', () => {
+  let seed = 9001;
+  const rng = () => {
+    seed = (seed * 1664525 + 1013904223) >>> 0;
+    return seed / 4294967296;
+  };
+
+  assert.equal(getDeliveryStage(1), 'tutorial');
+  assert.equal(getDeliveryStage(2), 'uncanny');
+  assert.equal(getDeliveryStage(3), 'hostile');
+
+  // Entrega 1: zero hostile archetypes
+  for (let i = 0; i < 40; i++) {
+    const plan1 = generateRouteEncounterPlan(1, rng);
+    for (const townId of ['mushroom_skylight', 'mirror_bridge', 'willow_root'] as const) {
+      assert.ok(plan1[townId].length <= 1);
+      for (const s of plan1[townId]) {
+        assert.equal(isHostileArchetype(s.archetype), false);
+        assert.equal(s.archetype, 'distant_silhouette');
+      }
+    }
+  }
+
+  // Entrega 2: strictly uncanny harmless archetypes, zero hostiles
+  for (let i = 0; i < 40; i++) {
+    const plan2 = generateRouteEncounterPlan(2, rng);
+    for (const townId of ['mushroom_skylight', 'mirror_bridge', 'willow_root'] as const) {
+      for (const s of plan2[townId]) {
+        assert.equal(isHostileArchetype(s.archetype), false);
+        assert.ok(UNCANNY_ARCHETYPES.includes(s.archetype));
+      }
+    }
+  }
+
+  // Entrega 3+: exclusive monsters only spawn on their corresponding town routes
+  const seenExclusives = new Set<string>();
+  for (let i = 0; i < 80; i++) {
+    const plan3 = generateRouteEncounterPlan(4, rng);
+    for (const townId of ['mushroom_skylight', 'mirror_bridge', 'willow_root'] as const) {
+      assert.ok(plan3[townId].length <= 3);
+      for (const s of plan3[townId]) {
+        if (s.archetype === 'spore_crawler' || s.archetype === 'drowned_reflection' || s.archetype === 'vine_hanged') {
+          assert.equal(s.archetype, ROUTE_EXCLUSIVE_MONSTER[townId]);
+          seenExclusives.add(s.archetype);
+        }
+      }
+    }
+  }
+  assert.deepEqual([...seenExclusives].sort(), ['drowned_reflection', 'spore_crawler', 'vine_hanged']);
+
+  // Speed increases & reaction window shortens on deliveries 4-6
+  assert.ok(getMonsterSpeedMultiplier(0.6, 6) > getMonsterSpeedMultiplier(0.6, 3));
+  assert.ok(getReactionTimeMultiplier(6) < getReactionTimeMultiplier(3));
+});
+
+test('uncanny creatures react without dealing damage (gnome hides on gaze, tall eyes sink on stare, smooth watcher tilts head)', () => {
+  const gnome = createMonsterSimState('gnome-1', 'peeking_gnome', 2, 14);
+  const gEv = stepMonsterAI(
+    gnome,
+    { x: 0, z: 0, forwardX: 0, forwardZ: 1, speed: 1, lookDelta: 0, lanternState: 'strong', isMounted: false, inCabin: false, speedMult: 1 },
+    0.1
+  );
+  assert.equal(gnome.state, 'hiding');
+  assert.equal(gEv.vanishedEerie, true);
+  assert.equal(gEv.hitPlayer, false);
+
+  const tall = createMonsterSimState('tall-1', 'tall_big_eyes', 0, 18);
+  for (let i = 0; i < 28; i++) {
+    const tEv = stepMonsterAI(
+      tall,
+      { x: 0, z: 0, forwardX: 0, forwardZ: 1, speed: 0, lookDelta: 0, lanternState: 'low', isMounted: false, inCabin: false, speedMult: 1 },
+      0.1
+    );
+    assert.equal(tEv.hitPlayer, false);
+  }
+  assert.equal(tall.state, 'sinking');
+
+  const watcher = createMonsterSimState('watch-1', 'smooth_watcher', 4, 8);
+  const wEv = stepMonsterAI(
+    watcher,
+    { x: 0, z: 0, forwardX: 0, forwardZ: 1, speed: 2, lookDelta: 0, lanternState: 'strong', isMounted: false, inCabin: false, speedMult: 1 },
+    0.4
+  );
+  assert.equal(wEv.hitPlayer, false);
+  assert.notEqual(watcher.headTilt, 0);
+});
+
+test('shadow_puller freezes under gaze, grabs & drags into forest when looked away, and releases on strong light / struggle', () => {
+  const puller = createMonsterSimState('sp-1', 'shadow_puller', 0, 5);
+  // Looking directly at monster keeps it frozen
+  stepMonsterAI(
+    puller,
+    {
+      x: 0,
+      z: 3,
+      forwardX: 0,
+      forwardZ: 1,
+      speed: 2,
+      lookDelta: 0,
+      lanternState: 'low',
+      isMounted: false,
+      inCabin: false,
+      speedMult: 1,
+      reactionMult: 1,
+      roadNearestX: 0,
+      roadNearestZ: 3,
+    },
+    0.2
+  );
+  assert.equal(puller.state, 'frozen');
+
+  // Turn away -> rushes & initiates pull into forest
+  let startedPull = false;
+  for (let i = 0; i < 16; i++) {
+    const ev = stepMonsterAI(
+      puller,
+      {
+        x: 0,
+        z: 3,
+        forwardX: 0,
+        forwardZ: -1,
+        speed: 1,
+        lookDelta: 0,
+        lanternState: 'low',
+        isMounted: false,
+        inCabin: false,
+        speedMult: 1,
+        reactionMult: 1,
+        roadNearestX: -1,
+        roadNearestZ: 3,
+      },
+      0.1
+    );
+    if (ev.startedPull) startedPull = true;
+  }
+  assert.equal(startedPull, true);
+  assert.equal(puller.state, 'pulling');
+
+  // Continuous drag damage + breaking free via strong light & struggle inputs
+  let sawDamage = false;
+  let brokeFree = false;
+  for (let i = 0; i < 12; i++) {
+    const ev = stepMonsterAI(
+      puller,
+      {
+        x: 4,
+        z: 3,
+        forwardX: 1,
+        forwardZ: 0,
+        speed: 0,
+        lookDelta: 0,
+        lanternState: 'strong',
+        isMounted: false,
+        inCabin: false,
+        speedMult: 1,
+        struggleInput: i % 2 === 0,
+      },
+      0.1
+    );
+    if ((ev.pullDamage ?? 0) > 0) sawDamage = true;
+    if (ev.brokeFree) brokeFree = true;
+  }
+  assert.equal(sawDamage, true);
+  assert.equal(brokeFree, true);
+});
+
+test('route-exclusive monsters enforce mushroom slow-pass, mirror puddle/gaze pull, and willow lantern-off stealth', () => {
+  // 1. Esporo-Rastejante stays idle when walking slowly, leaps when running fast nearby
+  const spore = createMonsterSimState('sc-1', 'spore_crawler', 0, 5);
+  stepMonsterAI(
+    spore,
+    { x: 0, z: 0, forwardX: 0, forwardZ: 1, speed: 2.5, lookDelta: 0, lanternState: 'strong', isMounted: false, inCabin: false, speedMult: 1 },
+    0.2
+  );
+  assert.equal(spore.state, 'idle');
+
+  for (let i = 0; i < 6; i++) {
+    stepMonsterAI(
+      spore,
+      { x: 0, z: 0, forwardX: 0, forwardZ: 1, speed: 6.5, lookDelta: 0, lanternState: 'strong', isMounted: false, inCabin: false, speedMult: 1 },
+      0.1
+    );
+  }
+  assert.equal(spore.state, 'leaping');
+
+  // 2. Reflexo Afogado pulls if player steps in puddle
+  const drowned = createMonsterSimState('dr-1', 'drowned_reflection', 0, 6);
+  const drEv = stepMonsterAI(
+    drowned,
+    {
+      x: 0,
+      z: 2,
+      forwardX: 0,
+      forwardZ: 1,
+      speed: 3,
+      lookDelta: 0,
+      lanternState: 'strong',
+      isMounted: false,
+      inCabin: false,
+      speedMult: 1,
+      inPuddle: true,
+      roadNearestX: -1,
+      roadNearestZ: 2,
+    },
+    0.1
+  );
+  assert.equal(drEv.startedPull, true);
+  assert.equal(drowned.state, 'pulling');
+
+  // 3. Enforcado de Cipó descends & leaves player alone if lantern is off, pulls if lit
+  const vine = createMonsterSimState('vh-1', 'vine_hanged', 0, 6);
+  for (let i = 0; i < 12; i++) {
+    const ev = stepMonsterAI(
+      vine,
+      { x: 0, z: 0, forwardX: 0, forwardZ: 1, speed: 3, lookDelta: 0, lanternState: 'off', isMounted: false, inCabin: false, speedMult: 1 },
+      0.1
+    );
+    assert.equal(ev.startedPull ?? false, false);
+  }
+  assert.ok((vine.hangHeight ?? 4) < 3.8);
+
+  let vinePulled = false;
+  for (let i = 0; i < 10; i++) {
+    const ev = stepMonsterAI(
+      vine,
+      { x: 0, z: 0, forwardX: 0, forwardZ: 1, speed: 3, lookDelta: 0, lanternState: 'strong', isMounted: false, inCabin: false, speedMult: 1 },
+      0.1
+    );
+    if (ev.startedPull) vinePulled = true;
+  }
+  assert.equal(vinePulled, true);
+});
+
+test('Armazém de Bolsos expands ingredients + extra oil flasks; Frascos e Rolhas grants reinforced boxes; Oficina da Libélula boosts takeoff & range', () => {
+  let upgrades = createInitialUpgrades();
+  const consumables = createInitialConsumables();
+
+  assert.equal(getMaxIngredientStockForUpgrade(upgrades), 18);
+  assert.equal(getMaxOilFlasksForUpgrade(upgrades), 3);
+  assert.equal(hasFragileProtection(upgrades), false);
+
+  // Armazém de Bolsos: bag_expansion + extra_oil_pouch
+  const bagRes = purchaseShopOffer('pocket_warehouse', 'bag_expansion', 100, upgrades, consumables);
+  assert.equal(bagRes.ok, true);
+  upgrades = bagRes.upgrades;
+  assert.equal(getMaxIngredientStockForUpgrade(upgrades), 30);
+  assert.equal(getMaxOilFlasksForUpgrade(upgrades), 5);
+
+  const oilPouch = purchaseShopOffer('pocket_warehouse', 'extra_oil_pouch', bagRes.barkCoins, upgrades, consumables);
+  assert.equal(oilPouch.ok, true);
+  assert.equal(oilPouch.oilFlasksGain, 2);
+
+  // Loja de Frascos e Rolhas: sturdy_seal -> reinforced boxes prevent fall/pull breakage
+  const sealRes = purchaseShopOffer('flask_cork_shop', 'sturdy_seal', 100, upgrades, consumables);
+  assert.equal(sealRes.ok, true);
+  assert.equal(hasFragileProtection(sealRes.upgrades), true);
+
+  // Oficina da Libélula: faster takeoff, higher ceiling, and longer airborne oil range
+  const baseMods = getDragonflyFlightModifiers(upgrades);
+  const wingRes = purchaseShopOffer('dragonfly_workshop', 'wing_tuning', 100, upgrades, consumables);
+  assert.equal(wingRes.ok, true);
+  const tunedMods = getDragonflyFlightModifiers(wingRes.upgrades);
+  assert.ok(tunedMods.takeoffBoost > baseMods.takeoffBoost);
+  assert.ok(tunedMods.maxAltitude > baseMods.maxAltitude);
+  assert.ok(tunedMods.flightOilEfficiencyMult < baseMods.flightOilEfficiencyMult);
+
+  // Higher altitude cap works in stepPlayerMovement
+  const colliders = createStaticColliders();
+  const flyer: PlayerBodyState = {
+    x: 0,
+    y: 25,
+    z: 20,
+    vx: 0,
+    vy: 0,
+    vz: 0,
+    yaw: Math.PI,
+    pitch: 0,
+    grounded: false,
+    coyoteTimer: 0,
+    jumpBufferTimer: 0,
+    walkDistance: 0,
+    isMounted: true,
+  };
+  for (let i = 0; i < 60; i++) {
+    stepPlayerMovement(
+      flyer,
+      {
+        forward: 0,
+        strafe: 0,
+        sprint: false,
+        jumpJustPressed: false,
+        jumpHeld: false,
+        ascend: 1,
+        dragonflySpeedMult: tunedMods.speedMult,
+        dragonflyAgilityMult: tunedMods.agilityMult,
+        dragonflyMaxAltitude: tunedMods.maxAltitude,
+      },
+      1 / 60,
+      colliders,
+      100
+    );
+  }
+  assert.ok(flyer.y > 28, `Expected upgraded dragonfly ceiling > 28m, got ${flyer.y}`);
+});
+
+test('grab escape resistance bar decays without mashing, releases with pushback on rapid presses, and monsters dissolve after 120s', () => {
+  // 1. Grabbed by Estátua de Musgo -> bar decays down toward 0 when player stops pressing E/Space
+  const statue = createMonsterSimState('ms-grab', 'moss_statue', 0, 1.2);
+  const grabEv = stepMonsterAI(
+    statue,
+    { x: 0, z: 0, forwardX: 0, forwardZ: -1, speed: 0, lookDelta: 0, lanternState: 'low', isMounted: false, inCabin: false, speedMult: 1 },
+    0.1
+  );
+  assert.equal(grabEv.startedPull, true);
+  assert.equal(statue.state, 'pulling');
+
+  // Stop pressing -> bar decays to 0 and never auto-releases
+  for (let i = 0; i < 20; i++) {
+    const ev = stepMonsterAI(
+      statue,
+      { x: 0, z: 0, forwardX: 0, forwardZ: -1, speed: 0, lookDelta: 0, lanternState: 'low', isMounted: false, inCabin: false, speedMult: 1, struggleInput: false },
+      0.1
+    );
+    assert.equal(ev.brokeFree ?? false, false);
+  }
+  assert.equal(statue.struggleProgress, 0);
+
+  // Rapid button mashing [E]/[Space] fills resistance bar and pushes monster back
+  let escaped = false;
+  let pushDirX = 0;
+  for (let i = 0; i < 8; i++) {
+    const ev = stepMonsterAI(
+      statue,
+      { x: 0, z: 0, forwardX: 0, forwardZ: -1, speed: 0, lookDelta: 0, lanternState: 'low', isMounted: false, inCabin: false, speedMult: 1, struggleInput: true },
+      0.05
+    );
+    if (ev.brokeFree) {
+      escaped = true;
+      pushDirX = ev.pushBackDirX ?? 0;
+    }
+  }
+  assert.equal(escaped, true);
+  assert.equal(statue.state, 'recover');
+  assert.ok(Math.hypot(statue.x, statue.z) > 4.5, 'Monster should be pushed back on break free');
+  assert.notEqual(pushDirX, 0);
+
+  // 2. Active monster dissolves into fog after MONSTER_MAX_ACTIVE_SECONDS (120s)
+  assert.equal(MONSTER_MAX_ACTIVE_SECONDS, 120);
+  const runner = createMonsterSimState('tr-timeout', 'thorn_runner', 0, 40);
+  const preEv = stepMonsterAI(
+    runner,
+    { x: 0, z: 0, forwardX: 0, forwardZ: 1, speed: 0, lookDelta: 0, lanternState: 'low', isMounted: false, inCabin: false, speedMult: 1 },
+    119.5
+  );
+  assert.equal(preEv.startedDissolve ?? false, false);
+
+  const dissolveEv = stepMonsterAI(
+    runner,
+    { x: 0, z: 0, forwardX: 0, forwardZ: 1, speed: 0, lookDelta: 0, lanternState: 'low', isMounted: false, inCabin: false, speedMult: 1 },
+    0.6
+  );
+  assert.equal(dissolveEv.startedDissolve, true);
+  assert.equal(runner.state, 'dissolving');
+
+  const endEv = stepMonsterAI(
+    runner,
+    { x: 0, z: 0, forwardX: 0, forwardZ: 1, speed: 0, lookDelta: 0, lanternState: 'low', isMounted: false, inCabin: false, speedMult: 1 },
+    1.7
+  );
+  assert.equal(endEv.dissolvedTimeout, true);
+  assert.equal(runner.state, 'passing');
+});
+
+test('daytime forest wildlife spawns all 7 species safely in forest clearings away from cabin and tree trunks', () => {
+  let seed = 77;
+  const rng = () => {
+    seed = (seed * 1664525 + 1013904223) >>> 0;
+    return seed / 4294967296;
+  };
+  const obstacles = [
+    { x: -18, z: 18, radius: 1.1 },
+    { x: 22, z: 24, radius: 1.0 },
+    { x: 0, z: 42, radius: 1.2 },
+  ];
+  const placements = generateForestFaunaPlacements(obstacles, rng);
+  assert.ok(placements.length >= 20);
+
+  const seenSpecies = new Set<FaunaSpecies>();
+  for (const p of placements) {
+    seenSpecies.add(p.species);
+    const distCabin = Math.hypot(p.x - CABIN_CENTER.x, p.z - CABIN_CENTER.z);
+    const distPier = Math.hypot(p.x - PIER_CENTER.x, p.z - PIER_CENTER.z);
+    assert.ok(distCabin >= 17.0, `Animal ${p.id} spawned too close to cabin (${distCabin.toFixed(1)}m)`);
+    assert.ok(distPier >= 11.0, `Animal ${p.id} spawned too close to pier (${distPier.toFixed(1)}m)`);
+    for (const ob of obstacles) {
+      const distOb = Math.hypot(p.x - ob.x, p.z - ob.z);
+      assert.ok(distOb >= ob.radius + 1.8, `Animal ${p.id} clipped obstacle (${distOb.toFixed(2)}m)`);
+    }
+    assert.ok(FAUNA_SPECIES_META[p.species].label.length > 0);
+  }
+
+  for (const required of ['fox', 'deer', 'owl', 'boar', 'beetle', 'frog', 'rabbit', 'squirrel'] as FaunaSpecies[]) {
+    assert.ok(seenSpecies.has(required), `Missing forest fauna species: ${required}`);
+  }
+});
+
+test('mounted dragonfly slides smoothly on trunk/wall colliders, ceiling, and ground skim without auto-dismounting, and enforces safe dismount altitude', () => {
+  const colliders = [
+    ...createStaticColliders(),
+    { minX: -1, maxX: 1, minZ: 28, maxZ: 30, maxY: 12 }, // Simulated tree trunk directly ahead
+  ];
+  const body: PlayerBodyState = {
+    x: 0.2,
+    y: floorHeightAt(0.2, 24) + 3.0,
+    z: 24,
+    vx: 0,
+    vy: 0,
+    vz: 0,
+    yaw: Math.PI, // Facing +Z toward trunk
+    pitch: 0,
+    grounded: false,
+    coyoteTimer: 0,
+    jumpBufferTimer: 0,
+    walkDistance: 0,
+    isMounted: true,
+  };
+
+  // Fly straight into trunk collider & climb into ceiling: must stay mounted and slide around trunk
+  for (let i = 0; i < 120; i++) {
+    stepPlayerMovement(
+      body,
+      { forward: 1, strafe: 0.2, sprint: true, jumpJustPressed: false, jumpHeld: false, ascend: 1, dragonflyMaxAltitude: 26 },
+      1 / 60,
+      colliders,
+      100
+    );
+    assert.equal(body.isMounted, true);
+  }
+  assert.equal(canSafelyDismount(body.x, body.y, body.z), false);
+  assert.ok(body.y <= floorHeightAt(body.x, body.z) + 26.01);
+
+  // Dive down into ground skim: must stay mounted, clamp safely above ground, and allow safe dismount
+  for (let i = 0; i < 180; i++) {
+    stepPlayerMovement(
+      body,
+      { forward: 1, strafe: 0, sprint: false, jumpJustPressed: false, jumpHeld: false, ascend: -1, dragonflyMaxAltitude: 26 },
+      1 / 60,
+      colliders,
+      100
+    );
+    assert.equal(body.isMounted, true);
+  }
+  const alt = body.y - floorHeightAt(body.x, body.z);
+  assert.ok(alt >= 0.85 && alt <= SAFE_DISMOUNT_ALTITUDE);
+  assert.equal(canSafelyDismount(body.x, body.y, body.z), true);
+});
+
+test('Mural de Pedidos allows only 1 active contract at a time and packing bench locks to selected order', () => {
+  const day1 = createOrdersForDay(1, 1);
+  const loose = {
+    ...createEmptyPotions(),
+    elixir_orvalho: 1,
+    tonico_nevoa: 1,
+  };
+  let boxes = createEmptyPackedBoxes();
+
+  // Cannot pack before choosing an active contract on the Mural
+  const packWithoutContract = packPotionIntoBox(day1[0], loose, boxes, null);
+  assert.equal(packWithoutContract.ok, false);
+
+  // Select 1st order as active contract
+  const sel1 = selectOrderContract(day1[0].id, null, day1, boxes, null);
+  assert.equal(sel1.ok, true);
+  assert.equal(sel1.activeContractOrderId, day1[0].id);
+
+  // Attempting to select a 2nd order while 1st contract is active is blocked with warning
+  const sel2Blocked = selectOrderContract(day1[1].id, sel1.activeContractOrderId, day1, boxes, null);
+  assert.equal(sel2Blocked.ok, false);
+  assert.equal(sel2Blocked.activeContractOrderId, day1[0].id);
+  assert.equal(sel2Blocked.message, 'Conclua ou embale sua entrega atual primeiro.');
+
+  // Packing a non-selected order potion is rejected even if potion exists
+  const packWrongOrder = packPotionIntoBox(day1[1], loose, boxes, sel1.activeContractOrderId);
+  assert.equal(packWrongOrder.ok, false);
+
+  // Packing the active contract potion succeeds
+  const packActive = packPotionIntoBox(day1[0], loose, boxes, sel1.activeContractOrderId);
+  assert.equal(packActive.ok, true);
+  boxes = packActive.packedBoxes;
+  assert.equal(boxes.mushroom_skylight, 1);
+
+  // Even if activeContractOrderId were cleared while a packed box exists, accepting another contract stays blocked
+  const selWhileBoxPacked = selectOrderContract(day1[1].id, null, day1, boxes, null);
+  assert.equal(selWhileBoxPacked.ok, false);
+  assert.equal(selWhileBoxPacked.message, 'Conclua ou embale sua entrega atual primeiro.');
+});
+
+test('twisted trees and canopy arches chain trunk segments, branches, and canopies without floating gaps', () => {
+  const tree = buildTwistedTreeGeometries();
+  const { seg1, seg2, seg3, limbL, limbR, limbBack } = tree.segments;
+
+  // Trunk chain: each next segment starts embedded into the previous segment's real tip
+  assert.ok(seg2.start.distanceTo(seg1.tip) <= 0.25, 'seg2 base must connect to seg1 tip');
+  assert.ok(seg3.start.distanceTo(seg2.tip) <= 0.25, 'seg3 base must connect to seg2 tip');
+
+  // Helper: distance from point p to segment centerline [a, b]
+  const distToSegmentAxis = (p: { x: number; y: number; z: number }, a: { x: number; y: number; z: number }, b: { x: number; y: number; z: number }) => {
+    const abx = b.x - a.x;
+    const aby = b.y - a.y;
+    const abz = b.z - a.z;
+    const lenSq = abx * abx + aby * aby + abz * abz;
+    const t = Math.max(0, Math.min(1, ((p.x - a.x) * abx + (p.y - a.y) * aby + (p.z - a.z) * abz) / lenSq));
+    return {
+      t,
+      dist: Math.hypot(p.x - (a.x + abx * t), p.y - (a.y + aby * t), p.z - (a.z + abz * t)),
+    };
+  };
+
+  // Branches must start strictly inside their parent trunk segment's radius
+  const lCheck = distToSegmentAxis(limbL.start, seg2.start, seg2.tip);
+  assert.ok(lCheck.t > 0.2 && lCheck.t < 0.95);
+  assert.ok(lCheck.dist < seg2.radiusAt(lCheck.t), 'limbL base must sit inside seg2');
+
+  const rCheck = distToSegmentAxis(limbR.start, seg3.start, seg3.tip);
+  assert.ok(rCheck.t > 0.1 && rCheck.t < 0.95);
+  assert.ok(rCheck.dist < seg3.radiusAt(rCheck.t), 'limbR base must sit inside seg3');
+
+  const bCheck = distToSegmentAxis(limbBack.start, seg3.start, seg3.tip);
+  assert.ok(bCheck.t > 0.2 && bCheck.t < 0.95);
+  assert.ok(bCheck.dist < seg3.radiusAt(bCheck.t), 'limbBack base must sit inside seg3');
+
+  // Every canopy crown must anchor right onto its segment/branch tip with slight overlap
+  assert.equal(tree.canopies.length, 4);
+  for (const c of tree.canopies) {
+    assert.ok(c.center.distanceTo(c.sourceTip) <= 0.65, 'Canopy crown must anchor onto branch/trunk tip');
+  }
+
+  Object.values(tree.segments).forEach((s) => s.geometry.dispose());
+  tree.trunkGeometry.dispose();
+  tree.foliageGeometry.dispose();
+
+  // Canopy arch side connects limb inside trunk and anchors foliage on both tips
+  const arch = buildCanopyArchSide(1, 0.2);
+  const archLimbCheck = distToSegmentAxis(arch.archLimb.start, arch.trunk.start, arch.trunk.tip);
+  assert.ok(archLimbCheck.dist < arch.trunk.radiusAt(archLimbCheck.t));
+  assert.ok(arch.trunkCrownCenter.distanceTo(arch.trunk.tip) <= 0.45);
+  assert.ok(arch.limbCrownCenter.distanceTo(arch.archLimb.tip) <= 0.5);
+  arch.trunk.geometry.dispose();
+  arch.archLimb.geometry.dispose();
+});
+
+test('watering can can be picked up, returned to its porch stand, and picked up again anytime', () => {
+  const pickup1 = interactWateringCanSpot(false);
+  assert.equal(pickup1.action, 'picked_up');
+  assert.equal(pickup1.hasWateringCan, true);
+
+  const returned = interactWateringCanSpot(pickup1.hasWateringCan);
+  assert.equal(returned.action, 'returned');
+  assert.equal(returned.hasWateringCan, false);
+
+  const pickup2 = interactWateringCanSpot(returned.hasWateringCan);
+  assert.equal(pickup2.action, 'picked_up');
+  assert.equal(pickup2.hasWateringCan, true);
+});
+
+test('wide open wooden bridges allow unobstructed mounted dragonfly flight along all 3 town routes', () => {
+  assert.equal(
+    CANOPY_LANDING_ZONES.some((z) => z.id.startsWith('canopy-bridge-')),
+    false,
+    'Bridges must not have closed-canopy landing blocks'
+  );
+
+  for (const b of NARROW_BRIDGES) {
+    assert.ok(b.width >= 4.6, `Expected wide bridge (>= 4.6m) for ${b.id}, got ${b.width}`);
+    const perpX = Math.cos(b.yaw);
+    const perpZ = -Math.sin(b.yaw);
+    for (const lat of [-2.0, 0, 2.0]) {
+      const y = floorHeightAt(b.x + perpX * lat, b.z + perpZ * lat);
+      assert.ok(y >= b.deckY - 0.05, `Bridge ${b.id} deck must support lateral offset ${lat}`);
+    }
+  }
+
+  // Canopy arch overhead limbs sit high enough not to clip low-flying dragonfly (~4-5m)
+  const arch = buildCanopyArchSide(1, 0);
+  assert.ok(arch.archLimb.tip.y >= 7.0, `Expected high canopy arch limb (>= 7m), got ${arch.archLimb.tip.y}`);
+  arch.trunk.geometry.dispose();
+  arch.archLimb.geometry.dispose();
+
+  // Simulate mounted dragonfly flight along trunk + all 3 town routes without static collider obstruction
+  const colliders = createStaticColliders();
+  for (const townId of ['mushroom_skylight', 'mirror_bridge', 'willow_root'] as const) {
+    const fullPath = [...TRUNK_PATH.slice(1), ...TOWN_ROUTES[townId]];
+    const rider: PlayerBodyState = {
+      x: fullPath[0].x,
+      y: floorHeightAt(fullPath[0].x, fullPath[0].z) + 3.2,
+      z: fullPath[0].z,
+      vx: 0,
+      vy: 0,
+      vz: 0,
+      yaw: 0,
+      pitch: 0,
+      grounded: false,
+      coyoteTimer: 0,
+      jumpBufferTimer: 0,
+      walkDistance: 0,
+      isMounted: true,
+    };
+
+    for (let i = 1; i < fullPath.length; i++) {
+      const target = fullPath[i];
+      let reached = false;
+      for (let step = 0; step < 360; step++) {
+        const dx = target.x - rider.x;
+        const dz = target.z - rider.z;
+        const dist = Math.hypot(dx, dz);
+        if (dist < 2.2) {
+          reached = true;
+          break;
+        }
+        rider.yaw = Math.atan2(-dx, -dz);
+        stepPlayerMovement(
+          rider,
+          { forward: 1, strafe: 0, sprint: true, jumpJustPressed: false, jumpHeld: false, ascend: 0 },
+          1 / 60,
+          colliders,
+          100
+        );
+      }
+      assert.ok(reached, `Dragonfly got blocked before waypoint ${i} (${target.x}, ${target.z}) on ${townId}`);
+    }
+  }
 });
 
 

@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { CabinStationModal } from './components/CabinStationModal';
 import { GameHud } from './components/GameHud';
 import { GameModals } from './components/GameModals';
+import { RetroOverlayModal } from './components/RetroOverlayModal';
 import { TitleScreen } from './components/TitleScreen';
 import { TownDialogueModal } from './components/TownDialogueModal';
 import {
@@ -23,6 +24,7 @@ const INITIAL_HUD: HudSnapshot = {
   activeStation: 'none',
   activeBedId: null,
   activeDialogue: null,
+  activeOverlay: 'none',
   day: 1,
   hourFloat: START_HOUR,
   clockText: '13:30',
@@ -38,6 +40,8 @@ const INITIAL_HUD: HudSnapshot = {
   oilFlasks: 2,
   potionsCarried: 1,
   maxPotions: 4,
+  maxIngredients: 18,
+  maxOilFlasks: 3,
   barkCoins: 35,
   upgrades: createInitialUpgrades(),
   consumables: createInitialConsumables(),
@@ -46,18 +50,27 @@ const INITIAL_HUD: HudSnapshot = {
   seeds: createEmptySeeds(),
   craftedPotions: createEmptyPotions(),
   packedBoxes: createEmptyPackedBoxes(),
+  activeParcelTownId: null,
   hasWateringCan: false,
   gardenBeds: createInitialGardenBeds(),
   leftHandItem: 'none',
+  isCarryingBox: false,
   isMounted: false,
+  isRidingDragonfly: false,
   isPointerLocked: false,
+  isBeingDragged: false,
+  dragIntensity: 0,
+  struggleProgress: 0,
+  dragMonsterName: null,
   nightEscalation: 0,
   inCrossroadsFog: false,
+  onSafeShortcut: false,
   playerX: 0,
   playerZ: 0,
   playerYaw: Math.PI,
   altitude: 0,
   currentDeliveryNumber: 1,
+  activeContractOrderId: null,
   deliveries: createOrdersForDay(1, 1),
   activePrompt: null,
   toastMessage: null,
@@ -97,7 +110,7 @@ export default function App() {
   }, []);
 
   return (
-    <main className="relative h-screen w-screen overflow-hidden bg-[#070b17]">
+    <main className="relative h-screen w-screen overflow-hidden bg-[#120b06]">
       <div
         ref={canvasMountRef}
         className="absolute inset-0 h-full w-full"
@@ -122,7 +135,9 @@ export default function App() {
           onTogglePause={() => engineRef.current?.togglePause()}
           onToggleMute={() => engineRef.current?.toggleMute()}
           onToggleHeadBob={() => engineRef.current?.toggleHeadBob()}
-          onEquipLeftHand={(item) => engineRef.current?.equipLeftHand(item)}
+          onToggleOverlay={(overlay) => engineRef.current?.toggleOverlay(overlay)}
+          onToggleCarryBox={() => engineRef.current?.equipLeftHand('parcel_box')}
+          onUseHealingPotion={() => engineRef.current?.useHealingPotion()}
           onToggleLanternMode={() => engineRef.current?.toggleLanternMode()}
           onUseOilFlask={() => engineRef.current?.useOilFlask()}
           onUseSoundFlask={() => engineRef.current?.useSoundFlask()}
@@ -132,10 +147,20 @@ export default function App() {
         />
       )}
 
+      {hud.mode === 'playing' && hud.activeOverlay !== 'none' && (
+        <RetroOverlayModal
+          hud={hud}
+          onClose={() => engineRef.current?.closeOverlay()}
+          onSwitchOverlay={(overlay) => engineRef.current?.toggleOverlay(overlay)}
+          onToggleCarryBox={() => engineRef.current?.equipLeftHand('parcel_box')}
+        />
+      )}
+
       {hud.mode === 'playing' && hud.activeStation !== 'none' && (
         <CabinStationModal
           hud={hud}
           onClose={() => engineRef.current?.closeStationModal()}
+          onSelectOrder={(orderId) => engineRef.current?.selectActiveOrder(orderId)}
           onCraft={(a, b) => engineRef.current?.craftInCauldron(a, b)}
           onPackOrder={(orderId) => engineRef.current?.packOrderBox(orderId)}
           onPlantSeed={(seedId) => engineRef.current?.plantSeedInActiveBed(seedId)}
@@ -155,7 +180,7 @@ export default function App() {
         <GameModals
           hud={hud}
           onResume={() => engineRef.current?.resumeGame()}
-          onRestartDay={() => engineRef.current?.startNewGame()}
+          onRestartDay={() => engineRef.current?.restartCurrentDay()}
           onNextDay={() => engineRef.current?.startNextDay()}
           onReturnTitle={() => engineRef.current?.returnToTitle()}
           onToggleHeadBob={() => engineRef.current?.toggleHeadBob()}

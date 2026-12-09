@@ -25,8 +25,8 @@ export const NIGHT_HOUR = 19.5; // 19:30 - Noite
 export const DAWN_HOUR = 3.0; // 03:00 - Madrugada
 export const DAY_HOURS = 24;
 
-// 1 game hour = 32 real seconds -> full day-night cycle feels atmospheric yet playable
-export const GAME_HOURS_PER_SECOND = 1 / 32;
+// 1 game hour = 52 real seconds -> supports 1.5-2.5 min winding routes comfortably within nightfall
+export const GAME_HOURS_PER_SECOND = 1 / 52;
 
 export function normalizeHour(hour: number): number {
   const mod = hour % DAY_HOURS;
@@ -110,48 +110,48 @@ const TARDE_PALETTE: PhasePalette = {
 };
 
 const ANOITECER_PALETTE: PhasePalette = {
-  skyHex: 0x1e1636,
-  fogHex: 0x241a3f,
-  fogDensity: 0.036,
-  fogNear: 10,
-  fogFar: 46,
-  sunColorHex: 0xd97354,
-  sunIntensity: 0.55,
-  hemiSkyHex: 0x4b3b75,
-  hemiGroundHex: 0x16241c,
-  hemiIntensity: 0.45,
-  lanternWarmth: 1.05,
-  starAlpha: 0.45,
+  skyHex: 0x0e0c1f,
+  fogHex: 0x101126,
+  fogDensity: 0.052,
+  fogNear: 5.5,
+  fogFar: 26,
+  sunColorHex: 0x995343,
+  sunIntensity: 0.24,
+  hemiSkyHex: 0x2a2247,
+  hemiGroundHex: 0x0d1411,
+  hemiIntensity: 0.2,
+  lanternWarmth: 1.25,
+  starAlpha: 0.55,
 };
 
 const NOITE_PALETTE: PhasePalette = {
-  skyHex: 0x090e21,
-  fogHex: 0x12152e,
-  fogDensity: 0.048,
-  fogNear: 7.5,
-  fogFar: 36,
-  sunColorHex: 0x5c75b8,
-  sunIntensity: 0.34,
-  hemiSkyHex: 0x222c59,
-  hemiGroundHex: 0x0d1b16,
-  hemiIntensity: 0.34,
-  lanternWarmth: 1.35,
+  skyHex: 0x02040a,
+  fogHex: 0x050814,
+  fogDensity: 0.088,
+  fogNear: 2.2,
+  fogFar: 17.5,
+  sunColorHex: 0x1a2440,
+  sunIntensity: 0.04,
+  hemiSkyHex: 0x0a0f21,
+  hemiGroundHex: 0x030607,
+  hemiIntensity: 0.055,
+  lanternWarmth: 1.55,
   starAlpha: 1.0,
 };
 
 const MADRUGADA_PALETTE: PhasePalette = {
-  skyHex: 0x131d33,
-  fogHex: 0x1b253d,
-  fogDensity: 0.044,
-  fogNear: 8.5,
-  fogFar: 40,
-  sunColorHex: 0x7e96bd,
-  sunIntensity: 0.44,
-  hemiSkyHex: 0x394b70,
-  hemiGroundHex: 0x162620,
-  hemiIntensity: 0.42,
-  lanternWarmth: 1.15,
-  starAlpha: 0.65,
+  skyHex: 0x080d1c,
+  fogHex: 0x0b1124,
+  fogDensity: 0.07,
+  fogNear: 3.5,
+  fogFar: 22,
+  sunColorHex: 0x3b4d78,
+  sunIntensity: 0.14,
+  hemiSkyHex: 0x182342,
+  hemiGroundHex: 0x091210,
+  hemiIntensity: 0.14,
+  lanternWarmth: 1.35,
+  starAlpha: 0.7,
 };
 
 function blendPalette(a: PhasePalette, b: PhasePalette, t: number): PhasePalette {

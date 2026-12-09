@@ -9,28 +9,35 @@ import {
   INGREDIENT_NAMES,
   packPotionIntoBox,
   previewCraft,
+  selectOrderContract,
 } from './alchemy';
 import { GameAudio } from './audio';
+import { updateForestFaunaAnimations } from './faunaBuilder';
 import {
   advanceGardenBedNight,
   createInitialGardenBeds,
   harvestGardenBed,
+  interactWateringCanSpot,
   plantSeedInBed,
   waterGardenBed,
 } from './garden';
 import {
-  checkForcedLandingZone,
   computeNightEscalation,
-  getActiveMonsterCount,
+  generateRouteEncounterPlan,
   getLanternLightProfile,
   getMonsterSpeedMultiplier,
+  getReactionTimeMultiplier,
   isInCrossroadsFog,
   nextLanternMode,
   stepMonsterAI,
+  type RouteEncounterPlan,
+  type RouteEncounterSlot,
 } from './nightMonsters';
 import {
   CABIN_CENTER,
+  canSafelyDismount,
   createStaticColliders,
+  floorHeightAt,
   groundHeightAt,
   PIER_CENTER,
   PLAYER_EYE_HEIGHT,
@@ -39,6 +46,14 @@ import {
   stepPlayerMovement,
   type PlayerBodyState,
 } from './physics';
+import {
+  getPlayerRouteProgress,
+  isPointInMirrorPuddle,
+  MIRROR_PUDDLES,
+  nearestRoadPoint,
+  sampleRoutePoint,
+  SHORTCUT_TRAIL_POINTS,
+} from './routes';
 import { computePs1InternalSize } from './ps1Config';
 import {
   createPs1MaterialSet,
@@ -59,7 +74,9 @@ import {
   createInitialUpgrades,
   getDragonflyFlightModifiers,
   getLanternDrainMultiplier,
+  getMaxIngredientStockForUpgrade,
   getMaxLanternOilForUpgrade,
+  getMaxOilFlasksForUpgrade,
   getMaxPotionsForUpgrade,
   getRecipientDialogue,
   hasFragileProtection,
@@ -69,6 +86,7 @@ import {
 } from './townCatalog';
 import type {
   ActiveDialogue,
+  ActiveOverlayScreen,
   ActiveStationModal,
   DeliveryOrder,
   GameMode,
@@ -84,6 +102,7 @@ import type {
   PlantIngredientId,
   PlantSeedInventory,
   ShopId,
+  TownId,
 } from './types';
 import { createViewmodelRig } from './viewmodel';
 import { buildWorld } from './worldBuilder';
@@ -122,21 +141,34 @@ export class VesperaEngine {
   private hemiLight: THREE.HemisphereLight;
   private playerLanternLight: THREE.PointLight;
 
-  // Pooled particle buffer
-  private particleCount = 90;
-  private particlePositions = new Float32Array(90 * 3);
-  private particleVelocities = new Float32Array(90 * 3);
-  private particleAges = new Float32Array(90);
+  // Pooled chimney smoke particle buffer (fireflies are rendered via world.firefliesPoints)
+  private particleCount = 30;
+  private particlePositions = new Float32Array(30 * 3);
+  private particleVelocities = new Float32Array(30 * 3);
+  private particleAges = new Float32Array(30);
   private particlePoints: THREE.Points;
   private particleGeo: THREE.BufferGeometry;
   private particleMat: THREE.PointsMaterial;
 
-  private colliders = createStaticColliders();
+  private encounterPlan: RouteEncounterPlan = generateRouteEncounterPlan(1);
+  private activeEncounter: {
+    slot: RouteEncounterSlot;
+    monsterIdx: number;
+    timeActive: number;
+  } | null = null;
+  private isBeingDragged = false;
+  private dragIntensity = 0;
+  private activeDragStruggle = 0;
+  private activeDragMonsterName: string | null = null;
+  private droppedBoxTownId: TownId | null = null;
+
+  private colliders = [...createStaticColliders(), ...this.world.treeColliders];
   private mode: GameMode = 'title';
   private outcome: GameOutcome = 'none';
   private activeStation: ActiveStationModal = 'none';
   private activeBedId: string | null = null;
   private activeDialogue: ActiveDialogue | null = null;
+  private activeOverlay: ActiveOverlayScreen = 'none';
   private day = 1;
   private hourFloat = START_HOUR;
   private health = 100;
@@ -151,6 +183,8 @@ export class VesperaEngine {
   private lastSignTick = -1;
   private potionsCarried = 1;
   private maxPotions = 4;
+  private maxIngredients = 18;
+  private maxOilFlasks = 3;
   private barkCoins = 35;
   private upgrades = createInitialUpgrades();
   private consumables = createInitialConsumables();
@@ -159,13 +193,33 @@ export class VesperaEngine {
   private seeds: PlantSeedInventory = createEmptySeeds();
   private craftedPotions = createEmptyPotions();
   private packedBoxes: PackedBoxInventory = createEmptyPackedBoxes();
+  private activeParcelTownId: TownId | null = null;
+  private takeoffGraceTimer = 0;
+  private fragileBreakCooldown = 0;
   private hasWateringCan = false;
   private gardenBeds: GardenBedStatus[] = createInitialGardenBeds();
   private leftHandItem: LeftHandItem = 'none';
   private completedDeliveriesCount = 0;
+  private activeContractOrderId: string | null = null;
   private deliveries: DeliveryOrder[] = createOrdersForDay(1, 1);
   private score = 0;
   private bestScore = 0;
+  private dayStartSnapshot: {
+    day: number;
+    score: number;
+    barkCoins: number;
+    upgrades: ReturnType<typeof createInitialUpgrades>;
+    consumables: ReturnType<typeof createInitialConsumables>;
+    oilFlasks: number;
+    potionsCarried: number;
+    hasWateringCan: boolean;
+    completedDeliveriesCount: number;
+    ingredients: ReturnType<typeof createEmptyIngredients>;
+    seeds: PlantSeedInventory;
+    craftedPotions: ReturnType<typeof createEmptyPotions>;
+    packedBoxes: PackedBoxInventory;
+    gardenBeds: GardenBedStatus[];
+  } | null = null;
 
   private settings: GameSettings = {
     headBobEnabled: true,
@@ -191,6 +245,7 @@ export class VesperaEngine {
 
   private keysHeld = new Set<string>();
   private jumpJustPressed = false;
+  private struggleJustPressed = false;
   private interactJustPressed = false;
   private usePotionJustPressed = false;
   private useOilFlaskJustPressed = false;
@@ -288,18 +343,16 @@ export class VesperaEngine {
     }
     this.particleGeo.setAttribute('position', new THREE.BufferAttribute(this.particlePositions, 3));
     this.particleMat = new THREE.PointsMaterial({
-      color: 0xffc878,
-      size: 0.22,
+      color: 0xa8a29e,
+      size: 0.28,
       transparent: true,
-      opacity: 0.8,
+      opacity: 0.45,
     });
     this.particlePoints = new THREE.Points(this.particleGeo, this.particleMat);
     this.particlePoints.frustumCulled = false;
     this.scene.add(this.particlePoints);
 
     this.syncAllGardenVisuals();
-    this.viewmodel.updateDeliveryListTexture(this.deliveries, this.packedBoxes);
-    this.viewmodel.updateMapTexture(this.body.x, this.body.z, this.body.yaw, this.deliveries);
 
     if (!this.isSoftwareGl) {
       this.renderer.compile(this.scene, this.camera);
@@ -320,25 +373,12 @@ export class VesperaEngine {
 
   private respawnParticle(i: number, randomAge = false) {
     const idx = i * 3;
-    if (i < 25) {
-      this.particlePositions[idx] = this.world.chimneySmokeOrigin.x + (Math.random() - 0.5) * 0.4;
-      this.particlePositions[idx + 1] = this.world.chimneySmokeOrigin.y + (randomAge ? Math.random() * 4 : 0);
-      this.particlePositions[idx + 2] = this.world.chimneySmokeOrigin.z + (Math.random() - 0.5) * 0.4;
-      this.particleVelocities[idx] = (Math.random() - 0.5) * 0.35;
-      this.particleVelocities[idx + 1] = 0.8 + Math.random() * 0.5;
-      this.particleVelocities[idx + 2] = (Math.random() - 0.5) * 0.35;
-    } else {
-      const a = Math.random() * Math.PI * 2;
-      const r = 4 + Math.random() * 68;
-      const fx = Math.cos(a) * r;
-      const fz = Math.sin(a) * r;
-      this.particlePositions[idx] = fx;
-      this.particlePositions[idx + 1] = groundHeightAt(fx, fz) + 0.8 + Math.random() * 4.0;
-      this.particlePositions[idx + 2] = fz;
-      this.particleVelocities[idx] = (Math.random() - 0.5) * 0.4;
-      this.particleVelocities[idx + 1] = (Math.random() - 0.5) * 0.25;
-      this.particleVelocities[idx + 2] = (Math.random() - 0.5) * 0.4;
-    }
+    this.particlePositions[idx] = this.world.chimneySmokeOrigin.x + (Math.random() - 0.5) * 0.4;
+    this.particlePositions[idx + 1] = this.world.chimneySmokeOrigin.y + (randomAge ? Math.random() * 4 : 0);
+    this.particlePositions[idx + 2] = this.world.chimneySmokeOrigin.z + (Math.random() - 0.5) * 0.4;
+    this.particleVelocities[idx] = (Math.random() - 0.5) * 0.35;
+    this.particleVelocities[idx + 1] = 0.8 + Math.random() * 0.5;
+    this.particleVelocities[idx + 2] = (Math.random() - 0.5) * 0.35;
     this.particleAges[i] = randomAge ? Math.random() * 4 : 0;
   }
 
@@ -356,6 +396,7 @@ export class VesperaEngine {
       this.activeStation = 'none';
       this.activeBedId = null;
       this.activeDialogue = null;
+      this.activeOverlay = 'none';
       this.keysHeld.clear();
       this.isDraggingLook = false;
       if (document.pointerLockElement === this.renderer.domElement) {
@@ -382,6 +423,7 @@ export class VesperaEngine {
     this.completedDeliveriesCount = 0;
     this.gardenBeds = createInitialGardenBeds();
     this.resetForNewDay(false);
+    this.captureDayStartSnapshot();
     this.setMode('playing');
     this.audio.startAmbience();
     this.showToast(
@@ -392,6 +434,7 @@ export class VesperaEngine {
   public startNextDay() {
     this.day += 1;
     this.resetForNewDay(true);
+    this.captureDayStartSnapshot();
     this.setMode('playing');
     const matured = this.maturedBedsToastCount;
     this.showToast(
@@ -401,6 +444,51 @@ export class VesperaEngine {
     );
   }
 
+  public restartCurrentDay() {
+    if (!this.dayStartSnapshot) {
+      this.startNewGame();
+      return;
+    }
+    const snap = this.dayStartSnapshot;
+    this.day = snap.day;
+    this.score = snap.score;
+    this.barkCoins = snap.barkCoins;
+    this.upgrades = { ...snap.upgrades };
+    this.consumables = { ...snap.consumables };
+    this.oilFlasks = snap.oilFlasks;
+    this.potionsCarried = snap.potionsCarried;
+    this.hasWateringCan = snap.hasWateringCan;
+    this.completedDeliveriesCount = snap.completedDeliveriesCount;
+    this.ingredients = { ...snap.ingredients };
+    this.seeds = { ...snap.seeds };
+    this.craftedPotions = { ...snap.craftedPotions };
+    this.packedBoxes = { ...snap.packedBoxes };
+    this.gardenBeds = snap.gardenBeds.map((b) => ({ ...b }));
+    this.resetForNewDay(false);
+    this.setMode('playing');
+    this.audio.startAmbience();
+    this.showToast(`Dia ${this.day} reiniciado — recupere o fôlego na cabana!`);
+  }
+
+  private captureDayStartSnapshot() {
+    this.dayStartSnapshot = {
+      day: this.day,
+      score: this.score,
+      barkCoins: this.barkCoins,
+      upgrades: { ...this.upgrades },
+      consumables: { ...this.consumables },
+      oilFlasks: this.oilFlasks,
+      potionsCarried: this.potionsCarried,
+      hasWateringCan: this.hasWateringCan,
+      completedDeliveriesCount: this.completedDeliveriesCount,
+      ingredients: { ...this.ingredients },
+      seeds: { ...this.seeds },
+      craftedPotions: { ...this.craftedPotions },
+      packedBoxes: { ...this.packedBoxes },
+      gardenBeds: this.gardenBeds.map((b) => ({ ...b })),
+    };
+  }
+
   private maturedBedsToastCount = 0;
 
   private resetForNewDay(advanceNightGrowth: boolean) {
@@ -408,20 +496,34 @@ export class VesperaEngine {
     this.activeStation = 'none';
     this.activeBedId = null;
     this.activeDialogue = null;
+    this.activeOverlay = 'none';
     this.hourFloat = START_HOUR;
     this.health = 100;
     this.stamina = 100;
     this.sprintBoostTimer = 0;
     this.maxLanternOil = getMaxLanternOilForUpgrade(this.upgrades);
     this.maxPotions = getMaxPotionsForUpgrade(this.upgrades);
+    this.maxIngredients = getMaxIngredientStockForUpgrade(this.upgrades);
+    this.maxOilFlasks = getMaxOilFlasksForUpgrade(this.upgrades);
     this.lanternOil = this.maxLanternOil;
     this.lanternMode = 'strong';
     this.emberAnnounced = false;
-    this.oilFlasks = Math.max(2, this.oilFlasks);
-    this.potionsCarried = Math.max(1, this.potionsCarried);
+    this.oilFlasks = Math.min(this.maxOilFlasks, Math.max(2, this.oilFlasks));
+    this.potionsCarried = Math.min(this.maxPotions, Math.max(1, this.potionsCarried));
     this.leftHandItem = 'none';
+    this.activeParcelTownId = null;
+    this.takeoffGraceTimer = 0;
+    this.fragileBreakCooldown = 0;
+    this.isBeingDragged = false;
+    this.dragIntensity = 0;
+    this.activeDragStruggle = 0;
+    this.activeDragMonsterName = null;
+    this.droppedBoxTownId = null;
+    this.world.droppedParcelGroup.visible = false;
+    this.activeContractOrderId = null;
     this.deliveries = createOrdersForDay(this.day, this.completedDeliveriesCount + 1);
     this.world.shortcutMarkersGroup.visible = this.upgrades.mapShortcutsUnlocked;
+    this.syncActiveParcelVisual();
 
     this.maturedBedsToastCount = 0;
     if (advanceNightGrowth) {
@@ -448,6 +550,8 @@ export class VesperaEngine {
     this.world.critters.forEach((c) => {
       c.cooldown = 0;
     });
+    this.encounterPlan = generateRouteEncounterPlan(this.completedDeliveriesCount + 1);
+    this.activeEncounter = null;
     this.world.monsters.forEach((m) => {
       m.sim.x = m.sim.homeX;
       m.sim.z = m.sim.homeZ;
@@ -455,20 +559,21 @@ export class VesperaEngine {
       m.sim.cooldown = 0;
       m.sim.stillTimer = 0;
       m.sim.stealProgress = 0;
+      m.sim.stareTimer = 0;
+      m.sim.headTilt = 0;
+      m.sim.pullTimer = 0;
+      m.sim.struggleProgress = 0;
+      m.sim.reactionGraceTimer = 0;
+      m.sim.activeTimer = 0;
+      m.sim.dissolveTimer = 0;
+      m.sim.hangHeight = m.sim.archetype === 'vine_hanged' ? 3.8 : 0;
+      m.group.scale.setScalar(1);
       m.group.visible = false;
     });
-    this.viewmodel.updateDeliveryListTexture(this.deliveries, this.packedBoxes);
-    this.viewmodel.updateMapTexture(
-      0.2,
-      -0.3,
-      Math.PI * 0.94,
-      this.deliveries,
-      this.upgrades.mapShortcutsUnlocked
-    );
 
     this.body = {
       x: 0.2,
-      y: groundHeightAt(0.2, -0.3),
+      y: floorHeightAt(0.2, -0.3),
       z: -0.3,
       vx: 0,
       vy: 0,
@@ -499,7 +604,38 @@ export class VesperaEngine {
     this.emitHud();
   }
 
+  public toggleOverlay(overlay: 'list' | 'map') {
+    if (this.mode !== 'playing' || this.activeStation !== 'none' || this.activeDialogue !== null) return;
+    if (this.activeOverlay === overlay) {
+      this.closeOverlay();
+      return;
+    }
+    this.activeOverlay = overlay;
+    this.keysHeld.clear();
+    this.isDraggingLook = false;
+    if (document.pointerLockElement === this.renderer.domElement) {
+      document.exitPointerLock?.();
+    }
+    this.audio.playTone(320, 0.06, 'triangle', 0.05);
+    this.emitHud();
+  }
+
+  public closeOverlay() {
+    this.activeOverlay = 'none';
+    this.keysHeld.clear();
+    this.emitHud();
+  }
+
   public buyShopOffer(shopId: ShopId, offerId: string) {
+    if (offerId === 'extra_oil_pouch' && this.oilFlasks >= this.maxOilFlasks) {
+      this.audio.playHurt();
+      this.showToast(
+        `Bolsa de óleo cheia (${this.oilFlasks}/${this.maxOilFlasks})! Expanda em Bolsos Amplos de Forro.`
+      );
+      this.emitHud();
+      return;
+    }
+
     const res = purchaseShopOffer(
       shopId,
       offerId,
@@ -517,24 +653,158 @@ export class VesperaEngine {
     this.barkCoins = res.barkCoins;
     this.upgrades = res.upgrades;
     this.consumables = res.consumables;
-    this.oilFlasks += res.oilFlasksGain;
     this.maxLanternOil = getMaxLanternOilForUpgrade(this.upgrades);
     this.maxPotions = getMaxPotionsForUpgrade(this.upgrades);
+    this.maxIngredients = getMaxIngredientStockForUpgrade(this.upgrades);
+    this.maxOilFlasks = getMaxOilFlasksForUpgrade(this.upgrades);
+    this.oilFlasks = Math.min(this.maxOilFlasks, this.oilFlasks + res.oilFlasksGain);
     if (res.immediateOilFill > 0) {
       this.lanternOil = Math.min(this.maxLanternOil, this.lanternOil + res.immediateOilFill);
       this.emberAnnounced = false;
     }
     this.world.shortcutMarkersGroup.visible = this.upgrades.mapShortcutsUnlocked;
-    this.viewmodel.updateMapTexture(
-      this.body.x,
-      this.body.z,
-      this.body.yaw,
-      this.deliveries,
-      this.upgrades.mapShortcutsUnlocked
-    );
+    this.syncActiveParcelVisual();
     this.audio.playDelivery();
     this.showToast(res.message);
     this.emitHud();
+  }
+
+  private getTotalIngredients(): number {
+    return (Object.values(this.ingredients) as number[]).reduce((a, b) => a + b, 0);
+  }
+
+  private addIngredientClamped(id: IngredientId, amount: number): number {
+    const room = Math.max(0, this.maxIngredients - this.getTotalIngredients());
+    const added = Math.min(room, amount);
+    if (added > 0) {
+      this.ingredients[id] += added;
+    }
+    return added;
+  }
+
+  private addOilFlasksClamped(amount: number): number {
+    const room = Math.max(0, this.maxOilFlasks - this.oilFlasks);
+    const added = Math.min(room, amount);
+    if (added > 0) {
+      this.oilFlasks += added;
+    }
+    return added;
+  }
+
+  private isOnSafeShortcut(): boolean {
+    if (!this.upgrades.mapShortcutsUnlocked) return false;
+    return SHORTCUT_TRAIL_POINTS.some(
+      ([sx, sz]) => Math.hypot(this.body.x - sx, this.body.z - sz) < 22
+    );
+  }
+
+  private getPackedTownIds(): TownId[] {
+    return (['mushroom_skylight', 'mirror_bridge', 'willow_root'] as TownId[]).filter(
+      (tid) => this.packedBoxes[tid] > 0
+    );
+  }
+
+  public isCarryingBox(): boolean {
+    return (
+      this.leftHandItem === 'parcel_box' &&
+      this.activeParcelTownId !== null &&
+      this.packedBoxes[this.activeParcelTownId] > 0
+    );
+  }
+
+  private syncActiveParcelVisual() {
+    const packedIds = this.getPackedTownIds();
+    if (packedIds.length === 0) {
+      this.activeParcelTownId = null;
+      if (this.leftHandItem === 'parcel_box') {
+        this.leftHandItem = 'none';
+      }
+      return;
+    }
+    if (!this.activeParcelTownId || this.packedBoxes[this.activeParcelTownId] <= 0) {
+      this.activeParcelTownId = packedIds[0];
+    }
+    const order =
+      this.deliveries.find((d) => d.townId === this.activeParcelTownId && !d.delivered) ??
+      this.deliveries.find((d) => d.townId === this.activeParcelTownId);
+    if (order) {
+      this.viewmodel.updateParcelBoxTexture(
+        order.townName,
+        order.potionName,
+        hasFragileProtection(this.upgrades)
+      );
+    }
+  }
+
+  private handleBoxImpactBreakage(reason: 'fall' | 'pull') {
+    const packedIds = this.getPackedTownIds();
+    if (packedIds.length === 0) return;
+    this.fragileBreakCooldown = 2.5;
+    if (hasFragileProtection(this.upgrades)) {
+      this.showToast('Caixa Reforçada protegeu sua encomenda contra o impacto!');
+      return;
+    }
+    const targetTown =
+      this.activeParcelTownId && this.packedBoxes[this.activeParcelTownId] > 0
+        ? this.activeParcelTownId
+        : packedIds[0];
+    this.packedBoxes[targetTown] = Math.max(0, this.packedBoxes[targetTown] - 1);
+    this.syncActiveParcelVisual();
+    this.audio.playHurt();
+    this.showToast(
+      reason === 'pull'
+        ? 'Sua Caixa Embalada quebrou ao ser puxada! Reforce na Loja de Frascos e Rolhas.'
+        : 'Sua Caixa Embalada quebrou na queda! Reforce na Loja de Frascos e Rolhas.'
+    );
+    this.emitHud();
+  }
+
+  private deliverOrderBox(order: DeliveryOrder): boolean {
+    if (order.delivered || this.packedBoxes[order.townId] <= 0) return false;
+
+    this.packedBoxes[order.townId] -= 1;
+    order.delivered = true;
+    this.completedDeliveriesCount += 1;
+    this.encounterPlan = generateRouteEncounterPlan(this.completedDeliveriesCount + 1);
+    const vis = this.world.deliveryVisuals.get(order.id);
+    if (vis) {
+      vis.beacon.visible = false;
+      vis.parcel.visible = true;
+    }
+
+    const reward = computeDeliveryReward(order, this.upgrades);
+    if (reward.consumedSeal && this.upgrades.fragileSeals > 0) {
+      this.upgrades = {
+        ...this.upgrades,
+        fragileSeals: this.upgrades.fragileSeals - 1,
+      };
+    }
+    this.barkCoins += reward.coins;
+    this.score += reward.score;
+
+    // Box vanishes from hands & active contract completes upon delivery
+    this.activeParcelTownId = null;
+    if (this.activeContractOrderId === order.id) {
+      this.activeContractOrderId = null;
+    }
+    if (this.leftHandItem === 'parcel_box') {
+      this.leftHandItem = 'none';
+    }
+    this.syncActiveParcelVisual();
+    this.audio.playDelivery();
+
+    const remaining = this.deliveries.filter((d) => !d.delivered).length;
+    const bonusStr = reward.bonusNote ? ` (${reward.bonusNote})` : '';
+    const dlgLines = getRecipientDialogue(order);
+    this.showToast(
+      remaining === 0
+        ? `${dlgLines.deliveredLine} +${reward.coins} moedas${bonusStr}! Volte à Libélula para retornar à cabana!`
+        : `+${reward.coins} moedas${bonusStr}! Volte à cabana escolher o próximo pedido (${remaining} restante(s)).`
+    );
+    this.activeDialogue = null;
+    this.keysHeld.clear();
+    this.emitHud();
+    return true;
   }
 
   public confirmRecipientDelivery() {
@@ -559,51 +829,37 @@ export class VesperaEngine {
       }
       return;
     }
+    this.deliverOrderBox(order);
+  }
 
-    this.packedBoxes[order.townId] -= 1;
-    order.delivered = true;
-    this.completedDeliveriesCount += 1;
-    const vis = this.world.deliveryVisuals.get(order.id);
-    if (vis) {
-      vis.beacon.visible = false;
-      vis.parcel.visible = true;
-    }
-
-    const reward = computeDeliveryReward(order, this.upgrades);
-    if (reward.consumedSeal && this.upgrades.fragileSeals > 0) {
-      this.upgrades = {
-        ...this.upgrades,
-        fragileSeals: this.upgrades.fragileSeals - 1,
-      };
-    }
-    this.barkCoins += reward.coins;
-    this.score += reward.score;
-    this.viewmodel.updateDeliveryListTexture(this.deliveries, this.packedBoxes);
-    this.viewmodel.updateMapTexture(
-      this.body.x,
-      this.body.z,
-      this.body.yaw,
+  public selectActiveOrder(orderId: string): { ok: boolean; message: string } {
+    const res = selectOrderContract(
+      orderId,
+      this.activeContractOrderId,
       this.deliveries,
-      this.upgrades.mapShortcutsUnlocked
+      this.packedBoxes,
+      this.droppedBoxTownId
     );
-    this.audio.playDelivery();
-
-    const remaining = this.deliveries.filter((d) => !d.delivered).length;
-    const bonusStr = reward.bonusNote ? ` (${reward.bonusNote})` : '';
-    this.showToast(
-      remaining === 0
-        ? `+${reward.coins} moedas de casca${bonusStr}! Todas entregas feitas — volte à cama na cabana!`
-        : `Entrega #${order.orderNumber} concluída! +${reward.coins} moedas${bonusStr}. Faltam ${remaining}.`
-    );
-    this.activeDialogue = null;
-    this.keysHeld.clear();
+    this.activeContractOrderId = res.activeContractOrderId;
+    if (!res.ok) {
+      this.audio.playHurt();
+    } else {
+      this.audio.playInteract();
+    }
+    this.showToast(res.message);
     this.emitHud();
+    return { ok: res.ok, message: res.message };
   }
 
   public packOrderBox(orderId: string) {
     const order = this.deliveries.find((d) => d.id === orderId);
     if (!order) return;
-    const res = packPotionIntoBox(order, this.craftedPotions, this.packedBoxes);
+    const res = packPotionIntoBox(
+      order,
+      this.craftedPotions,
+      this.packedBoxes,
+      this.activeContractOrderId
+    );
     if (!res.ok) {
       this.audio.playHurt();
       this.showToast(res.message);
@@ -612,9 +868,11 @@ export class VesperaEngine {
     }
     this.craftedPotions = res.craftedPotions;
     this.packedBoxes = res.packedBoxes;
-    this.viewmodel.updateDeliveryListTexture(this.deliveries, this.packedBoxes);
+    this.activeParcelTownId = order.townId;
+    this.leftHandItem = 'parcel_box';
+    this.syncActiveParcelVisual();
     this.audio.playDelivery();
-    this.showToast(res.message);
+    this.showToast(`${res.message} Caixa Embalada visível [5].`);
     this.emitHud();
   }
 
@@ -649,6 +907,7 @@ export class VesperaEngine {
     };
     let repelled = 0;
     for (const m of this.world.monsters) {
+      if (!m.group.visible) continue;
       const dist = Math.hypot(m.sim.x - this.body.x, m.sim.z - this.body.z);
       if (dist < 24) {
         m.sim.cooldown = 6.5;
@@ -676,7 +935,7 @@ export class VesperaEngine {
       fairySweets: this.consumables.fairySweets - 1,
     };
     for (const m of this.world.monsters) {
-      if (m.sim.archetype === 'magpie_fairy') {
+      if (m.group.visible && m.sim.archetype === 'magpie_fairy') {
         m.sim.state = 'scared';
         m.sim.cooldown = 14.0;
         m.sim.timer = 4.0;
@@ -702,6 +961,20 @@ export class VesperaEngine {
     this.audio.playInteract();
     this.showToast('Tônico de Corrida ativado: velocidade e vigor máximos por 20s!');
     this.emitHud();
+  }
+
+  public useHealingPotion() {
+    if (this.potionsCarried > 0 && this.health < this.maxHealth) {
+      this.potionsCarried -= 1;
+      this.health = Math.min(this.maxHealth, this.health + 40);
+      this.audio.playInteract();
+      this.showToast(`Poção de cura bebida (+40 Vitalidade · restam ${this.potionsCarried})!`);
+      this.emitHud();
+    } else if (this.potionsCarried <= 0) {
+      this.showToast('Sem poções de cura na bolsa! Misture no Caldeirão.');
+    } else {
+      this.showToast('Sua vitalidade já está cheia.');
+    }
   }
 
   public toggleLanternMode() {
@@ -764,7 +1037,15 @@ export class VesperaEngine {
         this.emberAnnounced = false;
       }
       if (res.oilFlaskGain) {
-        this.oilFlasks += res.oilFlaskGain;
+        const addedFlasks = this.addOilFlasksClamped(res.oilFlaskGain);
+        if (addedFlasks < res.oilFlaskGain) {
+          this.showToast(
+            `${res.title} criado! (+${addedFlasks} frasco; bolsa de óleo em ${this.oilFlasks}/${this.maxOilFlasks})`
+          );
+          this.audio.playInteract();
+          this.emitHud();
+          return;
+        }
       }
       this.audio.playInteract();
       this.showToast(`${res.title} criado! (${res.description})`);
@@ -793,6 +1074,10 @@ export class VesperaEngine {
   }
 
   public togglePause() {
+    if (this.activeOverlay !== 'none') {
+      this.closeOverlay();
+      return;
+    }
     if (this.activeStation !== 'none') {
       this.closeStationModal();
       return;
@@ -824,26 +1109,51 @@ export class VesperaEngine {
   }
 
   public equipLeftHand(item: LeftHandItem) {
-    if (item === 'watering_can' && !this.hasWateringCan) {
-      this.showToast('Pegue primeiro o Regador ao lado da porta de entrada da cabana!');
+    if (item === 'none') {
+      this.leftHandItem = 'none';
+      this.emitHud();
       return;
     }
-    this.leftHandItem = this.leftHandItem === item ? 'none' : item;
-    if (this.leftHandItem === 'map') {
-      this.viewmodel.updateMapTexture(
-        this.body.x,
-        this.body.z,
-        this.body.yaw,
-        this.deliveries,
-        this.upgrades.mapShortcutsUnlocked
-      );
+    const packedIds = this.getPackedTownIds();
+    if (packedIds.length === 0) {
+      this.showToast('Nenhuma Caixa Embalada na bolsa. Embale na Estação de Embalagem!');
+      return;
+    }
+    if (this.leftHandItem === 'parcel_box') {
+      if (packedIds.length > 1) {
+        const curIdx = this.activeParcelTownId ? packedIds.indexOf(this.activeParcelTownId) : 0;
+        this.activeParcelTownId = packedIds[(curIdx + 1) % packedIds.length];
+        this.syncActiveParcelVisual();
+        const curOrder = this.deliveries.find((d) => d.townId === this.activeParcelTownId);
+        this.showToast(
+          curOrder ? `Caixa em mãos: ${getPackedBoxLabel(curOrder.townName)}` : 'Caixa alternada.'
+        );
+      } else {
+        this.leftHandItem = 'none';
+      }
+    } else {
+      if (
+        this.activeInteractable?.kind === 'delivery_box' &&
+        this.activeInteractable.townId &&
+        this.packedBoxes[this.activeInteractable.townId] > 0
+      ) {
+        this.activeParcelTownId = this.activeInteractable.townId;
+      }
+      this.leftHandItem = 'parcel_box';
+      this.syncActiveParcelVisual();
     }
     this.audio.playTone(320, 0.06, 'triangle', 0.05);
     this.emitHud();
   }
 
   public requestPointerLock() {
-    if (this.mode !== 'playing' || this.activeStation !== 'none' || this.activeDialogue !== null) return;
+    if (
+      this.mode !== 'playing' ||
+      this.activeStation !== 'none' ||
+      this.activeDialogue !== null ||
+      this.activeOverlay !== 'none'
+    )
+      return;
     const canvas = this.renderer.domElement;
     if (document.pointerLockElement !== canvas) {
       try {
@@ -919,6 +1229,20 @@ export class VesperaEngine {
       return;
     }
 
+    if (this.activeOverlay !== 'none') {
+      if (code === 'Escape' || code === 'KeyE') {
+        e.preventDefault();
+        this.closeOverlay();
+      } else if (code === 'Digit2') {
+        e.preventDefault();
+        this.toggleOverlay('list');
+      } else if (code === 'Digit3') {
+        e.preventDefault();
+        this.toggleOverlay('map');
+      }
+      return;
+    }
+
     if (code === 'KeyP' || (code === 'Escape' && !this.isPointerLocked)) {
       if (this.mode === 'playing' || this.mode === 'paused') {
         e.preventDefault();
@@ -936,17 +1260,29 @@ export class VesperaEngine {
 
     if (!this.keysHeld.has(code)) {
       if (code === 'Space') this.jumpJustPressed = true;
-      if (code === 'KeyE') this.interactJustPressed = true;
+      if (code === 'KeyE') {
+        if (this.isBeingDragged) {
+          this.struggleJustPressed = true;
+        } else {
+          this.interactJustPressed = true;
+        }
+      }
       if (code === 'KeyF') this.toggleLanternMode();
       if (code === 'KeyR') this.useOilFlaskJustPressed = true;
-      if (code === 'KeyQ') this.usePotionJustPressed = true;
+      if (code === 'KeyQ' || code === 'Digit1') this.usePotionJustPressed = true;
       if (code === 'KeyG') this.useSoundFlaskJustPressed = true;
       if (code === 'KeyT') this.useSweetJustPressed = true;
       if (code === 'KeyV') this.useSprintTonicJustPressed = true;
-      if (code === 'Digit1') this.equipLeftHand('potion');
-      if (code === 'Digit2') this.equipLeftHand('list');
-      if (code === 'Digit3') this.equipLeftHand('map');
-      if (code === 'Digit4') this.equipLeftHand('watering_can');
+      if (code === 'Digit2') this.toggleOverlay('list');
+      if (code === 'Digit3') this.toggleOverlay('map');
+      if (code === 'Digit4') {
+        this.showToast(
+          this.hasWateringCan
+            ? 'Regador guardado na bolsa: aperte [E] perto de um canteiro seco para regar.'
+            : 'Pegue o Regador ao lado da porta da cabana.'
+        );
+      }
+      if (code === 'Digit5') this.equipLeftHand('parcel_box');
       if (code === 'KeyB') this.toggleHeadBob();
     }
     this.keysHeld.add(code);
@@ -978,7 +1314,13 @@ export class VesperaEngine {
   };
 
   private handleMouseDown = (e: MouseEvent) => {
-    if (this.mode !== 'playing' || this.activeStation !== 'none' || this.activeDialogue !== null) return;
+    if (
+      this.mode !== 'playing' ||
+      this.activeStation !== 'none' ||
+      this.activeDialogue !== null ||
+      this.activeOverlay !== 'none'
+    )
+      return;
     this.audio.startAmbience();
     if (e.button === 2) {
       e.preventDefault();
@@ -994,7 +1336,13 @@ export class VesperaEngine {
   };
 
   private handleMouseMove = (e: MouseEvent) => {
-    if (this.mode !== 'playing' || this.activeStation !== 'none' || this.activeDialogue !== null) return;
+    if (
+      this.mode !== 'playing' ||
+      this.activeStation !== 'none' ||
+      this.activeDialogue !== null ||
+      this.activeOverlay !== 'none'
+    )
+      return;
     if (this.isPointerLocked || this.isDraggingLook) {
       const sens = 0.0024;
       this.pendingYawDelta -= e.movementX * sens;
@@ -1026,10 +1374,17 @@ export class VesperaEngine {
     this.ps1Uniforms.uLanternIntensity.value = this.playerLanternLight.intensity;
     this.ps1Uniforms.uLanternRadius.value = this.playerLanternLight.distance;
 
-    const lights = this.world.ambientLights;
+    // Sort ambient world lights by squared distance to camera so all 3 towns' low streetlamps light up smoothly
+    const sortedLights = this.world.ambientLights
+      .map((pl) => {
+        pl.getWorldPosition(this._v2);
+        return { pl, distSq: this._v2.distanceToSquared(this.camera.position) };
+      })
+      .sort((a, b) => a.distSq - b.distSq);
+
     for (let i = 0; i < PS1_WORLD_LIGHT_COUNT; i++) {
-      if (i < lights.length) {
-        const pl = lights[i];
+      if (i < sortedLights.length) {
+        const pl = sortedLights[i].pl;
         pl.getWorldPosition(this._v2).applyMatrix4(viewMatrix);
         this.ps1Uniforms.uWorldLightViewPos.value[i].copy(this._v2);
         this.ps1Uniforms.uWorldLightColors.value[i].copy(pl.color);
@@ -1072,11 +1427,11 @@ export class VesperaEngine {
 
     this.syncPs1LightUniforms();
 
-    // Pass 1: Render low-res PS1 3D world + FPP viewmodel into internal 240p render target
+    // Pass 1: Render low-res PS1 3D world + carried Caixa Embalada (only when isCarryingBox === true)
     this.renderer.setRenderTarget(this.ps1RenderTarget);
     this.renderer.clear();
     this.renderer.render(this.scene, this.camera);
-    if (this.mode === 'playing') {
+    if (this.mode === 'playing' && this.isCarryingBox()) {
       this.renderer.clearDepth();
       this.renderer.render(this.viewmodel.scene, this.viewmodel.camera);
     }
@@ -1134,6 +1489,12 @@ export class VesperaEngine {
 
     const starMat = this.world.starsPoints.material as THREE.PointsMaterial;
     starMat.opacity = atmo.starAlpha;
+    this.world.starsPoints.position.set(this.camera.position.x, 0, this.camera.position.z);
+
+    const nightFactor = Math.min(1, Math.max(atmo.starAlpha, computeNightEscalation(this.hourFloat, 1)));
+    this.world.firefliesUniforms.uTime.value = this.elapsed;
+    this.world.firefliesUniforms.uNightFactor.value = nightFactor;
+    this.world.firefliesUniforms.uPixelRatio.value = 1;
 
     const signTick = Math.floor(this.elapsed * 2.5);
     if (signTick !== this.lastSignTick) {
@@ -1157,35 +1518,14 @@ export class VesperaEngine {
         this.world.dragonflyRestPos.y + Math.sin(this.elapsed * 2.4) * 0.14;
     }
 
-    // Gentle yard critters wandering & hopping
-    for (const c of this.world.critters) {
-      c.phase += dt;
-      c.cooldown = Math.max(0, c.cooldown - dt);
-
-      if (c.kind === 'beetle') {
-        const cx = c.homeX + Math.cos(c.phase * 0.65) * 1.4;
-        const cz = c.homeZ + Math.sin(c.phase * 1.3) * 0.9;
-        const gy = groundHeightAt(cx, cz);
-        c.group.position.set(cx, gy, cz);
-        c.group.rotation.y = Math.atan2(
-          -Math.sin(c.phase * 0.65) * 0.65 * 1.4,
-          Math.cos(c.phase * 1.3) * 1.3 * 0.9
-        );
-        c.interactable.x = cx;
-        c.interactable.y = gy + 0.35;
-        c.interactable.z = cz;
-      } else {
-        const hopWave = Math.max(0, Math.sin(c.phase * 2.2));
-        const cx = c.homeX + Math.sin(c.phase * 0.45) * 1.1;
-        const cz = c.homeZ + Math.cos(c.phase * 0.45) * 0.7;
-        const gy = groundHeightAt(cx, cz) + hopWave * 0.32;
-        c.group.position.set(cx, gy, cz);
-        c.group.rotation.y = c.phase * 0.45;
-        c.interactable.x = cx;
-        c.interactable.y = gy + 0.35;
-        c.interactable.z = cz;
-      }
-    }
+    // Anatomical daytime forest wildlife roaming, hopping, and owl head-swivels
+    updateForestFaunaAnimations(
+      this.world.critters,
+      this.elapsed,
+      dt,
+      isDragonflyFlightWindow(this.hourFloat),
+      groundHeightAt
+    );
 
     this.world.deliveryVisuals.forEach((vis) => {
       vis.beacon.rotation.y += dt * 1.8;
@@ -1204,10 +1544,6 @@ export class VesperaEngine {
       this.particlePositions[idx + 1] += this.particleVelocities[idx + 1] * dt;
       this.particlePositions[idx + 2] += this.particleVelocities[idx + 2] * dt;
 
-      if (i >= 25) {
-        this.particlePositions[idx + 1] += Math.sin(this.elapsed * 2 + i) * 0.25 * dt;
-      }
-
       if (this.particleAges[i] > 5.0) {
         this.respawnParticle(i, false);
       }
@@ -1216,8 +1552,12 @@ export class VesperaEngine {
   }
 
   private stepGameplay(dt: number) {
-    if (this.activeStation !== 'none' || this.activeDialogue !== null) {
-      // Freeze player movement while reading Mural, mixing in Cauldron, or talking in Town/Shops
+    if (
+      this.activeStation !== 'none' ||
+      this.activeDialogue !== null ||
+      this.activeOverlay !== 'none'
+    ) {
+      // Freeze player movement while reading 2D overlays, Mural, Cauldron, or Town/Shop dialogue
       return;
     }
 
@@ -1269,8 +1609,13 @@ export class VesperaEngine {
       (this.keysHeld.has('ControlLeft') || this.keysHeld.has('KeyC') ? 1 : 0);
 
     this.sprintBoostTimer = Math.max(0, this.sprintBoostTimer - dt);
+    this.takeoffGraceTimer = Math.max(0, this.takeoffGraceTimer - dt);
+    this.fragileBreakCooldown = Math.max(0, this.fragileBreakCooldown - dt);
     const flightMods = getDragonflyFlightModifiers(this.upgrades);
 
+    const struggleInput = this.struggleJustPressed || this.jumpJustPressed;
+    this.struggleJustPressed = false;
+    const preStepVy = this.body.vy;
     const moveRes = stepPlayerMovement(
       this.body,
       {
@@ -1283,6 +1628,7 @@ export class VesperaEngine {
         sprintBoostActive: this.sprintBoostTimer > 0,
         dragonflySpeedMult: flightMods.speedMult,
         dragonflyAgilityMult: flightMods.agilityMult,
+        dragonflyMaxAltitude: flightMods.maxAltitude,
       },
       dt,
       this.colliders,
@@ -1295,6 +1641,9 @@ export class VesperaEngine {
     if (moveRes.landed) {
       this.audio.playFootstep();
       this.trauma = Math.min(1, this.trauma + 0.14);
+      if (!this.body.isMounted && preStepVy < -10.5 && this.fragileBreakCooldown <= 0) {
+        this.handleBoxImpactBreakage('fall');
+      }
     }
 
     if (this.body.grounded && this.body.walkDistance - this.lastStepDist > 2.1) {
@@ -1303,12 +1652,21 @@ export class VesperaEngine {
     }
 
     const inCabin = Math.hypot(this.body.x - CABIN_CENTER.x, this.body.z - CABIN_CENTER.z) < 4.5;
+    const inTownSanctuary = TOWN_METADATA.some(
+      (t) => Math.hypot(this.body.x - t.center.x, this.body.z - t.center.z) < 14.5
+    );
+    const nightFactor = Math.min(1, Math.max(nextAtmo.starAlpha, computeNightEscalation(this.hourFloat, 1)));
+    this.audio.updateAmbience(dt, nightFactor, !inCabin && !inTownSanctuary);
+
+    const effectiveOilMult =
+      getLanternDrainMultiplier(this.upgrades) *
+      (this.body.isMounted ? flightMods.flightOilEfficiencyMult : 1);
     const lightProfile = getLanternLightProfile(
       this.lanternMode,
       this.lanternOil,
       nextAtmo.lanternWarmth,
       inCabin,
-      getLanternDrainMultiplier(this.upgrades)
+      effectiveOilMult
     );
 
     this.lanternOil = Math.max(0, this.lanternOil - lightProfile.oilDrainPerSec * dt);
@@ -1324,7 +1682,11 @@ export class VesperaEngine {
 
     if (this.useSoundFlaskJustPressed) {
       this.useSoundFlaskJustPressed = false;
-      this.useSoundFlask();
+      if (this.canReturnWateringCanAtSpot()) {
+        this.returnWateringCan();
+      } else {
+        this.useSoundFlask();
+      }
     }
 
     if (this.useSweetJustPressed) {
@@ -1339,32 +1701,21 @@ export class VesperaEngine {
 
     if (this.usePotionJustPressed) {
       this.usePotionJustPressed = false;
-      if (this.potionsCarried > 0 && this.health < 100) {
-        this.potionsCarried -= 1;
-        this.health = Math.min(100, this.health + 40);
-        this.audio.playInteract();
-        this.showToast('Tônico bebido: +40 Vitalidade!');
-      } else {
-        this.showToast('Sem poções de cura na bolsa ou vitalidade cheia.');
-      }
+      this.useHealingPotion();
     }
 
-    if (this.body.isMounted) {
-      this.world.dragonflyGroup.visible = false;
-      const landingZone = checkForcedLandingZone(this.body.x, this.body.z);
-      if (landingZone) {
-        this.dismountDragonfly(landingZone.reason);
-      }
-    } else {
-      this.world.dragonflyGroup.visible = true;
-    }
+    this.world.dragonflyGroup.visible = !this.body.isMounted;
 
     const speed = Math.hypot(this.body.vx, this.body.vz);
     const lookDelta = Math.abs(yawDelta) + Math.abs(pitchDelta);
-    const inTownSanctuary = TOWN_METADATA.some(
-      (t) => Math.hypot(this.body.x - t.center.x, this.body.z - t.center.z) < 14.5
+    this.updateNightMonsters(
+      dt,
+      speed,
+      lookDelta,
+      inCabin || inTownSanctuary,
+      lightProfile.effectiveState,
+      struggleInput
     );
-    this.updateNightMonsters(dt, speed, lookDelta, inCabin || inTownSanctuary, lightProfile.effectiveState);
 
     const bobFactor = this.settings.headBobEnabled && this.body.grounded ? Math.min(1, speed / 6.5) : 0;
     const bobY = Math.sin(this.body.walkDistance * 2.9) * 0.055 * bobFactor;
@@ -1391,16 +1742,18 @@ export class VesperaEngine {
 
     const sinY = Math.sin(this.body.yaw);
     const cosY = Math.cos(this.body.yaw);
+    // Waist-height lantern PointLight only (no 3D lantern viewmodel mesh)
     this.playerLanternLight.position.set(
-      this.camera.position.x - sinY * 0.85 + cosY * 0.35,
-      this.camera.position.y - 0.15,
-      this.camera.position.z - cosY * 0.85 - sinY * 0.35
+      this.camera.position.x - sinY * 0.35 + cosY * 0.22,
+      this.camera.position.y - 0.65,
+      this.camera.position.z - cosY * 0.35 - sinY * 0.22
     );
     const activeProfile = getLanternLightProfile(
       this.lanternMode,
       this.lanternOil,
       nextAtmo.lanternWarmth,
-      inCabin
+      inCabin,
+      getLanternDrainMultiplier(this.upgrades)
     );
     const oilRatio = this.lanternOil / this.maxLanternOil;
     const flicker = 0.92 + Math.sin(this.elapsed * 14) * 0.08;
@@ -1410,34 +1763,27 @@ export class VesperaEngine {
       activeProfile.effectiveState === 'ember' ? 0xff5a22 : 0xff9a3d
     );
 
+    const carryingBox = this.isCarryingBox();
+    this.viewmodel.uniforms.uLanternColor.value.copy(this.playerLanternLight.color);
+    this.viewmodel.uniforms.uLanternIntensity.value =
+      activeProfile.effectiveState === 'off'
+        ? 0.08
+        : Math.min(2.2, activeProfile.intensity * 0.45) * flicker;
     this.viewmodel.update(
-      dt,
       this.elapsed,
       this.body.walkDistance,
       speed,
       this.body.isMounted,
       this.settings.headBobEnabled,
-      this.leftHandItem,
-      oilRatio,
-      activeProfile.effectiveState,
-      yawDelta,
+      carryingBox,
       this.settings.ps1JitterEnabled
     );
-
-    if (this.leftHandItem === 'map') {
-      this.viewmodel.updateMapTexture(
-        this.body.x,
-        this.body.z,
-        this.body.yaw,
-        this.deliveries,
-        this.upgrades.mapShortcutsUnlocked
-      );
-    }
 
     this.world.oilLevelMesh.scale.y = Math.max(0.08, oilRatio);
 
     this.hudEmitTimer += dt;
-    if (this.hudEmitTimer >= 0.12) {
+    const hudInterval = this.isBeingDragged ? 0.045 : 0.12;
+    if (this.hudEmitTimer >= hudInterval) {
       this.hudEmitTimer = 0;
       this.emitHud();
     }
@@ -1453,7 +1799,7 @@ export class VesperaEngine {
     );
     this.body.x = resolved.x;
     this.body.z = resolved.z;
-    const groundY = groundHeightAt(this.body.x, this.body.z);
+    const groundY = floorHeightAt(this.body.x, this.body.z);
     this.body.isMounted = false;
     this.body.y = groundY;
     this.body.vy = 0;
@@ -1463,12 +1809,21 @@ export class VesperaEngine {
     if (Math.hypot(this.body.x - PIER_CENTER.x, this.body.z - PIER_CENTER.z) < 8) {
       this.world.dragonflyGroup.position.copy(this.world.dragonflyRestPos);
     } else {
-      // Park dragonfly slightly behind the landing vector outside forced-landing zones
+      // Park dragonfly right beside the player, resolved safely outside buildings and tree trunks
       const sinY = Math.sin(this.body.yaw);
       const cosY = Math.cos(this.body.yaw);
-      const px = this.body.x + sinY * 3.2;
-      const pz = this.body.z + cosY * 3.2;
-      this.world.dragonflyGroup.position.set(px, groundHeightAt(px, pz) + 1.25, pz);
+      const parked = resolveHorizontalCollision(
+        this.body.x + sinY * 3.0,
+        groundY,
+        this.body.z + cosY * 3.0,
+        1.0,
+        this.colliders
+      );
+      this.world.dragonflyGroup.position.set(
+        parked.x,
+        floorHeightAt(parked.x, parked.z) + 1.25,
+        parked.z
+      );
       this.world.dragonflyGroup.rotation.set(0, this.body.yaw + Math.PI, 0);
     }
     this.audio.playInteract();
@@ -1495,79 +1850,371 @@ export class VesperaEngine {
     dt: number,
     speed: number,
     lookDelta: number,
-    inCabin: boolean,
-    lanternState: 'strong' | 'low' | 'off' | 'ember'
+    inSanctuary: boolean,
+    lanternState: 'strong' | 'low' | 'off' | 'ember',
+    struggleInput = false
   ) {
     const isNightDanger = isDragonflyFlightWindow(this.hourFloat);
     const escalation = computeNightEscalation(this.hourFloat, this.day);
-    const activeCount = getActiveMonsterCount(escalation, this.world.monsters.length);
-    const speedMult = getMonsterSpeedMultiplier(escalation);
+    const deliveryNumber = this.completedDeliveriesCount + 1;
+    const speedMult = getMonsterSpeedMultiplier(escalation, deliveryNumber);
+    const reactionMult = getReactionTimeMultiplier(deliveryNumber);
     const forwardX = -Math.sin(this.body.yaw);
     const forwardZ = -Math.cos(this.body.yaw);
 
-    this.world.monsters.forEach((m, idx) => {
-      m.phase += dt;
-      if (!isNightDanger || idx >= activeCount) {
+    const onSafeShortcut = this.isOnSafeShortcut();
+    if (!isNightDanger || inSanctuary || onSafeShortcut) {
+      this.isBeingDragged = false;
+      this.activeDragStruggle = 0;
+      this.activeDragMonsterName = null;
+      this.dragIntensity = Math.max(0, this.dragIntensity - dt * 2.5);
+      if (this.activeEncounter) {
+        const activeM = this.world.monsters[this.activeEncounter.monsterIdx];
+        if (activeM) {
+          activeM.group.visible = false;
+          activeM.group.scale.setScalar(1);
+        }
+        this.activeEncounter.slot.resolved = true;
+        this.activeEncounter = null;
+      }
+      for (const m of this.world.monsters) {
         m.group.visible = false;
+      }
+      return;
+    }
+
+    if (!this.activeEncounter) {
+      const routePos = getPlayerRouteProgress(this.body.x, this.body.z);
+      if (routePos) {
+        const slots = this.encounterPlan[routePos.townId];
+        const candidate = slots.find(
+          (s) => !s.triggered && !s.resolved && Math.abs(routePos.progress - s.triggerProgress) < 0.032
+        );
+        if (candidate) {
+          const chosenArchetype =
+            candidate.archetype === 'magpie_fairy' && this.body.isMounted
+              ? 'thorn_runner'
+              : candidate.archetype;
+          const monsterIdx = this.world.monsters.findIndex((m) => m.sim.archetype === chosenArchetype);
+          if (monsterIdx >= 0) {
+            const m = this.world.monsters[monsterIdx];
+            const tOffset = chosenArchetype === 'distant_silhouette' ? 0.055 : chosenArchetype === 'tall_big_eyes' ? 0.036 : 0.028;
+            const spawnAhead = sampleRoutePoint(routePos.townId, Math.min(0.95, routePos.progress + tOffset));
+            const spawnBehind = sampleRoutePoint(routePos.townId, Math.max(0.05, routePos.progress - tOffset));
+            const distAhead = Math.hypot(spawnAhead.x - this.body.x, spawnAhead.z - this.body.z);
+            const basePt = distAhead >= 11 ? spawnAhead : spawnBehind;
+
+            const sideSign = Math.random() > 0.5 ? 1 : -1;
+            const perpX = -basePt.tz * sideSign;
+            const perpZ = basePt.tx * sideSign;
+
+            let spawnX = basePt.x;
+            let spawnZ = basePt.z;
+            if (chosenArchetype === 'distant_silhouette') {
+              spawnX += perpX * 4.2;
+              spawnZ += perpZ * 4.2;
+            } else if (chosenArchetype === 'peeking_gnome') {
+              spawnX += perpX * 4.4;
+              spawnZ += perpZ * 4.4;
+            } else if (chosenArchetype === 'tall_big_eyes') {
+              spawnX += perpX * 11.5;
+              spawnZ += perpZ * 11.5;
+            } else if (chosenArchetype === 'smooth_watcher') {
+              spawnX += perpX * 3.8;
+              spawnZ += perpZ * 3.8;
+            } else if (chosenArchetype === 'spore_crawler') {
+              spawnX += perpX * 2.1;
+              spawnZ += perpZ * 2.1;
+            } else if (chosenArchetype === 'drowned_reflection') {
+              const puddle = MIRROR_PUDDLES.find((p) => {
+                const pd = Math.hypot(p.x - this.body.x, p.z - this.body.z);
+                return pd >= 8 && pd <= 42;
+              });
+              if (puddle) {
+                spawnX = puddle.x;
+                spawnZ = puddle.z;
+              } else {
+                spawnX += perpX * 1.4;
+                spawnZ += perpZ * 1.4;
+              }
+            } else if (chosenArchetype === 'vine_hanged') {
+              spawnX += perpX * 1.1;
+              spawnZ += perpZ * 1.1;
+            }
+
+            m.sim.homeX = spawnX;
+            m.sim.homeZ = spawnZ;
+            m.sim.x = spawnX;
+            m.sim.z = spawnZ;
+            m.sim.yaw = Math.atan2(this.body.x - spawnX, this.body.z - spawnZ);
+            m.sim.state = 'idle';
+            m.sim.timer = 0;
+            m.sim.cooldown = 0;
+            m.sim.stillTimer = 0;
+            m.sim.stealProgress = 0;
+            m.sim.chargeVx = 0;
+            m.sim.chargeVz = 0;
+            m.sim.stareTimer = 0;
+            m.sim.headTilt = 0;
+            m.sim.pullTimer = 0;
+            m.sim.struggleProgress = 0;
+            m.sim.reactionGraceTimer = 0;
+            m.sim.activeTimer = 0;
+            m.sim.dissolveTimer = 0;
+            m.sim.hangHeight = chosenArchetype === 'vine_hanged' ? 3.8 : 0;
+            m.group.scale.setScalar(1);
+            m.group.visible = true;
+
+            candidate.triggered = true;
+            this.activeEncounter = {
+              slot: candidate,
+              monsterIdx,
+              timeActive: 0,
+            };
+          }
+        }
+      }
+    }
+
+    if (!this.activeEncounter) {
+      this.isBeingDragged = false;
+      this.activeDragStruggle = 0;
+      this.activeDragMonsterName = null;
+      this.dragIntensity = Math.max(0, this.dragIntensity - dt * 1.6);
+      for (const m of this.world.monsters) {
+        m.group.visible = false;
+      }
+      return;
+    }
+
+    this.activeEncounter.timeActive += dt;
+    const m = this.world.monsters[this.activeEncounter.monsterIdx];
+    this.world.monsters.forEach((other, idx) => {
+      if (idx !== this.activeEncounter?.monsterIdx) {
+        other.group.visible = false;
+      }
+    });
+
+    m.phase += dt;
+    m.group.visible = true;
+
+    const roadInfo = nearestRoadPoint(this.body.x, this.body.z);
+    const inPuddle = isPointInMirrorPuddle(this.body.x, this.body.z);
+
+    const ev = stepMonsterAI(
+      m.sim,
+      {
+        x: this.body.x,
+        z: this.body.z,
+        forwardX,
+        forwardZ,
+        speed,
+        lookDelta,
+        lanternState,
+        isMounted: this.body.isMounted,
+        inCabin: inSanctuary,
+        speedMult,
+        reactionMult,
+        roadNearestX: roadInfo.x,
+        roadNearestZ: roadInfo.z,
+        roadDist: roadInfo.dist,
+        inPuddle,
+        struggleInput,
+      },
+      dt
+    );
+
+    let hoverY = 0;
+    if (m.sim.archetype === 'magpie_fairy') {
+      hoverY = 1.65 + Math.sin(m.phase * 5.2) * 0.25;
+      m.wingMeshes.forEach((w, wi) => {
+        w.rotation.z = Math.sin(m.phase * 22 + wi) * 0.45 * (wi === 0 ? -1 : 1);
+      });
+    } else if (m.sim.archetype === 'tall_big_eyes') {
+      if (m.sim.state === 'sinking') {
+        hoverY = -(1.1 - m.sim.timer) * 3.2;
+      }
+    } else if (m.sim.archetype === 'distant_silhouette') {
+      if (m.sim.state === 'sinking') {
+        hoverY = -(1.1 - m.sim.timer) * 2.8;
+      }
+    } else if (m.sim.archetype === 'peeking_gnome') {
+      if (m.sim.state === 'hiding') {
+        hoverY = -0.35;
+      }
+    } else if (m.sim.archetype === 'smooth_watcher') {
+      if (m.headGroup) {
+        m.headGroup.rotation.z = m.sim.headTilt ?? 0;
+      }
+    } else if (m.sim.archetype === 'spore_crawler') {
+      if (m.disguiseGroup) {
+        m.disguiseGroup.visible =
+          m.sim.state === 'telegraph' || m.sim.state === 'leaping' || m.sim.state === 'recover';
+      }
+      if (m.sim.state === 'leaping') {
+        hoverY = Math.sin(m.phase * 14) * 0.45 + 0.35;
+      }
+    } else if (m.sim.archetype === 'vine_hanged') {
+      hoverY = m.sim.hangHeight ?? 0.5;
+      m.group.rotation.z = Math.sin(this.elapsed * 2.2) * 0.06;
+    }
+
+    if (m.sim.state === 'dissolving') {
+      const ratio = Math.max(0.05, (m.sim.dissolveTimer ?? 0) / 1.6);
+      m.group.scale.setScalar(ratio);
+      hoverY -= (1 - ratio) * 1.6;
+    } else {
+      m.group.scale.setScalar(1);
+    }
+
+    if (m.sim.archetype !== 'vine_hanged') {
+      m.group.rotation.z = 0;
+    }
+    m.group.position.set(m.sim.x, floorHeightAt(m.sim.x, m.sim.z) + hoverY, m.sim.z);
+    m.group.rotation.y = m.sim.yaw;
+
+    if (m.sim.archetype === 'thorn_runner') {
+      m.coreMat.emissiveIntensity =
+        m.sim.state === 'telegraph' ? 4.2 + Math.sin(this.elapsed * 26) * 1.2 : m.sim.state === 'charging' ? 3.2 : 1.3;
+    } else if (m.sim.archetype === 'moss_statue' || m.sim.archetype === 'shadow_puller') {
+      m.coreMat.emissiveIntensity = m.sim.state === 'frozen' ? 0.55 : m.sim.state === 'pulling' ? 3.4 : 2.1;
+    } else if (m.sim.archetype === 'dew_tracker') {
+      m.coreMat.emissiveIntensity = m.sim.state === 'passing' ? 0.45 : 1.55;
+    } else if (m.sim.archetype === 'drowned_reflection') {
+      m.coreMat.emissiveIntensity = m.sim.state === 'pulling' ? 3.2 : 1.4;
+    }
+
+    const monsterLabel =
+      m.sim.archetype === 'shadow_puller'
+        ? 'Puxador das Sombras'
+        : m.sim.archetype === 'moss_statue'
+        ? 'Estátua de Musgo'
+        : m.sim.archetype === 'drowned_reflection'
+        ? 'Reflexo Afogado'
+        : m.sim.archetype === 'vine_hanged'
+        ? 'Enforcado de Cipó'
+        : m.sim.archetype === 'thorn_runner'
+        ? 'Corredor de Espinhos'
+        : m.sim.archetype === 'spore_crawler'
+        ? 'Esporo-Rastejante'
+        : 'Rastreador de Orvalho';
+
+    // Active drag-into-forest physics & damage loop
+    if (m.sim.state === 'pulling') {
+      if (this.body.isMounted) {
+        this.dismountDragonfly('Arrancado da libélula para dentro da floresta escura!');
+      }
+      const dragSpeed = 6.2;
+      const dirX = m.sim.pullDirX ?? 1;
+      const dirZ = m.sim.pullDirZ ?? 0;
+      const resolvedDrag = resolveHorizontalCollision(
+        this.body.x + dirX * dragSpeed * dt,
+        this.body.y,
+        this.body.z + dirZ * dragSpeed * dt,
+        PLAYER_RADIUS,
+        this.colliders
+      );
+      this.body.x = resolvedDrag.x;
+      this.body.z = resolvedDrag.z;
+      this.body.y = floorHeightAt(this.body.x, this.body.z);
+      this.health = Math.max(0, this.health - (ev.pullDamage ?? 0));
+      this.isBeingDragged = true;
+      this.activeDragStruggle = m.sim.struggleProgress ?? 0;
+      this.activeDragMonsterName = monsterLabel;
+      this.dragIntensity = Math.min(1, 0.65 + (1 - this.health / 100) * 0.35);
+      this.trauma = Math.max(this.trauma, 0.32);
+
+      if (this.health <= 0) {
+        this.endGame('forest_lost');
         return;
       }
-      m.group.visible = true;
+    } else {
+      this.isBeingDragged = false;
+      this.activeDragStruggle = 0;
+      this.activeDragMonsterName = null;
+      this.dragIntensity = Math.max(0, this.dragIntensity - dt * 1.4);
+    }
 
-      const ev = stepMonsterAI(
-        m.sim,
-        {
-          x: this.body.x,
-          z: this.body.z,
-          forwardX,
-          forwardZ,
-          speed,
-          lookDelta,
-          lanternState,
-          isMounted: this.body.isMounted,
-          inCabin,
-          speedMult,
-        },
-        dt
+    if (ev.startedPull) {
+      this.audio.playPullGrab();
+      if (this.fragileBreakCooldown <= 0) {
+        this.handleBoxImpactBreakage('pull');
+      }
+      this.showToast(
+        `${monsterLabel} agarrou você! Aperte [E] repetidamente para se soltar!`
       );
-
-      let hoverY = 0;
-      if (m.sim.archetype === 'magpie_fairy') {
-        hoverY = 1.65 + Math.sin(m.phase * 5.2) * 0.25;
-        m.wingMeshes.forEach((w, wi) => {
-          w.rotation.z = Math.sin(m.phase * 22 + wi) * 0.45 * (wi === 0 ? -1 : 1);
-        });
-      }
-      m.group.position.set(m.sim.x, groundHeightAt(m.sim.x, m.sim.z) + hoverY, m.sim.z);
-      m.group.rotation.y = m.sim.yaw;
-
-      if (m.sim.archetype === 'thorn_runner') {
-        m.coreMat.emissiveIntensity =
-          m.sim.state === 'telegraph' ? 4.2 + Math.sin(this.elapsed * 26) * 1.2 : m.sim.state === 'charging' ? 3.2 : 1.3;
-      } else if (m.sim.archetype === 'moss_statue') {
-        m.coreMat.emissiveIntensity = m.sim.state === 'frozen' ? 0.55 : 2.1;
-      } else if (m.sim.archetype === 'dew_tracker') {
-        m.coreMat.emissiveIntensity = m.sim.state === 'passing' ? 0.45 : 1.55;
-      }
-
-      if (ev.telegraphPan !== null) {
-        this.audio.playDirectionalAlert(ev.telegraphPan);
-        this.showToast('Rugido de Corredor de Espinhos! Corra para os lados ou decole!');
-      }
-      if (ev.dewPassedHarmlessly) {
-        this.showToast('Você ficou imóvel na luz baixa — o Rastreador de Orvalho foi embora.');
-      }
-      if (ev.fairyScared) {
-        this.audio.playFairyScreech();
-        this.showToast('A luz forte espantou a Fada-Gralha!');
-      }
-      if (ev.stoleItem) {
-        if (this.consumables.fairySweets > 0) {
-          this.consumables = {
-            ...this.consumables,
-            fairySweets: this.consumables.fairySweets - 1,
-          };
-          this.audio.playInteract();
-          this.showToast('Uma Fada-Gralha se distraiu com seu Doce Brilhante e deixou sua bolsa intacta!');
+    }
+    if (ev.brokeFree) {
+      const pushX = ev.pushBackDirX ?? 0;
+      const pushZ = ev.pushBackDirZ ?? 0;
+      const pushed = resolveHorizontalCollision(
+        this.body.x + pushX * 1.85,
+        this.body.y,
+        this.body.z + pushZ * 1.85,
+        PLAYER_RADIUS,
+        this.colliders
+      );
+      this.body.x = pushed.x;
+      this.body.z = pushed.z;
+      this.body.y = floorHeightAt(this.body.x, this.body.z);
+      this.trauma = 0.55;
+      this.audio.playJump();
+      this.showToast('Você se soltou com um empurrão! Corra de volta para a estrada ou para a Libélula!');
+    }
+    if (ev.startedDissolve) {
+      this.audio.playUncannyRustle();
+      this.showToast('Após 2 minutos na escuridão, a criatura começou a recuar na névoa...');
+    }
+    if (ev.dissolvedTimeout) {
+      this.showToast('A criatura desapareceu na névoa — passagem livre!');
+    }
+    if (ev.leaptAtPlayer) {
+      this.audio.playSporeLeap();
+      this.showToast('Esporo-Rastejante saltou da beira da estrada!');
+    }
+    if (ev.vanishedEerie) {
+      this.audio.playUncannyRustle();
+    }
+    if (ev.telegraphPan !== null) {
+      this.audio.playDirectionalAlert(ev.telegraphPan);
+      this.showToast(
+        m.sim.archetype === 'spore_crawler'
+          ? 'Um cogumelo na estrada tremeu! Reduza a velocidade!'
+          : 'Rugido de Corredor de Espinhos! Corra para os lados ou decole!'
+      );
+    }
+    if (ev.dewPassedHarmlessly) {
+      this.showToast('Você ficou imóvel na luz baixa — o Rastreador de Orvalho foi embora.');
+    }
+    if (ev.fairyScared) {
+      this.audio.playFairyScreech();
+      this.showToast('A luz forte espantou a Fada-Gralha!');
+    }
+    if (ev.stoleItem) {
+      if (this.consumables.fairySweets > 0) {
+        this.consumables = {
+          ...this.consumables,
+          fairySweets: this.consumables.fairySweets - 1,
+        };
+        this.audio.playInteract();
+        this.showToast('Uma Fada-Gralha se distraiu com seu Doce Brilhante e deixou sua bolsa intacta!');
+      } else {
+        const dropTown = (['mushroom_skylight', 'mirror_bridge', 'willow_root'] as TownId[]).find(
+          (tid) => this.packedBoxes[tid] > 0
+        );
+        if (dropTown && !this.droppedBoxTownId) {
+          this.packedBoxes[dropTown] -= 1;
+          this.droppedBoxTownId = dropTown;
+          const dx = this.body.x + (Math.random() - 0.5) * 4.5;
+          const dz = this.body.z + (Math.random() - 0.5) * 4.5;
+          const dy = floorHeightAt(dx, dz);
+          this.world.droppedParcelGroup.position.set(dx, dy, dz);
+          this.world.droppedParcelGroup.visible = true;
+          this.world.droppedParcelInteractable.x = dx;
+          this.world.droppedParcelInteractable.y = dy + 0.35;
+          this.world.droppedParcelInteractable.z = dz;
+          this.audio.playFairyScreech();
+          this.showToast('Fada-Gralha derrubou sua Caixa Embalada no chão! Recupere [E] antes de partir!');
         } else {
           const stolen = this.stealOneBagItem();
           this.audio.playFairyScreech();
@@ -1577,29 +2224,51 @@ export class VesperaEngine {
               : 'Uma Fada-Gralha tentou mexer na sua bolsa no escuro!'
           );
         }
-        this.emitHud();
       }
-      if (ev.hitPlayer) {
-        this.health = Math.max(0, this.health - 22);
-        const oilLoss = hasFragileProtection(this.upgrades) ? 3 : 8;
-        this.lanternOil = Math.max(0, this.lanternOil - oilLoss);
-        this.trauma = 0.85;
-        this.hitstopTimer = 0.045;
-        this.audio.playHurt();
-        const name =
-          m.sim.archetype === 'moss_statue'
-            ? 'Estátua de Musgo (mantenha no seu campo de visão!)'
-            : m.sim.archetype === 'dew_tracker'
-            ? 'Rastreador de Orvalho (fique imóvel na luz baixa por 1,5s!)'
-            : 'Corredor de Espinhos';
-        this.showToast(`Atingido por ${name}!`);
-        if (this.health <= 0) {
-          this.endGame('forest_lost');
-          return;
-        }
-        this.emitHud();
+      this.emitHud();
+    }
+    if (ev.hitPlayer && !ev.startedPull) {
+      this.health = Math.max(0, this.health - 22);
+      const oilLoss = hasFragileProtection(this.upgrades) ? 3 : 8;
+      this.lanternOil = Math.max(0, this.lanternOil - oilLoss);
+      this.trauma = 0.85;
+      this.hitstopTimer = 0.045;
+      this.audio.playHurt();
+      const name =
+        m.sim.archetype === 'moss_statue'
+          ? 'Estátua de Musgo (mantenha no seu campo de visão!)'
+          : m.sim.archetype === 'shadow_puller'
+          ? 'Puxador das Sombras (não desvie o olhar!)'
+          : m.sim.archetype === 'dew_tracker'
+          ? 'Rastreador de Orvalho (fique imóvel na luz baixa por 1,5s!)'
+          : m.sim.archetype === 'spore_crawler'
+          ? 'Esporo-Rastejante (passe devagar perto dos cogumelos!)'
+          : m.sim.archetype === 'drowned_reflection'
+          ? 'Reflexo Afogado (evite poças e mantenha no olhar!)'
+          : m.sim.archetype === 'vine_hanged'
+          ? 'Enforcado de Cipó (apague o lampião [F] sob os galhos!)'
+          : 'Corredor de Espinhos';
+      this.showToast(`Atingido por ${name}!`);
+      if (this.health <= 0) {
+        this.endGame('forest_lost');
+        return;
       }
-    });
+      this.emitHud();
+    }
+
+    const distToPlayer = Math.hypot(m.sim.x - this.body.x, m.sim.z - this.body.z);
+    const finishedPassive =
+      (m.sim.state === 'passing' || m.sim.state === 'scared') && m.sim.timer <= 0.15;
+    if (
+      finishedPassive ||
+      ev.dissolvedTimeout ||
+      (distToPlayer > 54 && m.sim.state !== 'pulling' && m.sim.state !== 'dissolving')
+    ) {
+      m.group.visible = false;
+      m.group.scale.setScalar(1);
+      this.activeEncounter.slot.resolved = true;
+      this.activeEncounter = null;
+    }
   }
 
   private updateGazeInteractables() {
@@ -1657,10 +2326,13 @@ export class VesperaEngine {
 
     if (this.body.isMounted && !best) {
       this.activeInteractable = null;
+      const safeToLand = canSafelyDismount(this.body.x, this.body.y, this.body.z);
       this.activePrompt = {
-        label: 'Em Voo na Libélula',
-        hint: '[E] Pousar e Desmontar · [Espaço/C] Altitude',
-        available: true,
+        label: safeToLand ? 'Voo Rasante (Pouso Seguro)' : 'Em Voo na Libélula',
+        hint: safeToLand
+          ? '[E] Pousar e Desmontar · [Espaço/C] Altitude'
+          : 'Desça com [C / Ctrl] até perto do chão para desmontar [E]',
+        available: safeToLand,
       };
       return;
     }
@@ -1722,6 +2394,38 @@ export class VesperaEngine {
           return;
         }
       }
+      if (best.kind === 'delivery_box' && best.townId) {
+        const order = this.deliveries.find((d) => d.id === best!.id);
+        if (order) {
+          const hasBox = this.packedBoxes[order.townId] > 0;
+          const holdingRightBox =
+            this.leftHandItem === 'parcel_box' && this.activeParcelTownId === order.townId && hasBox;
+          this.activePrompt = {
+            label: `Destinatário · ${order.recipient} (${order.townName})`,
+            hint: holdingRightBox
+              ? '[E] Entregar Caixa Embalada visível & Receber moedas'
+              : hasBox
+              ? '[5] Segurar Caixa Embalada ou [E] Falar'
+              : '[E] Falar (exige Caixa Embalada desta cidade)',
+            available: true,
+          };
+          return;
+        }
+      }
+      if (best.kind === 'watering_can') {
+        this.activePrompt = this.hasWateringCan
+          ? {
+              label: 'Suporte do Regador (Vazio)',
+              hint: '[E / G] Guardar regador',
+              available: true,
+            }
+          : {
+              label: best.label,
+              hint: best.hint,
+              available: true,
+            };
+        return;
+      }
       this.activePrompt = {
         label: best.label,
         hint: best.hint,
@@ -1730,6 +2434,31 @@ export class VesperaEngine {
     } else {
       this.activePrompt = null;
     }
+  }
+
+  private canReturnWateringCanAtSpot(): boolean {
+    if (!this.hasWateringCan || this.body.isMounted) return false;
+    if (this.activeInteractable?.kind === 'watering_can') return true;
+    const spot = this.world.interactables.find((it) => it.kind === 'watering_can');
+    if (!spot) return false;
+    return Math.hypot(this.body.x - spot.x, this.body.z - spot.z) <= spot.radius;
+  }
+
+  private toggleWateringCanAtSpot() {
+    const res = interactWateringCanSpot(this.hasWateringCan);
+    this.hasWateringCan = res.hasWateringCan;
+    this.syncAllGardenVisuals();
+    this.audio.playInteract();
+    this.showToast(res.message);
+  }
+
+  private returnWateringCan() {
+    if (!this.hasWateringCan) return;
+    const res = interactWateringCanSpot(true);
+    this.hasWateringCan = res.hasWateringCan;
+    this.syncAllGardenVisuals();
+    this.audio.playInteract();
+    this.showToast(res.message);
   }
 
   private isInteractableSkipped(item: InteractableInfo): boolean {
@@ -1741,8 +2470,14 @@ export class VesperaEngine {
       const wp = this.world.wildPlants.get(item.id);
       if (!wp || wp.harvested) return true;
     }
-    if (item.kind === 'watering_can' && this.hasWateringCan) return true;
+    if (item.kind === 'critter') {
+      if (isDragonflyFlightWindow(this.hourFloat)) {
+        const crit = this.world.critters.find((c) => c.id === item.id);
+        if (!crit || crit.kind !== 'owl') return true;
+      }
+    }
     if (item.kind === 'dragonfly' && this.body.isMounted) return true;
+    if (item.kind === 'dropped_parcel' && !this.droppedBoxTownId) return true;
     return false;
   }
 
@@ -1750,6 +2485,14 @@ export class VesperaEngine {
     if (this.activeInteractable?.kind === 'delivery_box') {
       const order = this.deliveries.find((d) => d.id === this.activeInteractable!.id);
       if (order && !order.delivered) {
+        const holdingRightBox =
+          this.leftHandItem === 'parcel_box' &&
+          this.activeParcelTownId === order.townId &&
+          this.packedBoxes[order.townId] > 0;
+        if (holdingRightBox) {
+          this.deliverOrderBox(order);
+          return;
+        }
         const lines = getRecipientDialogue(order);
         this.openDialogue({
           kind: 'recipient',
@@ -1779,7 +2522,15 @@ export class VesperaEngine {
     }
 
     if (this.body.isMounted) {
-      this.dismountDragonfly('Desmontou da Libélula Gigante.');
+      if (!canSafelyDismount(this.body.x, this.body.y, this.body.z)) {
+        const alt = Math.round(this.body.y - floorHeightAt(this.body.x, this.body.z));
+        this.audio.playHurt();
+        this.showToast(
+          `Muito alto para desmontar (${alt}m)! Desça com [C / Ctrl] até perto do chão para pousar [E].`
+        );
+        return;
+      }
+      this.dismountDragonfly('Pousou e desmontou da Libélula Gigante.');
       return;
     }
 
@@ -1788,19 +2539,22 @@ export class VesperaEngine {
 
     switch (item.kind) {
       case 'watering_can': {
-        this.hasWateringCan = true;
-        this.leftHandItem = 'watering_can';
-        this.syncAllGardenVisuals();
-        this.audio.playInteract();
-        this.showToast('Regador pego! Use-o nos canteiros plantados para regar (2 noites para crescer).');
+        this.toggleWateringCanAtSpot();
         break;
       }
       case 'wild_plant': {
         const wp = this.world.wildPlants.get(item.id);
         if (!wp || wp.harvested) return;
+        const added = this.addIngredientClamped(wp.ingredientId, 1);
+        if (added <= 0) {
+          this.audio.playHurt();
+          this.showToast(
+            `Bolsa de ingredientes cheia (${this.getTotalIngredients()}/${this.maxIngredients})! Amplie no Armazém de Bolsos.`
+          );
+          break;
+        }
         wp.harvested = true;
         wp.group.visible = false;
-        this.ingredients[wp.ingredientId] += 1;
         this.seeds[wp.ingredientId] += 1;
         this.audio.playInteract();
         this.showToast(
@@ -1812,12 +2566,21 @@ export class VesperaEngine {
         const bed = this.gardenBeds.find((b) => b.id === item.id);
         if (!bed) return;
         if (bed.stage === 'ready') {
+          if (this.getTotalIngredients() >= this.maxIngredients) {
+            this.audio.playHurt();
+            this.showToast(
+              `Bolsa de ingredientes cheia (${this.getTotalIngredients()}/${this.maxIngredients})! Misture no Caldeirão ou amplie no Armazém de Bolsos.`
+            );
+            break;
+          }
           const res = harvestGardenBed(bed);
           if (res.ok && res.ingredientId) {
-            this.ingredients[res.ingredientId] += 2;
+            const added = this.addIngredientClamped(res.ingredientId, 2);
             this.syncAllGardenVisuals();
             this.audio.playInteract();
-            this.showToast(res.message);
+            this.showToast(
+              added < 2 ? `${res.message} (+${added} couberam na bolsa)` : res.message
+            );
           }
         } else if (bed.stage === 'empty') {
           const totalSeeds =
@@ -1834,7 +2597,6 @@ export class VesperaEngine {
         } else if (bed.stage === 'planted_dry') {
           const res = waterGardenBed(bed, this.hasWateringCan);
           if (res.ok) {
-            this.leftHandItem = 'watering_can';
             this.syncAllGardenVisuals();
             this.audio.playInteract();
           } else {
@@ -1851,10 +2613,34 @@ export class VesperaEngine {
       case 'critter': {
         const crit = this.world.critters.find((c) => c.id === item.id);
         if (!crit || crit.cooldown > 0) return;
-        crit.cooldown = 20;
-        this.ingredients[crit.ingredientId] += 2;
+        const added = this.addIngredientClamped(crit.ingredientId, crit.amount);
+        let gotBonus = false;
+        if (crit.bonusSeed) {
+          this.seeds[crit.bonusSeed] += 1;
+          gotBonus = true;
+        }
+        if (crit.bonusLanternOil) {
+          this.lanternOil = Math.min(this.maxLanternOil, this.lanternOil + crit.bonusLanternOil);
+          this.emberAnnounced = false;
+          gotBonus = true;
+        }
+        if (added <= 0 && !gotBonus) {
+          this.audio.playHurt();
+          this.showToast(
+            `Bolsa de ingredientes cheia (${this.getTotalIngredients()}/${this.maxIngredients})!`
+          );
+          break;
+        }
+        crit.cooldown = 24;
         this.audio.playDelivery();
-        this.showToast(`Coletou +2x ${INGREDIENT_NAMES[crit.ingredientId]} do ${item.label}!`);
+        const extraStr = crit.bonusSeed
+          ? ' +1 muda silvestre para o quintal'
+          : crit.bonusLanternOil
+          ? ` +${crit.bonusLanternOil}% óleo no lampião`
+          : '';
+        this.showToast(
+          `${item.label}: coletou ${crit.dropLabel} (+${added}x ${INGREDIENT_NAMES[crit.ingredientId]}${extraStr})!`
+        );
         break;
       }
       case 'order_board': {
@@ -1872,33 +2658,52 @@ export class VesperaEngine {
       case 'oil_barrel': {
         this.lanternOil = this.maxLanternOil;
         this.emberAnnounced = false;
-        this.oilFlasks = Math.max(2, this.oilFlasks);
+        this.oilFlasks = Math.min(this.maxOilFlasks, Math.max(2, this.oilFlasks));
         this.audio.playInteract();
-        this.showToast('Óleo do lampião e frascos reserva reabastecidos!');
+        this.showToast(
+          `Óleo do lampião e frascos reserva reabastecidos (${this.oilFlasks}/${this.maxOilFlasks})!`
+        );
         break;
       }
       case 'dragonfly': {
-        const blocked = checkForcedLandingZone(this.body.x, this.body.z);
-        if (blocked) {
-          this.showToast('Área fechada por galhos ou névoa! Afaste-se para a trilha aberta para decolar.');
-          break;
-        }
         const atmo = computeAtmosphere(this.hourFloat);
         if (atmo.phase === 'Tarde') {
           this.hourFloat = 17.75; // Avança diretamente para o Anoitecer
         }
+        const mods = getDragonflyFlightModifiers(this.upgrades);
         this.body.isMounted = true;
+        this.takeoffGraceTimer = 1.65;
         this.world.dragonflyGroup.visible = false;
         this.activeInteractable = null;
         this.activePrompt = null;
-        this.body.y = Math.max(this.body.y + 1.8, groundHeightAt(this.body.x, this.body.z) + 2.4);
+        this.body.vy = 4.5 * mods.takeoffBoost;
+        this.body.y = Math.max(
+          this.body.y + 1.8 * mods.takeoffBoost,
+          floorHeightAt(this.body.x, this.body.z) + 2.4 * mods.takeoffBoost
+        );
         this.audio.playDelivery();
-        this.showToast('Anoitecer chegou! Você subiu na Libélula Gigante. Use WASD + Espaço.');
+        this.showToast(
+          this.upgrades.dragonflySpeedLevel > 0
+            ? 'Decolagem veloz na Libélula! Use WASD + Espaço para voar.'
+            : 'Anoitecer chegou! Você subiu na Libélula Gigante. Use WASD + Espaço.'
+        );
         break;
       }
       case 'signpost': {
         this.audio.playInteract();
         this.showToast(`${item.label}: ${item.hint}`);
+        break;
+      }
+      case 'dropped_parcel': {
+        if (!this.droppedBoxTownId) break;
+        this.packedBoxes[this.droppedBoxTownId] += 1;
+        this.activeParcelTownId = this.droppedBoxTownId;
+        this.leftHandItem = 'parcel_box';
+        this.droppedBoxTownId = null;
+        this.world.droppedParcelGroup.visible = false;
+        this.syncActiveParcelVisual();
+        this.audio.playDelivery();
+        this.showToast('Caixa Embalada recuperada em mãos [5]!');
         break;
       }
       case 'bed': {
@@ -1967,6 +2772,7 @@ export class VesperaEngine {
       activeStation: this.activeStation,
       activeBedId: this.activeBedId,
       activeDialogue: this.activeDialogue,
+      activeOverlay: this.activeOverlay,
       day: this.day,
       hourFloat: this.hourFloat,
       clockText: formatClock(this.hourFloat),
@@ -1982,6 +2788,8 @@ export class VesperaEngine {
       oilFlasks: this.oilFlasks,
       potionsCarried: this.potionsCarried,
       maxPotions: this.maxPotions,
+      maxIngredients: this.maxIngredients,
+      maxOilFlasks: this.maxOilFlasks,
       barkCoins: this.barkCoins,
       upgrades: { ...this.upgrades },
       consumables: { ...this.consumables },
@@ -1990,18 +2798,27 @@ export class VesperaEngine {
       seeds: { ...this.seeds },
       craftedPotions: { ...this.craftedPotions },
       packedBoxes: { ...this.packedBoxes },
+      activeParcelTownId: this.activeParcelTownId,
       hasWateringCan: this.hasWateringCan,
       gardenBeds: this.gardenBeds.map((b) => ({ ...b })),
       leftHandItem: this.leftHandItem,
+      isCarryingBox: this.isCarryingBox(),
       isMounted: this.body.isMounted,
+      isRidingDragonfly: this.body.isMounted,
       isPointerLocked: this.isPointerLocked,
+      isBeingDragged: this.isBeingDragged,
+      dragIntensity: this.dragIntensity,
+      struggleProgress: this.activeDragStruggle,
+      dragMonsterName: this.activeDragMonsterName,
       nightEscalation: escalation,
       inCrossroadsFog,
+      onSafeShortcut: this.isOnSafeShortcut(),
       playerX: Math.round(this.body.x),
       playerZ: Math.round(this.body.z),
       playerYaw: this.body.yaw,
-      altitude: Math.max(0, Math.round(this.body.y - groundHeightAt(this.body.x, this.body.z))),
+      altitude: Math.max(0, Math.round(this.body.y - floorHeightAt(this.body.x, this.body.z))),
       currentDeliveryNumber: nextOrder?.orderNumber ?? this.completedDeliveriesCount + 1,
+      activeContractOrderId: this.activeContractOrderId,
       deliveries: this.deliveries.map((d) => ({ ...d })),
       activePrompt: this.activePrompt,
       toastMessage: this.toastMessage,

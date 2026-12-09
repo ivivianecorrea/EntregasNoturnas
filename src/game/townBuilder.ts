@@ -1,11 +1,12 @@
 import * as THREE from 'three';
 import { groundHeightAt } from './physics';
 import type { Ps1MaterialSet } from './ps1Materials';
+import { SHORTCUT_TRAIL_POINTS } from './routes';
 import { SHOP_CATALOG, TOWN_METADATA } from './townCatalog';
 import type { InteractableInfo, ShopId, TownId } from './types';
 
 export interface TownAnimatedRefs {
-  deliveryVisuals: Map<string, { beacon: THREE.Mesh; parcel: THREE.Mesh }>;
+  deliveryVisuals: Map<string, { beacon: THREE.Mesh; parcel: THREE.Object3D }>;
   npcGroups: Array<{ group: THREE.Group; baseY: number; phase: number }>;
   shortcutMarkersGroup: THREE.Group;
 }
@@ -22,7 +23,7 @@ export function buildThreeTowns(
   tagInteractable: (obj: THREE.Object3D, id: string) => void,
   textures: THREE.Texture[]
 ): TownAnimatedRefs {
-  const deliveryVisuals = new Map<string, { beacon: THREE.Mesh; parcel: THREE.Mesh }>();
+  const deliveryVisuals = new Map<string, { beacon: THREE.Mesh; parcel: THREE.Object3D }>();
   const npcGroups: Array<{ group: THREE.Group; baseY: number; phase: number }> = [];
 
   // Shared PS1 Gouraud + affine-mapped materials for town architectural flavor
@@ -118,7 +119,7 @@ export function buildThreeTowns(
     win.position.set(-0.7, 1.3, 1.05);
     block.add(stem, cap, win);
 
-    // Secondary smaller mushroom annex in the block corner (forming narrow alley depth)
+    // Secondary smaller mushroom annex & low mushroom-wood storage building (forming narrow alley depth)
     const stem2 = new THREE.Mesh(trackGeo(new THREE.CylinderGeometry(1.05, 1.25, 1.8, 7)), mats.mushroomStemMat);
     stem2.position.set(1.55, 0.9, 1.35);
     const cap2 = new THREE.Mesh(
@@ -126,7 +127,14 @@ export function buildThreeTowns(
       usePurpleCap ? mats.mushroomCapRedMat : mats.mushroomCapPurpleMat
     );
     cap2.position.set(1.55, 2.45, 1.35);
-    block.add(stem2, cap2);
+    const lowBuilding = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(2.0, 2.1, 1.9)), mats.cabinWallMat);
+    lowBuilding.position.set(1.6, 1.05, -1.65);
+    const lowRoof = new THREE.Mesh(trackGeo(new THREE.ConeGeometry(1.65, 0.95, 4)), capMat);
+    lowRoof.position.set(1.6, 2.55, -1.65);
+    lowRoof.rotation.y = Math.PI / 4;
+    const lowWin = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(0.45, 0.45, 0.12)), mats.warmWindowMat);
+    lowWin.position.set(1.6, 1.15, -0.68);
+    block.add(stem2, cap2, lowBuilding, lowRoof, lowWin);
 
     parent.add(block);
   };
@@ -150,12 +158,16 @@ export function buildThreeTowns(
     win2.position.set(1.42, 3.2, -0.6);
     block.add(lower, upper, roof, win1, win2);
 
-    // Adjacent narrow alley workshop shed
+    // Adjacent narrow alley workshop shed + low stone warehouse wing
     const shed = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(2.1, 2.2, 2.4)), mats.cabinWallMat);
     shed.position.set(1.75, 1.1, 1.55 + (variant % 2) * 0.1);
     const shedRoof = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(2.3, 0.25, 2.6)), mats.roofMat);
     shedRoof.position.set(1.75, 2.3, 1.55);
-    block.add(shed, shedRoof);
+    const lowWing = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(1.9, 2.5, 2.1)), mats.stoneMat);
+    lowWing.position.set(1.75, 1.25, -1.6);
+    const lowWingWin = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(0.48, 0.52, 0.12)), mats.warmWindowMat);
+    lowWingWin.position.set(1.75, 1.4, -0.52);
+    block.add(shed, shedRoof, lowWing, lowWingWin);
 
     parent.add(block);
   };
@@ -172,6 +184,15 @@ export function buildThreeTowns(
     const win = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(0.65, 0.65, 0.14)), mats.warmWindowMat);
     win.position.set(-0.6, 1.25, 1.22);
     block.add(body, roof, win);
+
+    // Low timber annex nestled beside the narrow lane (viela)
+    const lowAnnex = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(2.0, 2.0, 2.0)), mats.townWallMat);
+    lowAnnex.position.set(1.7, 1.0, -1.65);
+    const annexRoof = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(2.25, 0.24, 2.25)), mats.roofMat);
+    annexRoof.position.set(1.7, 2.1, -1.65);
+    const annexWin = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(0.45, 0.48, 0.12)), mats.warmWindowMat);
+    annexWin.position.set(1.7, 1.1, -0.62);
+    block.add(lowAnnex, annexRoof, annexWin);
 
     // Massive arching root buttresses wrapping over the house (octagonal roots)
     for (let r = 0; r < 3; r++) {
@@ -307,17 +328,37 @@ export function buildThreeTowns(
 
     const townFloorMat = meta.id === 'mirror_bridge' ? mats.wetStoneMat : mats.roadMat;
 
-    // Subdivided cross streets & outer perimeter alley floor strips for clean affine PS1 UVs
-    const nsStreet = new THREE.Mesh(trackGeo(new THREE.PlaneGeometry(7.2, 26.5, 4, 12)), townFloorMat);
+    // Subdivided cross streets, central plaza & perimeter narrow alleys (becos) for clean affine PS1 UVs
+    const nsStreet = new THREE.Mesh(trackGeo(new THREE.PlaneGeometry(7.2, 27.5, 4, 12)), townFloorMat);
     nsStreet.rotation.x = -Math.PI / 2;
     nsStreet.position.set(0, 0.03, 0);
-    const ewStreet = new THREE.Mesh(trackGeo(new THREE.PlaneGeometry(26.5, 7.2, 12, 4)), townFloorMat);
+    const ewStreet = new THREE.Mesh(trackGeo(new THREE.PlaneGeometry(27.5, 7.2, 12, 4)), townFloorMat);
     ewStreet.rotation.x = -Math.PI / 2;
     ewStreet.position.set(0, 0.035, 0);
-    const plazaDisc = new THREE.Mesh(trackGeo(new THREE.CircleGeometry(4.8, 12)), townFloorMat);
+    const plazaDisc = new THREE.Mesh(trackGeo(new THREE.CircleGeometry(5.1, 12)), townFloorMat);
     plazaDisc.rotation.x = -Math.PI / 2;
     plazaDisc.position.set(0, 0.04, 0);
     townGroup.add(nsStreet, ewStreet, plazaDisc);
+
+    // Narrow outer perimeter alleys (becos/vielas) framing all 4 blocks + wooden plaza benches
+    for (const side of [-11.8, 11.8]) {
+      const alleyNS = new THREE.Mesh(trackGeo(new THREE.PlaneGeometry(2.4, 26.0, 2, 10)), townFloorMat);
+      alleyNS.rotation.x = -Math.PI / 2;
+      alleyNS.position.set(side, 0.025, 0);
+      const alleyEW = new THREE.Mesh(trackGeo(new THREE.PlaneGeometry(26.0, 2.4, 10, 2)), townFloorMat);
+      alleyEW.rotation.x = -Math.PI / 2;
+      alleyEW.position.set(0, 0.028, side);
+      townGroup.add(alleyNS, alleyEW);
+    }
+    for (const bxBench of [-3.3, 3.3]) {
+      const benchSeat = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(0.75, 0.12, 1.55)), mats.cabinWallMat);
+      benchSeat.position.set(bxBench, 0.42, 0);
+      const legA = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(0.55, 0.4, 0.14)), mats.barkMat);
+      legA.position.set(bxBench, 0.2, -0.58);
+      const legB = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(0.55, 0.4, 0.14)), mats.barkMat);
+      legB.position.set(bxBench, 0.2, 0.58);
+      townGroup.add(benchSeat, legA, legB);
+    }
 
     // 4 Modular City Blocks (NW, NE, SW, SE)
     const blockCoords: Array<[number, number, number]> = [
@@ -341,17 +382,24 @@ export function buildThreeTowns(
         townGroup.add(deck, railN, railS);
       }
 
-      // Spore lanterns around plaza & street corners
+      // Spore lanterns & low streetlamps around plaza and street curbs
       for (const [lx, lz] of [
         [-3.4, -3.4],
         [3.4, -3.4],
         [-3.4, 3.4],
         [3.4, 3.4],
+        [-3.6, -8.8],
+        [3.6, -8.8],
+        [-3.6, 8.8],
+        [3.6, 8.8],
       ]) {
-        const post = new THREE.Mesh(trackGeo(new THREE.CylinderGeometry(0.1, 0.14, 2.3, 6)), mats.barkMat);
-        post.position.set(lx, 1.15, lz);
-        const spore = new THREE.Mesh(trackGeo(new THREE.OctahedronGeometry(0.28, 0)), sporeGlowMat);
-        spore.position.set(lx, 2.4, lz);
+        const post = new THREE.Mesh(trackGeo(new THREE.CylinderGeometry(0.1, 0.14, 2.05, 6)), mats.barkMat);
+        post.position.set(lx, 1.02, lz);
+        const spore = new THREE.Mesh(
+          trackGeo(new THREE.OctahedronGeometry(0.26, 0)),
+          Math.abs(lz) > 5 ? mats.warmWindowMat : sporeGlowMat
+        );
+        spore.position.set(lx, 2.15, lz);
         townGroup.add(post, spore);
       }
     } else if (meta.id === 'mirror_bridge') {
@@ -377,17 +425,21 @@ export function buildThreeTowns(
         }
       }
 
-      // Bridge lamps
+      // Low canal & street lamps
       for (const [lx, lz] of [
         [-2.2, -3.2],
         [2.2, -3.2],
         [-2.2, 3.2],
         [2.2, 3.2],
+        [-2.5, -8.6],
+        [2.5, -8.6],
+        [-2.5, 8.6],
+        [2.5, 8.6],
       ]) {
-        const post = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(0.16, 2.4, 0.16)), mats.stoneMat);
-        post.position.set(lx, 1.2, lz);
+        const post = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(0.16, 2.05, 0.16)), mats.stoneMat);
+        post.position.set(lx, 1.02, lz);
         const lantern = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(0.28, 0.34, 0.28)), mats.warmWindowMat);
-        lantern.position.set(lx, 2.48, lz);
+        lantern.position.set(lx, 2.18, lz);
         townGroup.add(post, lantern);
       }
     } else {
@@ -410,16 +462,20 @@ export function buildThreeTowns(
         [3.4, -3.2],
         [-3.4, 3.2],
         [3.4, 3.2],
+        [-3.6, -8.6],
+        [3.6, -8.6],
+        [-3.6, 8.6],
+        [3.6, 8.6],
       ]) {
-        const post = new THREE.Mesh(trackGeo(new THREE.CylinderGeometry(0.12, 0.16, 2.3, 6)), mats.willowRootMat);
-        post.position.set(lx, 1.15, lz);
+        const post = new THREE.Mesh(trackGeo(new THREE.CylinderGeometry(0.12, 0.16, 2.05, 6)), mats.willowRootMat);
+        post.position.set(lx, 1.02, lz);
         const bulb = new THREE.Mesh(trackGeo(new THREE.OctahedronGeometry(0.24, 0)), mats.warmWindowMat);
-        bulb.position.set(lx, 2.35, lz);
+        bulb.position.set(lx, 2.15, lz);
         townGroup.add(post, bulb);
       }
     }
 
-    // Readable Wooden Town Sign at south/cabin-facing entrance (0, -11.8)
+    // Readable Wooden Town Sign at south/cabin-facing entrance (-2.9, -11.8)
     const townSignGroup = new THREE.Group();
     townSignGroup.position.set(-2.9, 0, -11.8);
     townSignGroup.rotation.y = Math.PI; // Faces approaching player from -Z
@@ -448,6 +504,41 @@ export function buildThreeTowns(
       radius: 4.5,
     });
 
+    // Second Wooden Street & Alley Sign inside the central plaza (3.1, -3.5)
+    const alleyLines =
+      meta.id === 'mushroom_skylight'
+        ? ['PRACA DOS ESPOROS', '< ATELIE LANTERNAS', 'ARMAZEM BOLSOS >']
+        : meta.id === 'mirror_bridge'
+        ? ['PRACA DO CANAL', '< FRASCOS & ROLHAS', 'BANCA DE MAPAS >']
+        : ['PRACA DO SALGUEIRO', '< BOTICA DE VIAGEM', 'OFICINA LIBELULA >'];
+    const alleySignGroup = new THREE.Group();
+    alleySignGroup.position.set(3.1, 0, -3.5);
+    alleySignGroup.rotation.y = Math.PI * 0.88;
+    const aPost = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(0.15, 2.0, 0.15)), mats.barkMat);
+    aPost.position.y = 1.0;
+    const aBoard = new THREE.Mesh(
+      trackGeo(new THREE.BoxGeometry(1.75, 0.92, 0.1)),
+      createReadableSign(alleyLines, '#46301d', '#24160b', '#f8e6c6')
+    );
+    aBoard.position.y = 1.72;
+    const aProxy = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(1.9, 2.2, 0.9)), hitProxyMat);
+    aProxy.position.y = 1.1;
+    alleySignGroup.add(aPost, aBoard, aProxy);
+    const alleySignId = `sign-alley-${meta.id}`;
+    tagInteractable(alleySignGroup, alleySignId);
+    townGroup.add(alleySignGroup);
+    interactableTargets.push(alleySignGroup);
+    interactables.push({
+      id: alleySignId,
+      kind: 'signpost',
+      label: `Placa da Praça · ${meta.name}`,
+      hint: alleyLines.join(' · '),
+      x: meta.center.x + 3.1,
+      y: ty + 1.6,
+      z: meta.center.z - 3.5,
+      radius: 4.2,
+    });
+
     // Central Delivery Post + Recipient NPC in the Town Square (0, -1.5)
     const postGroup = new THREE.Group();
     postGroup.position.set(0, 0, -1.5);
@@ -469,11 +560,19 @@ export function buildThreeTowns(
     beacon.position.y = 2.45;
     postGroup.add(beacon);
 
+    // Delivered parcel crate (wooden crate + twine + crimson wax seal) shown upon delivery
+    const parcelGroup = new THREE.Group();
+    parcelGroup.position.y = 1.38;
     const parcelMat = mats.makeMat({ color: 0xd9a86c, map: mats.cabinWallMat.map });
-    const parcel = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(0.52, 0.42, 0.52)), parcelMat);
-    parcel.position.y = 1.4;
-    parcel.visible = false;
-    postGroup.add(parcel);
+    const parcelBody = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(0.54, 0.4, 0.54)), parcelMat);
+    const parcelTwineA = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(0.57, 0.43, 0.08)), mats.barkMat);
+    const parcelTwineB = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(0.08, 0.43, 0.57)), mats.barkMat);
+    const waxSealMat = mats.makeMat({ color: 0xc22b3e, emissive: 0x6b111d, emissiveIntensity: 0.45 });
+    const waxSeal = new THREE.Mesh(trackGeo(new THREE.CylinderGeometry(0.09, 0.1, 0.04, 6)), waxSealMat);
+    waxSeal.position.y = 0.22;
+    parcelGroup.add(parcelBody, parcelTwineA, parcelTwineB, waxSeal);
+    parcelGroup.visible = false;
+    postGroup.add(parcelGroup);
 
     const postProxy = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(2.4, 2.5, 2.3)), hitProxyMat);
     postProxy.position.y = 1.2;
@@ -482,14 +581,14 @@ export function buildThreeTowns(
     tagInteractable(postGroup, orderId);
     townGroup.add(postGroup);
     interactableTargets.push(postGroup);
-    deliveryVisuals.set(orderId, { beacon, parcel });
+    deliveryVisuals.set(orderId, { beacon, parcel: parcelGroup });
 
     interactables.push({
       id: orderId,
       kind: 'delivery_box',
       townId: meta.id,
       label: `Destinatário · ${meta.name}`,
-      hint: '[E] Falar e Entregar Poção por Moedas de Casca',
+      hint: '[E] Falar e Entregar Caixa Embalada por Moedas de Casca',
       x: meta.center.x,
       y: ty + 1.3,
       z: meta.center.z - 1.5,
@@ -500,11 +599,15 @@ export function buildThreeTowns(
     buildTownShopBooth(townGroup, meta.center, ty, shops[0], cloakMat);
     buildTownShopBooth(townGroup, meta.center, ty, shops[1], cloakMat);
 
-    // Town ambient light (1 light per town plaza keeps light budget crisp)
-    const townLight = new THREE.PointLight(meta.accentHex, 3.0, 26, 1.45);
-    townLight.position.set(0, 3.8, 0.5);
-    townGroup.add(townLight);
-    ambientLights.push(townLight);
+    // Warm comforting town streetlamp lights (nearest lights are dynamically selected in engine)
+    const plazaLight = new THREE.PointLight(0xffb463, 3.6, 28, 1.35);
+    plazaLight.position.set(0, 3.2, -0.5);
+    const southStreetLight = new THREE.PointLight(0xffaa55, 2.9, 24, 1.4);
+    southStreetLight.position.set(0, 2.8, -8.5);
+    const shopAlleyLight = new THREE.PointLight(meta.accentHex, 2.6, 24, 1.45);
+    shopAlleyLight.position.set(0, 3.0, 6.2);
+    townGroup.add(plazaLight, southStreetLight, shopAlleyLight);
+    ambientLights.push(plazaLight, southStreetLight, shopAlleyLight);
 
     root.add(townGroup);
   }
@@ -517,20 +620,7 @@ export function buildThreeTowns(
     emissive: 0x26c793,
     emissiveIntensity: 1.5,
   });
-  const shortcutPoints: Array<[number, number]> = [
-    // West shortcut (Pier -> Clarabóia)
-    [-12, 22],
-    [-22, 31],
-    [-33, 41],
-    // East shortcut (Pier -> Ponte do Espelho d'Água)
-    [13, 24],
-    [25, 36],
-    [36, 48],
-    // North shortcut (Crossroads -> Raiz Oca)
-    [-2, 46],
-    [3, 58],
-  ];
-  for (const [sx, sz] of shortcutPoints) {
+  for (const [sx, sz] of SHORTCUT_TRAIL_POINTS) {
     const sy = groundHeightAt(sx, sz);
     const cairn = new THREE.Mesh(trackGeo(new THREE.CylinderGeometry(0.18, 0.3, 0.8, 6)), mats.stoneMat);
     cairn.position.set(sx, sy + 0.4, sz);

@@ -1,5 +1,11 @@
 import * as THREE from 'three';
 import {
+  buildCanopyArchSide,
+  buildCrossedFoliageGeoAt,
+  buildTwistedTreeGeometries,
+} from './treeBuilder';
+import {
+  createMonsterSimState,
   CROSSROADS_FOG_CENTER,
   CROSSROADS_FOG_RADIUS,
   FLIGHT_HAZARD_ZONES,
@@ -17,12 +23,27 @@ import {
   WORLD_RADIUS,
 } from './physics';
 import type { Ps1MaterialSet } from './ps1Materials';
+import {
+  distanceToAnyRoad,
+  MIRROR_PUDDLES,
+  NARROW_BRIDGES,
+  ROUTE_CROSSROADS,
+  sampleRoutePoint,
+  TOWN_ROUTES,
+  TRUNK_PATH,
+} from './routes';
 import { buildThreeTowns } from './townBuilder';
+import {
+  buildForestFauna,
+  type ForestCritterRig,
+  type ForestObstacleCircle,
+} from './faunaBuilder';
 import type {
+  AabbCollider,
   GardenBedStatus,
-  IngredientId,
   InteractableInfo,
   PlantIngredientId,
+  TownId,
 } from './types';
 
 export interface NightMonsterVisual {
@@ -30,6 +51,8 @@ export interface NightMonsterVisual {
   group: THREE.Group;
   coreMesh: THREE.Mesh;
   coreMat: THREE.MeshLambertMaterial;
+  headGroup?: THREE.Group;
+  disguiseGroup?: THREE.Group;
   wingMeshes: THREE.Mesh[];
   phase: number;
 }
@@ -42,18 +65,6 @@ export interface CrossroadsSignpost {
   inFogZone: boolean;
   interactable: InteractableInfo;
   refreshSign: (fogActive: boolean, tick: number) => void;
-}
-
-export interface YardCritter {
-  id: string;
-  kind: 'beetle' | 'toad';
-  ingredientId: IngredientId;
-  group: THREE.Group;
-  homeX: number;
-  homeZ: number;
-  phase: number;
-  cooldown: number;
-  interactable: InteractableInfo;
 }
 
 export interface PlantBedVisual {
@@ -76,20 +87,29 @@ export interface WorldRefs {
   plantBeds: Map<string, PlantBedVisual>;
   wildPlants: Map<string, WildPlantNode>;
   wateringCanProp: THREE.Group;
-  critters: YardCritter[];
-  deliveryVisuals: Map<string, { beacon: THREE.Mesh; parcel: THREE.Mesh }>;
+  critters: ForestCritterRig[];
+  deliveryVisuals: Map<string, { beacon: THREE.Mesh; parcel: THREE.Object3D }>;
   npcGroups: Array<{ group: THREE.Group; baseY: number; phase: number }>;
   shortcutMarkersGroup: THREE.Group;
   dragonflyGroup: THREE.Group;
   dragonflyWings: THREE.Mesh[];
   dragonflyRestPos: THREE.Vector3;
   monsters: NightMonsterVisual[];
+  droppedParcelGroup: THREE.Group;
+  droppedParcelInteractable: InteractableInfo;
   signposts: CrossroadsSignpost[];
   crossroadsMistMesh: THREE.Mesh;
   cauldronBrew: THREE.Mesh;
   oilLevelMesh: THREE.Mesh;
   starsPoints: THREE.Points;
+  firefliesPoints: THREE.Points;
+  firefliesUniforms: {
+    uTime: { value: number };
+    uNightFactor: { value: number };
+    uPixelRatio: { value: number };
+  };
   ambientLights: THREE.PointLight[];
+  treeColliders: AabbCollider[];
   chimneySmokeOrigin: THREE.Vector3;
   dispose: () => void;
 }
@@ -109,7 +129,6 @@ export function buildWorld(mats: Ps1MaterialSet): WorldRefs {
   const interactableTargets: THREE.Object3D[] = [];
   const plantBeds = new Map<string, PlantBedVisual>();
   const wildPlants = new Map<string, WildPlantNode>();
-  const critters: YardCritter[] = [];
   const ambientLights: THREE.PointLight[] = [];
 
   const trackGeo = <T extends THREE.BufferGeometry>(g: T): T => {
@@ -128,8 +147,8 @@ export function buildWorld(mats: Ps1MaterialSet): WorldRefs {
     })
   );
 
-  // 1. Low-poly terrain mesh with vertex heightfield
-  const terrainGeo = trackGeo(new THREE.PlaneGeometry(WORLD_RADIUS * 2.2, WORLD_RADIUS * 2.2, 58, 58));
+  // 1. Low-poly terrain mesh with vertex heightfield & bridge ravines
+  const terrainGeo = trackGeo(new THREE.PlaneGeometry(WORLD_RADIUS * 2.15, WORLD_RADIUS * 2.15, 136, 136));
   terrainGeo.rotateX(-Math.PI / 2);
   const posAttr = terrainGeo.attributes.position;
   for (let i = 0; i < posAttr.count; i++) {
@@ -142,31 +161,107 @@ export function buildWorld(mats: Ps1MaterialSet): WorldRefs {
   terrainMesh.receiveShadow = true;
   root.add(terrainMesh);
 
-  // 2. Winding cobblestone paths connecting Cabin -> Yard/Pier -> 3 Towns
+  // 2. Long winding cobblestone paths & narrow bridges over ravines
+  const isOverBridgeSpan = (mx: number, mz: number): boolean => {
+    for (const b of NARROW_BRIDGES) {
+      if (Math.hypot(mx - b.x, mz - b.z) < b.length * 0.48) return true;
+    }
+    return false;
+  };
+
   const addRoadSegment = (x1: number, z1: number, x2: number, z2: number, width: number) => {
     const len = Math.hypot(x2 - x1, z2 - z1);
-    const steps = Math.max(2, Math.ceil(len / 4));
+    const steps = Math.max(2, Math.ceil(len / 4.5));
     for (let i = 0; i < steps; i++) {
       const t0 = i / steps;
       const t1 = (i + 1) / steps;
       const mx = THREE.MathUtils.lerp(x1, x2, (t0 + t1) * 0.5);
       const mz = THREE.MathUtils.lerp(z1, z2, (t0 + t1) * 0.5);
-      const segLen = len / steps + 0.3;
+      if (isOverBridgeSpan(mx, mz)) continue;
+      const segLen = len / steps + 0.4;
       const segGeo = trackGeo(new THREE.PlaneGeometry(width, segLen));
       segGeo.rotateX(-Math.PI / 2);
       const seg = new THREE.Mesh(segGeo, mats.roadMat);
-      seg.position.set(mx, groundHeightAt(mx, mz) + 0.03, mz);
+      seg.position.set(mx, groundHeightAt(mx, mz) + 0.04, mz);
       seg.rotation.y = Math.atan2(x2 - x1, z2 - z1);
       seg.receiveShadow = true;
       root.add(seg);
     }
   };
-  addRoadSegment(CABIN_CENTER.x, CABIN_CENTER.z + 3.5, PIER_CENTER.x, PIER_CENTER.z - 2.5, 2.8);
-  addRoadSegment(PIER_CENTER.x, PIER_CENTER.z + 2, -18, 32, 3.2);
-  addRoadSegment(-18, 32, TOWN_A.x + 6, TOWN_A.z - 12, 3.2);
-  addRoadSegment(PIER_CENTER.x, PIER_CENTER.z + 2, 20, 34, 3.2);
-  addRoadSegment(20, 34, TOWN_B.x - 6, TOWN_B.z - 12, 3.2);
-  addRoadSegment(PIER_CENTER.x, PIER_CENTER.z + 4, TOWN_C.x, TOWN_C.z - 12, 3.0);
+
+  for (let i = 0; i < TRUNK_PATH.length - 1; i++) {
+    addRoadSegment(TRUNK_PATH[i].x, TRUNK_PATH[i].z, TRUNK_PATH[i + 1].x, TRUNK_PATH[i + 1].z, 3.1);
+  }
+  for (const townId of ['mushroom_skylight', 'mirror_bridge', 'willow_root'] as TownId[]) {
+    const pts = TOWN_ROUTES[townId];
+    for (let i = 0; i < pts.length - 1; i++) {
+      addRoadSegment(pts[i].x, pts[i].z, pts[i + 1].x, pts[i + 1].z, 3.2);
+    }
+  }
+
+  // 2B. Wide Open-Top Wooden Plank Bridges over Dark Forest Streams / Ravines
+  for (const b of NARROW_BRIDGES) {
+    const bg = new THREE.Group();
+    bg.position.set(b.x, 0, b.z);
+    bg.rotation.y = b.yaw;
+
+    // Dark glistening forest stream along the ravine floor underneath the bridge
+    const stream = new THREE.Mesh(
+      trackGeo(new THREE.PlaneGeometry(38, 5.6, 6, 2)),
+      mats.darkMirrorWaterMat
+    );
+    stream.rotation.x = -Math.PI / 2;
+    stream.position.set(0, -1.65, 0);
+    bg.add(stream);
+
+    // Wide open wooden plank deck
+    const deck = new THREE.Mesh(
+      trackGeo(new THREE.BoxGeometry(b.width, 0.22, b.length, 2, 1, 6)),
+      mats.cabinWallMat
+    );
+    deck.position.set(0, b.deckY - 0.11, 0);
+    bg.add(deck);
+
+    // Support pilings beneath deck + low flush deck-edge timber curbs (no tall posts, rails, or roofs)
+    for (const side of [-1, 1]) {
+      for (const pz of [-5.5, 0, 5.5]) {
+        const piling = new THREE.Mesh(
+          trackGeo(new THREE.CylinderGeometry(0.16, 0.2, 2.4, 6)),
+          mats.barkMat
+        );
+        piling.position.set(side * (b.width * 0.44), -0.95, pz);
+        bg.add(piling);
+      }
+      const lowCurb = new THREE.Mesh(
+        trackGeo(new THREE.BoxGeometry(0.16, 0.14, b.length)),
+        mats.barkMat
+      );
+      lowCurb.position.set(side * (b.width * 0.49), b.deckY + 0.07, 0);
+      bg.add(lowCurb);
+    }
+
+    root.add(bg);
+  }
+
+  // 2C. Roadside Dark Mirror Water Puddles along Ponte do Espelho d'Água route
+  for (const puddle of MIRROR_PUDDLES) {
+    const py = groundHeightAt(puddle.x, puddle.z);
+    const pMesh = new THREE.Mesh(
+      trackGeo(new THREE.CircleGeometry(puddle.radius, 12)),
+      mats.darkMirrorWaterMat
+    );
+    pMesh.rotation.x = -Math.PI / 2;
+    pMesh.position.set(puddle.x, py + 0.055, puddle.z);
+    root.add(pMesh);
+
+    const rim = new THREE.Mesh(
+      trackGeo(new THREE.RingGeometry(puddle.radius * 0.92, puddle.radius * 1.12, 12)),
+      mats.wetStoneMat
+    );
+    rim.rotation.x = -Math.PI / 2;
+    rim.position.set(puddle.x, py + 0.05, puddle.z);
+    root.add(rim);
+  }
 
   // 3. Alchemist Cabin at (0, 0) with Porch & Open Doorway
   const cabinGroup = new THREE.Group();
@@ -495,9 +590,21 @@ export function buildWorld(mats: Ps1MaterialSet): WorldRefs {
     radius: 3.3,
   });
 
-  // Porch Prop: Regador ao lado da porta de entrada da casa
+  // Porch Prop: Suporte fixo + Regador ao lado da porta de entrada da casa
+  const wateringCanStand = new THREE.Group();
+  wateringCanStand.position.set(1.68, 0.21, 3.88);
+  const standBase = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(0.62, 0.06, 0.62)), mats.cabinWallMat);
+  const standRim = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(0.5, 0.03, 0.5)), mats.barkMat);
+  standRim.position.y = 0.035;
+  const canProxy = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(1.05, 1.05, 1.05)), hitProxyMat);
+  canProxy.position.y = 0.42;
+  wateringCanStand.add(standBase, standRim, canProxy);
+  tagInteractable(wateringCanStand, 'watering_can');
+  cabinGroup.add(wateringCanStand);
+  interactableTargets.push(wateringCanStand);
+
   const wateringCanProp = new THREE.Group();
-  wateringCanProp.position.set(1.68, 0.24, 3.88);
+  wateringCanProp.position.set(1.68, 0.255, 3.88);
   const canTinMat = mats.makeMat({ color: 0x71909e, map: mats.brassMat.map });
   const canBody = new THREE.Mesh(trackGeo(new THREE.CylinderGeometry(0.18, 0.21, 0.36, 8)), canTinMat);
   canBody.position.y = 0.18;
@@ -513,13 +620,9 @@ export function buildWorld(mats: Ps1MaterialSet): WorldRefs {
   const canHandle = new THREE.Mesh(trackGeo(new THREE.TorusGeometry(0.15, 0.025, 4, 8, Math.PI)), canTinMat);
   canHandle.position.set(0.04, 0.36, 0);
   wateringCanProp.add(canHandle);
-  const canProxy = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(0.95, 0.95, 0.95)), hitProxyMat);
-  canProxy.position.y = 0.35;
-  wateringCanProp.add(canProxy);
 
   tagInteractable(wateringCanProp, 'watering_can');
   cabinGroup.add(wateringCanProp);
-  interactableTargets.push(wateringCanProp);
   interactables.push({
     id: 'watering_can',
     kind: 'watering_can',
@@ -664,7 +767,7 @@ export function buildWorld(mats: Ps1MaterialSet): WorldRefs {
   buildPlantBed('bed-cinza', -4.6, 9.8);
   buildPlantBed('bed-livre', 4.6, 9.8);
 
-  // 4B. WILD FOREST PLANTS (Ensina o jogador a coletar mudas na floresta para replantar nos canteiros)
+  // 4B. WILD FOREST PLANTS (Perto do quintal e ao longo das estradas longas para replantar nos canteiros)
   const wildConfigs: Array<{ id: string; species: PlantIngredientId; label: string; x: number; z: number }> = [
     { id: 'wild-1', species: 'flor_orvalho', label: 'Flor-de-Orvalho Silvestre', x: -3.8, z: 12.6 },
     { id: 'wild-2', species: 'cogumelo_vidro', label: 'Cogumelo Vidro Silvestre', x: 4.1, z: 13.4 },
@@ -672,12 +775,15 @@ export function buildWorld(mats: Ps1MaterialSet): WorldRefs {
     { id: 'wild-4', species: 'flor_orvalho', label: 'Flor-de-Orvalho Silvestre', x: 7.2, z: 20.5 },
     { id: 'wild-5', species: 'cogumelo_vidro', label: 'Cogumelo Vidro Silvestre', x: -9.5, z: 24.0 },
     { id: 'wild-6', species: 'folha_cinza', label: 'Folha de Cinza Silvestre', x: 11.4, z: 27.5 },
-    { id: 'wild-7', species: 'flor_orvalho', label: 'Flor-de-Orvalho Silvestre', x: -16.5, z: 37.5 },
-    { id: 'wild-8', species: 'cogumelo_vidro', label: 'Cogumelo Vidro Silvestre', x: 17.0, z: 38.5 },
-    { id: 'wild-9', species: 'folha_cinza', label: 'Folha de Cinza Silvestre', x: -6.2, z: 45.0 },
-    { id: 'wild-10', species: 'flor_orvalho', label: 'Flor-de-Orvalho Silvestre', x: -28.0, z: 43.0 },
-    { id: 'wild-11', species: 'cogumelo_vidro', label: 'Cogumelo Vidro Silvestre', x: 28.5, z: 46.5 },
-    { id: 'wild-12', species: 'folha_cinza', label: 'Folha de Cinza Silvestre', x: 8.5, z: 54.0 },
+    { id: 'wild-7', species: 'flor_orvalho', label: 'Flor-de-Orvalho Silvestre', x: -115, z: 98 },
+    { id: 'wild-8', species: 'cogumelo_vidro', label: 'Cogumelo Vidro Silvestre', x: -172, z: 158 },
+    { id: 'wild-9', species: 'folha_cinza', label: 'Folha de Cinza Silvestre', x: -272, z: 202 },
+    { id: 'wild-10', species: 'flor_orvalho', label: 'Flor-de-Orvalho Silvestre', x: 122, z: 96 },
+    { id: 'wild-11', species: 'cogumelo_vidro', label: 'Cogumelo Vidro Silvestre', x: 188, z: 166 },
+    { id: 'wild-12', species: 'folha_cinza', label: 'Folha de Cinza Silvestre', x: 274, z: 262 },
+    { id: 'wild-13', species: 'flor_orvalho', label: 'Flor-de-Orvalho Silvestre', x: -28, z: 94 },
+    { id: 'wild-14', species: 'cogumelo_vidro', label: 'Cogumelo Vidro Silvestre', x: -62, z: 252 },
+    { id: 'wild-15', species: 'folha_cinza', label: 'Folha de Cinza Silvestre', x: 32, z: 376 },
   ];
 
   for (const wc of wildConfigs) {
@@ -713,137 +819,7 @@ export function buildWorld(mats: Ps1MaterialSet): WorldRefs {
     });
   }
 
-  // 5. QUINTAL: 3 Gentle Magical Critters (2 Besouros-Lanterna, 1 Sapo-de-Musgo)
-  const addBeetle = (id: string, x: number, z: number, phase: number) => {
-    const gy = groundHeightAt(x, z);
-    const g = new THREE.Group();
-    g.position.set(x, gy, z);
-
-    const shellMat = mats.makeMat({ color: 0x26354d });
-    const glowMat = mats.makeMat({
-      color: 0xffb84d,
-      emissive: 0xff8c1a,
-      emissiveIntensity: 1.5,
-    });
-
-    const carapace = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(0.46, 0.28, 0.56)), shellMat);
-    carapace.position.set(0, 0.22, 0.06);
-    g.add(carapace);
-
-    const lanternTail = new THREE.Mesh(trackGeo(new THREE.OctahedronGeometry(0.22, 0)), glowMat);
-    lanternTail.position.set(0, 0.24, -0.32);
-    g.add(lanternTail);
-
-    const horn = new THREE.Mesh(trackGeo(new THREE.ConeGeometry(0.06, 0.22, 5)), mats.brassMat);
-    horn.rotation.x = Math.PI / 3;
-    horn.position.set(0, 0.28, 0.4);
-    g.add(horn);
-
-    // Invisible slightly larger raycast proxy so moving critters are easy to target with center crosshair
-    const hitProxy = new THREE.Mesh(
-      trackGeo(new THREE.BoxGeometry(1.0, 0.9, 1.1)),
-      hitProxyMat
-    );
-    hitProxy.position.y = 0.42;
-    g.add(hitProxy);
-
-    tagInteractable(g, id);
-    root.add(g);
-    interactableTargets.push(g);
-
-    const info: InteractableInfo = {
-      id,
-      kind: 'critter',
-      label: 'Besouro-Lanterna',
-      hint: '[E] Coletar Óleo Luminoso',
-      x,
-      y: gy + 0.35,
-      z,
-      radius: 3.4,
-      ingredientId: 'oleo_luminoso',
-    };
-    interactables.push(info);
-    critters.push({
-      id,
-      kind: 'beetle',
-      ingredientId: 'oleo_luminoso',
-      group: g,
-      homeX: x,
-      homeZ: z,
-      phase,
-      cooldown: 0,
-      interactable: info,
-    });
-  };
-
-  const addToad = (id: string, x: number, z: number, phase: number) => {
-    const gy = groundHeightAt(x, z);
-    const g = new THREE.Group();
-    g.position.set(x, gy, z);
-
-    const toadMat = mats.makeMat({ color: 0x45804f });
-    const resinMat = mats.makeMat({
-      color: 0x8cf07a,
-      emissive: 0x3b9e38,
-      emissiveIntensity: 0.9,
-    });
-
-    const body = new THREE.Mesh(trackGeo(new THREE.DodecahedronGeometry(0.32, 0)), toadMat);
-    body.scale.set(1.15, 0.8, 1.2);
-    body.position.y = 0.25;
-    g.add(body);
-
-    const sac = new THREE.Mesh(trackGeo(new THREE.OctahedronGeometry(0.16, 0)), resinMat);
-    sac.position.set(0, 0.18, 0.28);
-    g.add(sac);
-
-    const eyeGeo = trackGeo(new THREE.BoxGeometry(0.09, 0.09, 0.09));
-    const eyeMat = mats.makeMat({ color: 0xffd166, emissive: 0xd99b26, emissiveIntensity: 0.8 });
-    const eyeL = new THREE.Mesh(eyeGeo, eyeMat);
-    eyeL.position.set(-0.15, 0.44, 0.2);
-    const eyeR = new THREE.Mesh(eyeGeo, eyeMat);
-    eyeR.position.set(0.15, 0.44, 0.2);
-    g.add(eyeL, eyeR);
-
-    const hitProxy = new THREE.Mesh(
-      trackGeo(new THREE.BoxGeometry(1.0, 0.9, 1.0)),
-      hitProxyMat
-    );
-    hitProxy.position.y = 0.42;
-    g.add(hitProxy);
-
-    tagInteractable(g, id);
-    root.add(g);
-    interactableTargets.push(g);
-
-    const info: InteractableInfo = {
-      id,
-      kind: 'critter',
-      label: 'Sapo-de-Musgo',
-      hint: '[E] Coletar Resina de Musgo',
-      x,
-      y: gy + 0.35,
-      z,
-      radius: 3.4,
-      ingredientId: 'resina',
-    };
-    interactables.push(info);
-    critters.push({
-      id,
-      kind: 'toad',
-      ingredientId: 'resina',
-      group: g,
-      homeX: x,
-      homeZ: z,
-      phase,
-      cooldown: 0,
-      interactable: info,
-    });
-  };
-
-  addBeetle('critter-beetle-1', 3.6, 7.6, 0.3);
-  addBeetle('critter-beetle-2', -3.0, 8.6, 2.2);
-  addToad('critter-toad-1', 2.4, 9.6, 1.1);
+  // 5. Daytime forest wildlife is spawned after tree placement (step 7C) so animals stay strictly in safe forest clearings away from cabin walls and trunks.
 
   // 6. Misty Pond, Pier & Giant Dragonfly waiting near the cabin
   const pierY = groundHeightAt(PIER_CENTER.x, PIER_CENTER.z);
@@ -958,69 +934,68 @@ export function buildWorld(mats: Ps1MaterialSet): WorldRefs {
     radius: 4.5,
   });
 
-  // 7. Instanced Pine Forest + Outer Cliffs + Ambient Glow Mushrooms
+  // 7. Instanced Pine Forest + Tall Twisted Low-Poly PS1 Trunks + Outer Cliffs + Fireflies
   const treeCoords: Array<{ x: number; z: number; s: number }> = [];
+  const twistedCoords: Array<{ x: number; z: number; s: number; rot: number }> = [];
   let seed = 42;
   const rand = () => {
     seed = (seed * 1664525 + 1013904223) >>> 0;
     return seed / 4294967296;
   };
 
-  for (let i = 0; i < 200; i++) {
+  const isClearOfLandmarks = (tx: number, tz: number, roadMin = 4.8): boolean => {
+    if (Math.hypot(tx - CABIN_CENTER.x, tz - CABIN_CENTER.z) < 12.5) return false;
+    if (Math.hypot(tx - PIER_CENTER.x, tz - PIER_CENTER.z) < 11.5) return false;
+    if (Math.hypot(tx - TOWN_A.x, tz - TOWN_A.z) < 20) return false;
+    if (Math.hypot(tx - TOWN_B.x, tz - TOWN_B.z) < 20) return false;
+    if (Math.hypot(tx - TOWN_C.x, tz - TOWN_C.z) < 20) return false;
+    if (distanceToAnyRoad(tx, tz) < roadMin) return false;
+    for (const b of NARROW_BRIDGES) {
+      if (Math.hypot(tx - b.x, tz - b.z) < 12.5) return false;
+    }
+    return true;
+  };
+
+  // Generate dense forest corridors along all 3 winding routes so the journey feels enclosed & ominous
+  for (const townId of ['mushroom_skylight', 'mirror_bridge', 'willow_root'] as TownId[]) {
+    for (let s = 0; s < 320; s++) {
+      const t = (s + rand() * 0.8) / 320;
+      const pt = sampleRoutePoint(townId, t);
+      const side = rand() > 0.5 ? 1 : -1;
+      const perpDist = 5.2 + rand() * 34;
+      const tx = pt.x + -pt.tz * side * perpDist + (rand() - 0.5) * 6;
+      const tz = pt.z + pt.tx * side * perpDist + (rand() - 0.5) * 6;
+      if (!isClearOfLandmarks(tx, tz, 4.9)) continue;
+      if (rand() < 0.34) {
+        twistedCoords.push({ x: tx, z: tz, s: 0.9 + rand() * 0.55, rot: rand() * Math.PI * 2 });
+      } else {
+        treeCoords.push({ x: tx, z: tz, s: 0.9 + rand() * 0.65 });
+      }
+    }
+  }
+
+  // Cabin clearing & Central Crossroads ring of pines and twisted trunks
+  for (let i = 0; i < 160; i++) {
     const angle = rand() * Math.PI * 2;
-    const dist = 17 + rand() * 76;
+    const dist = 15 + rand() * 48;
     const tx = Math.cos(angle) * dist;
-    const tz = Math.sin(angle) * dist;
-
-    if (Math.hypot(tx - CABIN_CENTER.x, tz - CABIN_CENTER.z) < 12) continue;
-    if (Math.hypot(tx - PIER_CENTER.x, tz - PIER_CENTER.z) < 11) continue;
-    if (Math.hypot(tx - TOWN_A.x, tz - TOWN_A.z) < 19) continue;
-    if (Math.hypot(tx - TOWN_B.x, tz - TOWN_B.z) < 19) continue;
-    if (Math.hypot(tx - TOWN_C.x, tz - TOWN_C.z) < 19) continue;
-    if (Math.abs(tx) < 3.8 && tz > -2 && tz < 78) continue;
-
-    treeCoords.push({ x: tx, z: tz, s: 0.85 + rand() * 0.55 });
+    const tz = Math.sin(angle) * dist + 14;
+    if (!isClearOfLandmarks(tx, tz, 4.8)) continue;
+    if (rand() < 0.3) {
+      twistedCoords.push({ x: tx, z: tz, s: 0.9 + rand() * 0.5, rot: rand() * Math.PI * 2 });
+    } else {
+      treeCoords.push({ x: tx, z: tz, s: 0.85 + rand() * 0.55 });
+    }
   }
 
   // Octagonal tree trunks + Crossed Alpha-Test Foliage Planes (authentic PS1 cutout trees, zero soft alpha)
-  const buildCrossedFoliageGeo = (w: number, h: number, yCenter: number) => {
-    const hw = w * 0.5;
-    const hh = h * 0.5;
-    // 2 perpendicular vertical planes rotated by +-45 deg around Y
-    const c = Math.SQRT1_2;
-    const positions = new Float32Array([
-      // Plane A
-      -hw * c, yCenter - hh, -hw * c,
-      hw * c, yCenter - hh, hw * c,
-      hw * c, yCenter + hh, hw * c,
-      -hw * c, yCenter + hh, -hw * c,
-      // Plane B
-      -hw * c, yCenter - hh, hw * c,
-      hw * c, yCenter - hh, -hw * c,
-      hw * c, yCenter + hh, -hw * c,
-      -hw * c, yCenter + hh, hw * c,
-    ]);
-    const normals = new Float32Array([
-      -c, 0.25, c, -c, 0.25, c, -c, 0.25, c, -c, 0.25, c,
-      c, 0.25, c, c, 0.25, c, c, 0.25, c, c, 0.25, c,
-    ]);
-    const uvs = new Float32Array([
-      0, 0, 1, 0, 1, 1, 0, 1,
-      0, 0, 1, 0, 1, 1, 0, 1,
-    ]);
-    const indices = [0, 1, 2, 0, 2, 3, 4, 5, 6, 4, 6, 7];
-    const geo = new THREE.BufferGeometry();
-    geo.setAttribute('position', new THREE.BufferAttribute(positions, 3));
-    geo.setAttribute('normal', new THREE.BufferAttribute(normals, 3));
-    geo.setAttribute('uv', new THREE.BufferAttribute(uvs, 2));
-    geo.setIndex(indices);
-    return trackGeo(geo);
-  };
+  const buildCrossedFoliageGeo = (w: number, h: number, yCenter: number) =>
+    trackGeo(buildCrossedFoliageGeoAt(w, h, new THREE.Vector3(0, yCenter, 0)));
 
-  const trunkGeo = trackGeo(new THREE.CylinderGeometry(0.28, 0.48, 3.4, 8));
-  trunkGeo.translate(0, 1.7, 0);
-  const boughsLowGeo = buildCrossedFoliageGeo(4.4, 4.2, 3.9);
-  const boughsTopGeo = buildCrossedFoliageGeo(3.2, 3.5, 6.0);
+  const trunkGeo = trackGeo(new THREE.CylinderGeometry(0.24, 0.54, 5.6, 7));
+  trunkGeo.translate(0, 2.8, 0);
+  const boughsLowGeo = buildCrossedFoliageGeo(4.8, 4.6, 4.7);
+  const boughsTopGeo = buildCrossedFoliageGeo(3.4, 3.8, 7.1);
 
   const count = treeCoords.length;
   const trunks = new THREE.InstancedMesh(trunkGeo, mats.barkMat, count);
@@ -1031,7 +1006,7 @@ export function buildWorld(mats: Ps1MaterialSet): WorldRefs {
 
   treeCoords.forEach((tc, idx) => {
     const gy = groundHeightAt(tc.x, tc.z);
-    dummy.position.set(tc.x, gy - 0.15, tc.z);
+    dummy.position.set(tc.x, gy - 0.3, tc.z);
     dummy.rotation.set(0, rand() * Math.PI * 2, 0);
     dummy.scale.setScalar(tc.s);
     dummy.updateMatrix();
@@ -1039,8 +1014,8 @@ export function buildWorld(mats: Ps1MaterialSet): WorldRefs {
     canopiesLow.setMatrixAt(idx, dummy.matrix);
     canopiesTop.setMatrixAt(idx, dummy.matrix);
 
-    const shade = 0.8 + rand() * 0.35;
-    tintColor.setRGB(shade * 0.9, shade * 1.05, shade * 0.95);
+    const shade = 0.72 + rand() * 0.35;
+    tintColor.setRGB(shade * 0.85, shade * 1.0, shade * 0.92);
     canopiesLow.setColorAt(idx, tintColor);
     canopiesTop.setColorAt(idx, tintColor);
   });
@@ -1049,18 +1024,42 @@ export function buildWorld(mats: Ps1MaterialSet): WorldRefs {
   canopiesTop.computeBoundingSphere();
   root.add(trunks, canopiesLow, canopiesTop);
 
-  // Scattered Crossed Alpha-Test Forest Fern / Grass Tufts
+  // 7B. Tall Twisted Low-Poly PS1 Trunks (pivot-to-tip connected trunk, limbs & tip-anchored foliage)
+  const twistedBuilt = buildTwistedTreeGeometries();
+  Object.values(twistedBuilt.segments).forEach((seg) => seg.geometry.dispose());
+  const twistedTrunkGeo = trackGeo(twistedBuilt.trunkGeometry);
+  const twistedTopGeo = trackGeo(twistedBuilt.foliageGeometry);
+  const twistedTrunks = new THREE.InstancedMesh(twistedTrunkGeo, mats.willowRootMat, twistedCoords.length);
+  const twistedCanopies = new THREE.InstancedMesh(twistedTopGeo, mats.foliageCrossMat, twistedCoords.length);
+  twistedCoords.forEach((tc, idx) => {
+    const gy = groundHeightAt(tc.x, tc.z);
+    dummy.position.set(tc.x, gy - 0.35, tc.z);
+    dummy.rotation.set(0, tc.rot, 0);
+    dummy.scale.setScalar(tc.s);
+    dummy.updateMatrix();
+    twistedTrunks.setMatrixAt(idx, dummy.matrix);
+    twistedCanopies.setMatrixAt(idx, dummy.matrix);
+    const shade = 0.65 + rand() * 0.28;
+    tintColor.setRGB(shade * 0.8, shade * 0.92, shade * 0.88);
+    twistedCanopies.setColorAt(idx, tintColor);
+  });
+  twistedTrunks.computeBoundingSphere();
+  twistedCanopies.computeBoundingSphere();
+  root.add(twistedTrunks, twistedCanopies);
+
+  // Scattered Crossed Alpha-Test Forest Fern / Grass Tufts along trails & clearings
   const fernCoords: Array<{ x: number; z: number; s: number; rot: number }> = [];
-  for (let i = 0; i < 140; i++) {
-    const angle = rand() * Math.PI * 2;
-    const dist = 7 + rand() * 72;
-    const fx = Math.cos(angle) * dist;
-    const fz = Math.sin(angle) * dist;
-    if (Math.hypot(fx - CABIN_CENTER.x, fz - CABIN_CENTER.z) < 6.5) continue;
-    if (Math.hypot(fx - TOWN_A.x, fz - TOWN_A.z) < 14) continue;
-    if (Math.hypot(fx - TOWN_B.x, fz - TOWN_B.z) < 14) continue;
-    if (Math.hypot(fx - TOWN_C.x, fz - TOWN_C.z) < 14) continue;
-    fernCoords.push({ x: fx, z: fz, s: 0.75 + rand() * 0.65, rot: rand() * Math.PI });
+  for (const townId of ['mushroom_skylight', 'mirror_bridge', 'willow_root'] as TownId[]) {
+    for (let i = 0; i < 90; i++) {
+      const t = rand();
+      const pt = sampleRoutePoint(townId, t);
+      const side = rand() > 0.5 ? 1 : -1;
+      const perp = 2.6 + rand() * 14;
+      const fx = pt.x + -pt.tz * side * perp;
+      const fz = pt.z + pt.tx * side * perp;
+      if (!isClearOfLandmarks(fx, fz, 2.3)) continue;
+      fernCoords.push({ x: fx, z: fz, s: 0.75 + rand() * 0.7, rot: rand() * Math.PI });
+    }
   }
   const fernGeo = buildCrossedFoliageGeo(1.05, 0.95, 0.45);
   const ferns = new THREE.InstancedMesh(fernGeo, mats.fernTuftMat, fernCoords.length);
@@ -1075,13 +1074,13 @@ export function buildWorld(mats: Ps1MaterialSet): WorldRefs {
   ferns.computeBoundingSphere();
   root.add(ferns);
 
-  const cliffGeo = trackGeo(new THREE.ConeGeometry(8, 18, 5));
-  const cliffCount = 26;
+  const cliffGeo = trackGeo(new THREE.ConeGeometry(28, 52, 5));
+  const cliffCount = 42;
   const cliffs = new THREE.InstancedMesh(cliffGeo, mats.stoneMat, cliffCount);
   for (let i = 0; i < cliffCount; i++) {
     const a = (i / cliffCount) * Math.PI * 2;
-    const r = WORLD_RADIUS + 4;
-    dummy.position.set(Math.cos(a) * r, 5.5, Math.sin(a) * r);
+    const r = WORLD_RADIUS + 14;
+    dummy.position.set(Math.cos(a) * r, 16, Math.sin(a) * r);
     dummy.rotation.set(0, a, 0);
     dummy.scale.set(1.3 + (i % 3) * 0.3, 0.9 + (i % 4) * 0.25, 1.3);
     dummy.updateMatrix();
@@ -1089,6 +1088,49 @@ export function buildWorld(mats: Ps1MaterialSet): WorldRefs {
   }
   cliffs.computeBoundingSphere();
   root.add(cliffs);
+
+  // 7C. Trunk Colliders + Daytime Forest Wildlife
+  const treeColliders: AabbCollider[] = [];
+  for (const t of treeCoords) {
+    const gy = groundHeightAt(t.x, t.z);
+    const half = 0.52 * t.s;
+    treeColliders.push({
+      minX: t.x - half,
+      maxX: t.x + half,
+      minZ: t.z - half,
+      maxZ: t.z + half,
+      maxY: gy + 7.2 * t.s,
+    });
+  }
+  for (const t of twistedCoords) {
+    const gy = groundHeightAt(t.x, t.z);
+    const half = 0.72 * t.s;
+    treeColliders.push({
+      minX: t.x - half,
+      maxX: t.x + half,
+      minZ: t.z - half,
+      maxZ: t.z + half,
+      maxY: gy + 10.5 * t.s,
+    });
+  }
+
+  const forestObstacleCircles: ForestObstacleCircle[] = [
+    ...treeCoords.map((t) => ({ x: t.x, z: t.z, radius: 0.9 * t.s })),
+    ...twistedCoords.map((t) => ({ x: t.x, z: t.z, radius: 1.15 * t.s })),
+  ];
+  const critters = buildForestFauna(
+    root,
+    mats,
+    forestObstacleCircles,
+    groundHeightAt,
+    interactables,
+    interactableTargets,
+    trackGeo,
+    hitProxyMat,
+    tagInteractable,
+    textures,
+    rand
+  );
 
   // 8. Three Modular 4-Block Towns (Clarabóia dos Cogumelos, Ponte do Espelho d'Água, Raiz Oca do Salgueiro)
   const { deliveryVisuals, npcGroups, shortcutMarkersGroup } = buildThreeTowns(
@@ -1104,38 +1146,42 @@ export function buildWorld(mats: Ps1MaterialSet): WorldRefs {
     textures
   );
 
-  // 9. Dense Canopy Branch Arches (Forced Dragonfly Landing Zones)
+  // 9. Dense Canopy Branch Arches (Forced Dragonfly Landing Zones — grounded & pivot-connected)
   for (const zone of FLIGHT_HAZARD_ZONES) {
-    if (!zone.id.startsWith('canopy-')) continue;
+    if (!zone.id.startsWith('canopy-') || zone.id.startsWith('canopy-bridge-')) continue;
     const gy = groundHeightAt(zone.x, zone.z);
-    const canopyGroup = new THREE.Group();
-    canopyGroup.position.set(zone.x, gy, zone.z);
+    for (const offset of [-5.5, 0, 5.5]) {
+      const canopyGroup = new THREE.Group();
+      const groupX = zone.x + offset * 0.55;
+      const groupZ = zone.z + offset;
+      canopyGroup.position.set(groupX, gy, groupZ);
 
-    for (const side of [-1, 1]) {
-      const trunk = new THREE.Mesh(trackGeo(new THREE.CylinderGeometry(0.42, 0.65, 5.2, 6)), mats.barkMat);
-      trunk.position.set(side * 3.4, 2.5, 0);
-      trunk.rotation.z = side * 0.24;
-      canopyGroup.add(trunk);
+      for (const side of [-1, 1] as const) {
+        const sideGroundY = groundHeightAt(groupX + side * 5.6, groupZ);
+        const builtArch = buildCanopyArchSide(side, sideGroundY - gy);
+        const trunk = new THREE.Mesh(trackGeo(builtArch.trunk.geometry), mats.willowRootMat);
+        const branch = new THREE.Mesh(trackGeo(builtArch.archLimb.geometry), mats.willowRootMat);
+        canopyGroup.add(trunk, branch);
 
-      const branch = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(4.8, 0.5, 0.55)), mats.barkMat);
-      branch.position.set(side * 1.4, 4.3, 0.4 * side);
-      branch.rotation.z = side * -0.18;
-      canopyGroup.add(branch);
+        const crownA = new THREE.Mesh(trackGeo(new THREE.DodecahedronGeometry(2.1, 0)), mats.foliageMat);
+        crownA.scale.set(1.3, 0.72, 1.3);
+        crownA.position.copy(builtArch.trunkCrownCenter);
 
-      const leaves = new THREE.Mesh(trackGeo(new THREE.DodecahedronGeometry(2.1, 0)), mats.foliageMat);
-      leaves.scale.set(1.3, 0.65, 1.3);
-      leaves.position.set(side * 1.6, 5.1, 0);
-      canopyGroup.add(leaves);
+        const crownB = new THREE.Mesh(trackGeo(new THREE.DodecahedronGeometry(2.35, 0)), mats.foliageMat);
+        crownB.scale.set(1.4, 0.68, 1.4);
+        crownB.position.copy(builtArch.limbCrownCenter);
+        canopyGroup.add(crownA, crownB);
+      }
+      root.add(canopyGroup);
     }
-    root.add(canopyGroup);
   }
 
-  // 10. Névoa da Encruzilhada & Placas de Direção
+  // 10. Névoa das Encruzilhadas & Placas de Direção
   const mistMat = trackMat(
     new THREE.MeshBasicMaterial({
-      color: 0x5c6ea6,
+      color: 0x2c375e,
       transparent: true,
-      opacity: 0.24,
+      opacity: 0.22,
       depthWrite: false,
       side: THREE.DoubleSide,
     })
@@ -1152,32 +1198,19 @@ export function buildWorld(mats: Ps1MaterialSet): WorldRefs {
   );
   root.add(crossroadsMistMesh);
 
-  const signposts: CrossroadsSignpost[] = [];
-  const signConfigs: Array<{ id: string; x: number; z: number; rotY: number; lines: string[] }> = [
-    {
-      id: 'sign-crossroads',
-      x: -2.4,
-      z: 30.2,
-      rotY: 0.28,
-      lines: ['<- CLARABOIA COGUM.', "-> ESPELHO D'AGUA", '^ RAIZ SALGUEIRO'],
-    },
-    {
-      id: 'sign-west',
-      x: -18.5,
-      z: 34.0,
-      rotY: -0.35,
-      lines: ['<- CLARABOIA COGUM.', '-> ENCRUZILHADA'],
-    },
-    {
-      id: 'sign-east',
-      x: 20.5,
-      z: 36.0,
-      rotY: 0.42,
-      lines: ["-> ESPELHO D'AGUA", '<- ENCRUZILHADA'],
-    },
-  ];
+  for (const cr of ROUTE_CROSSROADS) {
+    if (cr.id === 'sign-crossroads') continue;
+    const subMist = new THREE.Mesh(
+      trackGeo(new THREE.CircleGeometry(cr.fogRadius, 18)),
+      mistMat
+    );
+    subMist.rotation.x = -Math.PI / 2;
+    subMist.position.set(cr.x, groundHeightAt(cr.x, cr.z) + 0.55, cr.z);
+    root.add(subMist);
+  }
 
-  for (const cfg of signConfigs) {
+  const signposts: CrossroadsSignpost[] = [];
+  for (const cfg of ROUTE_CROSSROADS) {
     const sy = groundHeightAt(cfg.x, cfg.z);
     const sg = new THREE.Group();
     sg.position.set(cfg.x, sy, cfg.z);
@@ -1270,27 +1303,38 @@ export function buildWorld(mats: Ps1MaterialSet): WorldRefs {
     });
   }
 
-  // 11. Nocturnal First-Person Monsters (4 Distinct Archetypes)
+  // 11. Nocturnal Encounter Pool (1 reusable rig per archetype, activated by progression & route director)
   const monsters: NightMonsterVisual[] = [];
   const monsterConfigs: Array<{
     id: string;
-    archetype: 'moss_statue' | 'dew_tracker' | 'thorn_runner' | 'magpie_fairy';
+    archetype:
+      | 'distant_silhouette'
+      | 'peeking_gnome'
+      | 'tall_big_eyes'
+      | 'smooth_watcher'
+      | 'shadow_puller'
+      | 'moss_statue'
+      | 'dew_tracker'
+      | 'thorn_runner'
+      | 'magpie_fairy'
+      | 'spore_crawler'
+      | 'drowned_reflection'
+      | 'vine_hanged';
     x: number;
     z: number;
   }> = [
-    // First wave (active even early in Anoitecer)
-    { id: 'ms-1', archetype: 'moss_statue', x: -13, z: 26 },
-    { id: 'dt-1', archetype: 'dew_tracker', x: 5, z: 43 },
-    { id: 'tr-1', archetype: 'thorn_runner', x: -23, z: 49 },
-    { id: 'mf-1', archetype: 'magpie_fairy', x: -8, z: 22 },
-    // Mid-night escalation
-    { id: 'ms-2', archetype: 'moss_statue', x: 16, z: 29 },
-    { id: 'dt-2', archetype: 'dew_tracker', x: -28, z: 40 },
-    { id: 'tr-2', archetype: 'thorn_runner', x: 25, z: 54 },
-    // Late-night & Madrugada escalation
-    { id: 'ms-3', archetype: 'moss_statue', x: -5, z: 55 },
-    { id: 'dt-3', archetype: 'dew_tracker', x: 30, z: 44 },
-    { id: 'mf-2', archetype: 'magpie_fairy', x: 11, z: 34 },
+    { id: 'enc-distant_silhouette', archetype: 'distant_silhouette', x: 0, z: -40 },
+    { id: 'enc-peeking_gnome', archetype: 'peeking_gnome', x: 0, z: -40 },
+    { id: 'enc-tall_big_eyes', archetype: 'tall_big_eyes', x: 0, z: -40 },
+    { id: 'enc-smooth_watcher', archetype: 'smooth_watcher', x: 0, z: -40 },
+    { id: 'enc-shadow_puller', archetype: 'shadow_puller', x: 0, z: -40 },
+    { id: 'enc-moss_statue', archetype: 'moss_statue', x: 0, z: -40 },
+    { id: 'enc-dew_tracker', archetype: 'dew_tracker', x: 0, z: -40 },
+    { id: 'enc-thorn_runner', archetype: 'thorn_runner', x: 0, z: -40 },
+    { id: 'enc-magpie_fairy', archetype: 'magpie_fairy', x: 0, z: -40 },
+    { id: 'enc-spore_crawler', archetype: 'spore_crawler', x: 0, z: -40 },
+    { id: 'enc-drowned_reflection', archetype: 'drowned_reflection', x: 0, z: -40 },
+    { id: 'enc-vine_hanged', archetype: 'vine_hanged', x: 0, z: -40 },
   ];
 
   const statueBodyGeo = trackGeo(new THREE.BoxGeometry(0.95, 2.25, 0.85));
@@ -1309,8 +1353,114 @@ export function buildWorld(mats: Ps1MaterialSet): WorldRefs {
     const wingMeshes: THREE.Mesh[] = [];
     let coreMesh: THREE.Mesh;
     let coreMat: THREE.MeshLambertMaterial;
+    let headGroup: THREE.Group | undefined;
+    let disguiseGroup: THREE.Group | undefined;
 
-    if (cfg.archetype === 'moss_statue') {
+    if (cfg.archetype === 'distant_silhouette') {
+      coreMat = mats.makeMat({ color: 0x161b29, emissive: 0x0d1221, emissiveIntensity: 0.4 });
+      const body = new THREE.Mesh(trackGeo(new THREE.CylinderGeometry(0.22, 0.38, 2.6, 5)), mats.darkShadowMat);
+      body.position.y = 1.3;
+      const head = new THREE.Mesh(trackGeo(new THREE.DodecahedronGeometry(0.28, 0)), mats.darkShadowMat);
+      head.position.y = 2.75;
+      coreMesh = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(0.45, 0.25, 0.25)), coreMat);
+      coreMesh.position.y = 2.2;
+      g.add(body, head, coreMesh);
+    } else if (cfg.archetype === 'peeking_gnome') {
+      coreMat = mats.makeMat({ color: 0x262530 });
+      // Nearby dark trunk fragment so gnome feels partially tucked behind a tree
+      const coverTrunk = new THREE.Mesh(trackGeo(new THREE.CylinderGeometry(0.32, 0.44, 3.6, 6)), mats.barkMat);
+      coverTrunk.position.set(-0.52, 1.8, -0.18);
+      const cloak = new THREE.Mesh(trackGeo(new THREE.ConeGeometry(0.28, 0.62, 6)), mats.gnomeHatMat);
+      cloak.position.set(0.06, 0.31, 0.06);
+      const face = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(0.24, 0.24, 0.22)), mats.paleSkinMat);
+      face.position.set(0.06, 0.64, 0.08);
+      const hat = new THREE.Mesh(trackGeo(new THREE.ConeGeometry(0.24, 0.56, 6)), mats.gnomeHatMat);
+      hat.position.set(0.06, 0.96, 0.08);
+      const eyeDotGeo = trackGeo(new THREE.BoxGeometry(0.04, 0.04, 0.04));
+      const eL = new THREE.Mesh(eyeDotGeo, mats.darkShadowMat);
+      eL.position.set(0.0, 0.66, 0.19);
+      const eR = new THREE.Mesh(eyeDotGeo, mats.darkShadowMat);
+      eR.position.set(0.12, 0.66, 0.19);
+      coreMesh = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(0.16, 0.08, 0.12)), coreMat);
+      coreMesh.position.set(0.06, 0.54, 0.12);
+      g.add(coverTrunk, cloak, face, hat, eL, eR, coreMesh);
+    } else if (cfg.archetype === 'tall_big_eyes') {
+      coreMat = mats.makeMat({
+        color: 0xffffff,
+        emissive: 0xeaf2ff,
+        emissiveIntensity: 1.85,
+      });
+      const legGeo = trackGeo(new THREE.CylinderGeometry(0.08, 0.06, 1.8, 5));
+      const legL = new THREE.Mesh(legGeo, mats.darkShadowMat);
+      legL.position.set(-0.18, 0.9, 0);
+      const legR = new THREE.Mesh(legGeo, mats.darkShadowMat);
+      legR.position.set(0.18, 0.9, 0);
+      const torso = new THREE.Mesh(trackGeo(new THREE.CylinderGeometry(0.22, 0.16, 1.4, 5)), mats.darkShadowMat);
+      torso.position.y = 2.4;
+      const longArmGeo = trackGeo(new THREE.CylinderGeometry(0.06, 0.04, 1.85, 5));
+      const armL = new THREE.Mesh(longArmGeo, mats.darkShadowMat);
+      armL.position.set(-0.34, 1.95, 0.05);
+      armL.rotation.z = 0.08;
+      const armR = new THREE.Mesh(longArmGeo, mats.darkShadowMat);
+      armR.position.set(0.34, 1.95, 0.05);
+      armR.rotation.z = -0.08;
+
+      headGroup = new THREE.Group();
+      headGroup.position.set(0, 3.28, 0);
+      const skull = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(0.38, 0.48, 0.34)), mats.darkShadowMat);
+      const bigEyeGeo = trackGeo(new THREE.OctahedronGeometry(0.11, 0));
+      coreMesh = new THREE.Mesh(bigEyeGeo, coreMat);
+      coreMesh.position.set(-0.11, 0.04, 0.17);
+      const eyeR = new THREE.Mesh(bigEyeGeo, coreMat);
+      eyeR.position.set(0.11, 0.04, 0.17);
+      headGroup.add(skull, coreMesh, eyeR);
+      g.add(legL, legR, torso, armL, armR, headGroup);
+    } else if (cfg.archetype === 'smooth_watcher') {
+      coreMat = mats.makeMat({ color: 0xc9c3b8, emissive: 0x242220, emissiveIntensity: 0.35 });
+      const legGeo = trackGeo(new THREE.BoxGeometry(0.16, 1.15, 0.16));
+      const legL = new THREE.Mesh(legGeo, mats.darkShadowMat);
+      legL.position.set(-0.16, 0.58, 0);
+      const legR = new THREE.Mesh(legGeo, mats.darkShadowMat);
+      legR.position.set(0.16, 0.58, 0);
+      const coat = new THREE.Mesh(trackGeo(new THREE.CylinderGeometry(0.24, 0.34, 1.15, 6)), mats.darkShadowMat);
+      coat.position.y = 1.58;
+      const armGeo = trackGeo(new THREE.BoxGeometry(0.13, 1.08, 0.13));
+      const armL = new THREE.Mesh(armGeo, mats.darkShadowMat);
+      armL.position.set(-0.34, 1.48, 0.04);
+      const armR = new THREE.Mesh(armGeo, mats.darkShadowMat);
+      armR.position.set(0.34, 1.48, 0.04);
+
+      headGroup = new THREE.Group();
+      headGroup.position.set(0, 2.18, 0);
+      coreMesh = new THREE.Mesh(trackGeo(new THREE.DodecahedronGeometry(0.24, 0)), coreMat);
+      coreMesh.scale.set(0.82, 1.28, 0.86);
+      coreMesh.position.y = 0.26;
+      headGroup.add(coreMesh);
+      g.add(legL, legR, coat, armL, armR, headGroup);
+    } else if (cfg.archetype === 'shadow_puller') {
+      coreMat = mats.makeMat({
+        color: 0xff6b82,
+        emissive: 0xb82442,
+        emissiveIntensity: 1.5,
+      });
+      const body = new THREE.Mesh(trackGeo(new THREE.DodecahedronGeometry(0.55, 0)), mats.darkShadowMat);
+      body.scale.set(1.0, 1.55, 0.9);
+      body.position.y = 1.28;
+      const head = new THREE.Mesh(trackGeo(new THREE.DodecahedronGeometry(0.34, 0)), mats.darkShadowMat);
+      head.position.set(0, 2.25, 0.18);
+      const clawArmGeo = trackGeo(new THREE.BoxGeometry(0.2, 1.45, 0.22));
+      const armL = new THREE.Mesh(clawArmGeo, mats.darkShadowMat);
+      armL.position.set(-0.56, 1.38, 0.55);
+      armL.rotation.x = -1.1;
+      const armR = new THREE.Mesh(clawArmGeo, mats.darkShadowMat);
+      armR.position.set(0.56, 1.38, 0.55);
+      armR.rotation.x = -1.1;
+      coreMesh = new THREE.Mesh(monsterEyeGeo, coreMat);
+      coreMesh.position.set(-0.14, 2.28, 0.44);
+      const eyeR = new THREE.Mesh(monsterEyeGeo, coreMat);
+      eyeR.position.set(0.14, 2.28, 0.44);
+      g.add(body, head, armL, armR, coreMesh, eyeR);
+    } else if (cfg.archetype === 'moss_statue') {
       coreMat = mats.makeMat({
         color: 0x7effb2,
         emissive: 0x32b86d,
@@ -1367,8 +1517,7 @@ export function buildWorld(mats: Ps1MaterialSet): WorldRefs {
         spike.rotation.x = -0.35;
         g.add(spike);
       }
-    } else {
-      // magpie_fairy
+    } else if (cfg.archetype === 'magpie_fairy') {
       coreMat = mats.makeMat({
         color: 0xc973ff,
         emissive: 0x8d35db,
@@ -1382,6 +1531,80 @@ export function buildWorld(mats: Ps1MaterialSet): WorldRefs {
       const wR = new THREE.Mesh(fairyWingGeo, coreMat);
       g.add(coreMesh, hood, wL, wR);
       wingMeshes.push(wL, wR);
+    } else if (cfg.archetype === 'spore_crawler') {
+      // Looks like a giant mushroom on the roadside until legs flare out to leap!
+      coreMat = mats.makeMat({
+        color: 0xd175ff,
+        emissive: 0x8a2be2,
+        emissiveIntensity: 1.1,
+      });
+      const stem = new THREE.Mesh(trackGeo(new THREE.CylinderGeometry(0.45, 0.62, 1.25, 7)), mats.mushroomStemMat);
+      stem.position.y = 0.62;
+      const cap = new THREE.Mesh(trackGeo(new THREE.ConeGeometry(1.38, 0.95, 7)), mats.mushroomCapPurpleMat);
+      cap.position.y = 1.48;
+      coreMesh = new THREE.Mesh(trackGeo(new THREE.OctahedronGeometry(0.26, 0)), coreMat);
+      coreMesh.position.set(0, 0.85, 0.45);
+      disguiseGroup = new THREE.Group();
+      const legGeo = trackGeo(new THREE.BoxGeometry(0.16, 0.95, 0.16));
+      for (const [lx, lz, rx, rz] of [
+        [-0.7, 0.45, 0.45, 0.55],
+        [0.7, 0.45, 0.45, -0.55],
+        [-0.7, -0.45, -0.45, 0.55],
+        [0.7, -0.45, -0.45, -0.55],
+      ]) {
+        const leg = new THREE.Mesh(legGeo, mats.sporeBodyMat);
+        leg.position.set(lx, 0.42, lz);
+        leg.rotation.set(rx, 0, rz);
+        disguiseGroup.add(leg);
+      }
+      disguiseGroup.visible = false;
+      g.add(stem, cap, coreMesh, disguiseGroup);
+    } else if (cfg.archetype === 'drowned_reflection') {
+      coreMat = mats.makeMat({
+        color: 0x8ae8ff,
+        emissive: 0x2d8fa8,
+        emissiveIntensity: 1.4,
+      });
+      const poolRing = new THREE.Mesh(trackGeo(new THREE.CircleGeometry(1.35, 10)), mats.darkMirrorWaterMat);
+      poolRing.rotation.x = -Math.PI / 2;
+      poolRing.position.y = 0.04;
+      const torso = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(0.62, 1.35, 0.36)), mats.drownedSkinMat);
+      torso.position.y = 0.95;
+      const head = new THREE.Mesh(trackGeo(new THREE.DodecahedronGeometry(0.3, 0)), mats.drownedSkinMat);
+      head.position.set(0, 1.88, 0.06);
+      const armGeo = trackGeo(new THREE.BoxGeometry(0.16, 1.1, 0.16));
+      const armL = new THREE.Mesh(armGeo, mats.drownedSkinMat);
+      armL.position.set(-0.44, 1.05, 0.32);
+      armL.rotation.x = -0.75;
+      const armR = new THREE.Mesh(armGeo, mats.drownedSkinMat);
+      armR.position.set(0.44, 1.05, 0.32);
+      armR.rotation.x = -0.75;
+      coreMesh = new THREE.Mesh(monsterEyeGeo, coreMat);
+      coreMesh.position.set(-0.1, 1.9, 0.3);
+      const eyeR = new THREE.Mesh(monsterEyeGeo, coreMat);
+      eyeR.position.set(0.1, 1.9, 0.3);
+      g.add(poolRing, torso, head, armL, armR, coreMesh, eyeR);
+    } else {
+      // vine_hanged: suspended from overhead branches, descends silently
+      coreMat = mats.makeMat({
+        color: 0xffe27a,
+        emissive: 0xc98a22,
+        emissiveIntensity: 1.25,
+      });
+      const rope = new THREE.Mesh(trackGeo(new THREE.CylinderGeometry(0.06, 0.08, 4.4, 5)), mats.willowRootMat);
+      rope.position.y = 4.15;
+      const body = new THREE.Mesh(trackGeo(new THREE.CylinderGeometry(0.24, 0.18, 1.45, 6)), mats.willowRootMat);
+      body.position.y = 1.25;
+      const vineShroud = new THREE.Mesh(trackGeo(new THREE.ConeGeometry(0.52, 1.3, 6)), mats.willowVineMat);
+      vineShroud.position.y = 1.3;
+      const head = new THREE.Mesh(trackGeo(new THREE.DodecahedronGeometry(0.26, 0)), mats.paleSkinMat);
+      head.position.set(0, 2.08, 0.08);
+      head.rotation.z = 0.25;
+      coreMesh = new THREE.Mesh(monsterEyeGeo, coreMat);
+      coreMesh.position.set(-0.08, 2.08, 0.31);
+      const eyeR = new THREE.Mesh(monsterEyeGeo, coreMat);
+      eyeR.position.set(0.08, 2.08, 0.31);
+      g.add(rope, body, vineShroud, head, coreMesh, eyeR);
     }
 
     const gy = groundHeightAt(cfg.x, cfg.z);
@@ -1390,29 +1613,48 @@ export function buildWorld(mats: Ps1MaterialSet): WorldRefs {
     root.add(g);
 
     monsters.push({
-      sim: {
-        id: cfg.id,
-        archetype: cfg.archetype,
-        homeX: cfg.x,
-        homeZ: cfg.z,
-        x: cfg.x,
-        z: cfg.z,
-        yaw: 0,
-        state: 'idle',
-        timer: 0,
-        cooldown: 0,
-        stillTimer: 0,
-        stealProgress: 0,
-        chargeVx: 0,
-        chargeVz: 0,
-      },
+      sim: createMonsterSimState(cfg.id, cfg.archetype, cfg.x, cfg.z),
       group: g,
       coreMesh,
       coreMat,
+      headGroup,
+      disguiseGroup,
       wingMeshes,
       phase: idx * 0.9,
     });
   });
+
+  // 11B. Reusable Dropped Packed Parcel (when Fadas-Gralha knock down a packed box)
+  const droppedParcelGroup = new THREE.Group();
+  const droppedCrate = new THREE.Mesh(
+    trackGeo(new THREE.BoxGeometry(0.54, 0.42, 0.54)),
+    mats.makeMat({ color: 0xb88652, emissive: 0x3b2814, emissiveIntensity: 0.45 })
+  );
+  droppedCrate.position.y = 0.21;
+  const droppedWax = new THREE.Mesh(
+    trackGeo(new THREE.CylinderGeometry(0.11, 0.11, 0.06, 6)),
+    mats.makeMat({ color: 0xd4374a, emissive: 0x801a26, emissiveIntensity: 0.7 })
+  );
+  droppedWax.position.y = 0.44;
+  const droppedProxy = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(1.15, 0.95, 1.15)), hitProxyMat);
+  droppedProxy.position.y = 0.38;
+  droppedParcelGroup.add(droppedCrate, droppedWax, droppedProxy);
+  tagInteractable(droppedParcelGroup, 'dropped-parcel');
+  droppedParcelGroup.visible = false;
+  root.add(droppedParcelGroup);
+  interactableTargets.push(droppedParcelGroup);
+
+  const droppedParcelInteractable: InteractableInfo = {
+    id: 'dropped-parcel',
+    kind: 'dropped_parcel',
+    label: 'Caixa Embalada Derrubada',
+    hint: '[E] Recuperar Caixa do Chão',
+    x: 0,
+    y: -50,
+    z: 0,
+    radius: 3.4,
+  };
+  interactables.push(droppedParcelInteractable);
 
   // 12. Night sky stars
   const starCount = 260;
@@ -1439,6 +1681,114 @@ export function buildWorld(mats: Ps1MaterialSet): WorldRefs {
   const starsPoints = new THREE.Points(starGeo, starMat);
   root.add(starsPoints);
 
+  // 12B. Pixelated Forest Fireflies (yellow-green & bluish particles floating slowly among trees & clearings, zero scene lighting)
+  const fireflyCoords: Array<{ x: number; y: number; z: number; isBlue: boolean; phase: number }> = [];
+  for (const townId of ['mushroom_skylight', 'mirror_bridge', 'willow_root'] as TownId[]) {
+    for (let i = 0; i < 88; i++) {
+      const t = (i + rand()) / 88;
+      const pt = sampleRoutePoint(townId, t);
+      const side = rand() > 0.5 ? 1 : -1;
+      const offset = 2.0 + rand() * 19.0;
+      const fx = pt.x + -pt.tz * side * offset + (rand() - 0.5) * 8;
+      const fz = pt.z + pt.tx * side * offset + (rand() - 0.5) * 8;
+      const gy = groundHeightAt(fx, fz);
+      fireflyCoords.push({
+        x: fx,
+        y: Math.max(0.8, gy + 0.9 + rand() * 3.4),
+        z: fz,
+        isBlue: rand() < 0.45,
+        phase: rand() * Math.PI * 2,
+      });
+    }
+  }
+  // Extra fireflies around cabin clearing & central crossroads
+  for (let i = 0; i < 36; i++) {
+    const a = rand() * Math.PI * 2;
+    const r = 7 + rand() * 32;
+    const fx = Math.cos(a) * r;
+    const fz = Math.sin(a) * r + 14;
+    if (Math.hypot(fx - CABIN_CENTER.x, fz - CABIN_CENTER.z) < 5.5) continue;
+    fireflyCoords.push({
+      x: fx,
+      y: groundHeightAt(fx, fz) + 0.9 + rand() * 2.8,
+      z: fz,
+      isBlue: rand() < 0.45,
+      phase: rand() * Math.PI * 2,
+    });
+  }
+
+  const ffCount = fireflyCoords.length;
+  const ffPos = new Float32Array(ffCount * 3);
+  const ffColors = new Float32Array(ffCount * 3);
+  const ffPhases = new Float32Array(ffCount);
+  const ffSeedColor = new THREE.Color();
+  fireflyCoords.forEach((fc, idx) => {
+    ffPos[idx * 3] = fc.x;
+    ffPos[idx * 3 + 1] = fc.y;
+    ffPos[idx * 3 + 2] = fc.z;
+    ffSeedColor.setHex(fc.isBlue ? 0x58dcff : 0xc8ff4d);
+    ffColors[idx * 3] = ffSeedColor.r;
+    ffColors[idx * 3 + 1] = ffSeedColor.g;
+    ffColors[idx * 3 + 2] = ffSeedColor.b;
+    ffPhases[idx] = fc.phase;
+  });
+
+  const ffGeo = trackGeo(new THREE.BufferGeometry());
+  ffGeo.setAttribute('position', new THREE.BufferAttribute(ffPos, 3));
+  ffGeo.setAttribute('aColor', new THREE.BufferAttribute(ffColors, 3));
+  ffGeo.setAttribute('aPhase', new THREE.BufferAttribute(ffPhases, 1));
+
+  const firefliesUniforms = {
+    uTime: { value: 0 },
+    uNightFactor: { value: 0 },
+    uPixelRatio: { value: 1 },
+  };
+  const ffMat = trackMat(
+    new THREE.ShaderMaterial({
+      uniforms: firefliesUniforms,
+      vertexShader: `
+        attribute vec3 aColor;
+        attribute float aPhase;
+        uniform float uTime;
+        uniform float uNightFactor;
+        uniform float uPixelRatio;
+        varying vec3 vColor;
+        varying float vAlpha;
+        void main() {
+          vec3 p = position;
+          p.x += sin(uTime * 0.42 + aPhase) * 0.85;
+          p.y += sin(uTime * 0.68 + aPhase * 1.7) * 0.42;
+          p.z += cos(uTime * 0.37 + aPhase * 1.3) * 0.85;
+          vec4 mvPos = modelViewMatrix * vec4(p, 1.0);
+          float dist = -mvPos.z;
+          gl_Position = projectionMatrix * mvPos;
+
+          float distFade = smoothstep(54.0, 22.0, dist) * smoothstep(0.5, 2.0, dist);
+          float blink = 0.25 + 0.75 * max(0.0, sin(uTime * 1.55 + aPhase * 3.1));
+          vAlpha = distFade * blink * (0.2 + 0.8 * uNightFactor);
+          vColor = aColor;
+
+          float rawSize = (18.0 / max(dist, 1.0)) * uPixelRatio;
+          gl_PointSize = clamp(floor(rawSize + 0.5), 2.0, 4.0);
+        }
+      `,
+      fragmentShader: `
+        varying vec3 vColor;
+        varying float vAlpha;
+        void main() {
+          if (vAlpha < 0.04) discard;
+          gl_FragColor = vec4(vColor, vAlpha);
+        }
+      `,
+      transparent: true,
+      depthWrite: false,
+      fog: false,
+    })
+  );
+  const firefliesPoints = new THREE.Points(ffGeo, ffMat);
+  firefliesPoints.frustumCulled = false;
+  root.add(firefliesPoints);
+
   return {
     root,
     interactables,
@@ -1454,12 +1804,17 @@ export function buildWorld(mats: Ps1MaterialSet): WorldRefs {
     dragonflyWings,
     dragonflyRestPos,
     monsters,
+    droppedParcelGroup,
+    droppedParcelInteractable,
     signposts,
     crossroadsMistMesh,
     cauldronBrew,
     oilLevelMesh,
     starsPoints,
+    firefliesPoints,
+    firefliesUniforms,
     ambientLights,
+    treeColliders,
     chimneySmokeOrigin: new THREE.Vector3(CABIN_CENTER.x - 2.3, baseY + 6.2, CABIN_CENTER.z - 2.1),
     dispose: () => {
       geometries.forEach((g) => g.dispose());

@@ -119,16 +119,106 @@ export function getPackedBoxLabel(townName: string): string {
   return `Caixa Embalada [${townName}]`;
 }
 
+export function selectOrderContract(
+  orderId: string,
+  activeContractOrderId: string | null,
+  deliveries: DeliveryOrder[],
+  packedBoxes: PackedBoxInventory,
+  droppedBoxTownId: TownId | null = null
+): {
+  ok: boolean;
+  activeContractOrderId: string | null;
+  message: string;
+} {
+  const target = deliveries.find((d) => d.id === orderId);
+  if (!target) {
+    return {
+      ok: false,
+      activeContractOrderId,
+      message: 'Pedido não encontrado no Mural.',
+    };
+  }
+  if (target.delivered) {
+    return {
+      ok: false,
+      activeContractOrderId,
+      message: 'Esta entrega já foi concluída hoje!',
+    };
+  }
+
+  const currentActive = activeContractOrderId
+    ? deliveries.find((d) => d.id === activeContractOrderId && !d.delivered) ?? null
+    : null;
+  const hasPackedOrDroppedBox =
+    droppedBoxTownId !== null || (Object.values(packedBoxes) as number[]).some((n) => n > 0);
+
+  if (currentActive && currentActive.id !== target.id) {
+    return {
+      ok: false,
+      activeContractOrderId: currentActive.id,
+      message: 'Conclua ou embale sua entrega atual primeiro.',
+    };
+  }
+  if (!currentActive && hasPackedOrDroppedBox) {
+    return {
+      ok: false,
+      activeContractOrderId: null,
+      message: 'Conclua ou embale sua entrega atual primeiro.',
+    };
+  }
+
+  if (currentActive && currentActive.id === target.id) {
+    return {
+      ok: true,
+      activeContractOrderId: target.id,
+      message: `Contrato ativo: Entrega #${target.orderNumber} (${target.townName}).`,
+    };
+  }
+
+  return {
+    ok: true,
+    activeContractOrderId: target.id,
+    message: `Contrato aceito: ${target.potionName} para ${target.townName}!`,
+  };
+}
+
 export function packPotionIntoBox(
   order: DeliveryOrder,
   craftedPotions: PotionInventory,
-  packedBoxes: PackedBoxInventory
+  packedBoxes: PackedBoxInventory,
+  activeContractOrderId?: string | null
 ): {
   ok: boolean;
   craftedPotions: PotionInventory;
   packedBoxes: PackedBoxInventory;
   message: string;
 } {
+  if (activeContractOrderId !== undefined) {
+    if (!activeContractOrderId) {
+      return {
+        ok: false,
+        craftedPotions,
+        packedBoxes,
+        message: 'Escolha primeiro 1 pedido ativo no Mural de Pedidos.',
+      };
+    }
+    if (order.id !== activeContractOrderId) {
+      return {
+        ok: false,
+        craftedPotions,
+        packedBoxes,
+        message: 'Apenas a poção do pedido selecionado no Mural pode ser embalada para esta viagem.',
+      };
+    }
+    if ((Object.values(packedBoxes) as number[]).some((n) => n > 0)) {
+      return {
+        ok: false,
+        craftedPotions,
+        packedBoxes,
+        message: 'Conclua ou embale sua entrega atual primeiro.',
+      };
+    }
+  }
   if (craftedPotions[order.potionId] <= 0) {
     return {
       ok: false,
@@ -216,9 +306,9 @@ export function previewCraft(a: IngredientId, b: IngredientId): CraftResult {
   };
 }
 
-export const TOWN_A = { x: -46, z: 54 };
-export const TOWN_B = { x: 50, z: 62 };
-export const TOWN_C = { x: 2, z: 76 };
+export const TOWN_A = { x: -340, z: 360 };
+export const TOWN_B = { x: 355, z: 375 };
+export const TOWN_C = { x: 12, z: 485 };
 
 export const TOWN_NAMES: Record<TownId, string> = {
   mushroom_skylight: 'Clarabóia dos Cogumelos',

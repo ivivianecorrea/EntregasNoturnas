@@ -7,16 +7,19 @@ import {
   POTION_NAMES,
   previewCraft,
 } from '../game/alchemy';
+import { computeDeliveryReward } from '../game/townCatalog';
 import type {
   HudSnapshot,
   IngredientId,
   PlantIngredientId,
   PotionId,
 } from '../game/types';
+import { WaxSeal } from './WaxSeal';
 
 interface CabinStationModalProps {
   hud: HudSnapshot;
   onClose: () => void;
+  onSelectOrder: (orderId: string) => { ok: boolean; message: string } | void;
   onCraft: (a: IngredientId, b: IngredientId) => void;
   onPackOrder: (orderId: string) => void;
   onPlantSeed: (seedId: PlantIngredientId) => void;
@@ -25,192 +28,267 @@ interface CabinStationModalProps {
 export const CabinStationModal: React.FC<CabinStationModalProps> = ({
   hud,
   onClose,
+  onSelectOrder,
   onCraft,
   onPackOrder,
   onPlantSeed,
 }) => {
   const [slotA, setSlotA] = useState<IngredientId | null>(null);
   const [slotB, setSlotB] = useState<IngredientId | null>(null);
+  const [boardWarning, setBoardWarning] = useState<string | null>(null);
 
   if (hud.activeStation === 'none') return null;
 
-  // 1. MURAL DE PEDIDOS
+  const totalPackedBoxes = (Object.values(hud.packedBoxes) as number[]).reduce(
+    (a, b) => a + b,
+    0
+  );
+  const openOrders = hud.deliveries.filter((d) => !d.delivered);
+  const activeContract = hud.activeContractOrderId
+    ? openOrders.find((d) => d.id === hud.activeContractOrderId) ?? null
+    : null;
+
+  // 1. MURAL DE PEDIDOS (PERGAMINHO & MADEIRA · CONTRATO ÚNICO · SEM MARCA DE CONCLUÍDO)
   if (hud.activeStation === 'order_board') {
-    const currentOrder =
-      hud.deliveries.find((d) => !d.delivered) ?? hud.deliveries[0];
+    const handlePickOrder = (orderId: string) => {
+      const res = onSelectOrder(orderId);
+      if (res && !res.ok) {
+        setBoardWarning(res.message);
+      } else {
+        setBoardWarning(null);
+      }
+    };
 
     return (
-      <div className="fixed inset-0 z-30 flex items-center justify-center bg-[#080a12]/80 p-4">
+      <div className="fixed inset-0 z-30 flex items-center justify-center bg-[#0d0704]/80 p-4">
         <div
           role="dialog"
           aria-modal="true"
           aria-labelledby="mural-title"
-          className="w-full max-w-xl border-2 border-[#755436] bg-[#1e1712] p-6 text-[#efe2c8] shadow-2xl"
+          className="wood-frame w-full max-w-2xl p-2.5"
         >
-          <div className="flex items-start justify-between gap-4 border-b border-[#4a3625] pb-3">
-            <div>
-              <h2 id="mural-title" className="font-display text-2xl font-bold text-[#f4dfba]">
-                Mural de Pedidos
-              </h2>
-              <p className="mt-1 font-mono-tabular text-xs text-[#bfa986]">
-                Dia {hud.day} · Encomenda Atual: Entrega {currentOrder?.orderNumber ?? hud.currentDeliveryNumber}
-              </p>
+          <div className="parchment-sheet p-6">
+            <WaxSeal className="absolute -right-3 -top-3" />
+            <WaxSeal className="absolute -bottom-3 -left-3 h-8 w-8 opacity-85" />
+
+            <div className="flex flex-wrap items-start justify-between gap-4 border-b-2 parchment-divider pb-3">
+              <div>
+                <h2 id="mural-title" className="font-display text-2xl font-extrabold text-[#2b1b0e]">
+                  Mural de Pedidos
+                </h2>
+                <p className="font-hand mt-1 text-base text-[#52351b]">
+                  Dia {hud.day} · Escolha 1 contrato por viagem entre os pedidos abertos
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={onClose}
+                className="btn-wood cursor-pointer px-3.5 py-2 text-sm font-bold"
+              >
+                Fechar [E / Esc]
+              </button>
             </div>
-            <button
-              type="button"
-              onClick={onClose}
-              className="cursor-pointer border border-[#6e5035] bg-[#2c2119] px-3 py-1.5 font-mono-tabular text-xs text-[#e6d2b0] hover:border-[#e09d4c]"
-            >
-              Fechar [E / Esc]
-            </button>
-          </div>
 
-          {currentOrder && (
-            <div className="mt-4 border-2 border-[#c98b44] bg-[#2b1f16] p-3.5">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <span className="font-mono-tabular text-xs font-bold uppercase tracking-wider text-[#ffcb7d]">
-                  Entrega {currentOrder.orderNumber} · Em Andamento
-                </span>
-                <span className="font-mono-tabular text-xs text-[#e39654]">
-                  {currentOrder.tag}
-                </span>
+            {boardWarning && (
+              <div
+                role="alert"
+                className="mt-3 border-2 border-[#8c2727] bg-[#f7d9d4] px-4 py-2.5 text-sm font-bold text-[#6e1414]"
+              >
+                {boardWarning}
               </div>
-              <div className="mt-1 text-base font-bold text-[#f7e7c8]">
-                Destino: {currentOrder.townName} ({currentOrder.recipient})
-              </div>
-              <div className="mt-1 text-xs text-[#d4c4a8]">
-                Poção Exigida: <strong className="text-[#9ae3b4]">{currentOrder.potionName}</strong> ({currentOrder.recipeLabel})
-              </div>
-              <div className="mt-2 font-mono-tabular text-[11px] text-[#f0d8a8]">
-                {currentOrder.delivered
-                  ? 'Status: Entregue ao cliente!'
-                  : hud.packedBoxes[currentOrder.townId] > 0
-                  ? `Status: ${getPackedBoxLabel(currentOrder.townName)} pronta para entrega!`
-                  : hud.craftedPotions[currentOrder.potionId] > 0
-                  ? 'Status: Poção solta pronta — embale na Estação de Embalagem!'
-                  : 'Status: 1) Misturar no Caldeirão -> 2) Embalar na Bancada'}
-              </div>
-            </div>
-          )}
+            )}
 
-          <div className="mt-3 flex flex-col gap-2.5">
-            {hud.deliveries.map((order) => {
-              const looseCount = hud.craftedPotions[order.potionId];
-              const packedCount = hud.packedBoxes[order.townId];
-              return (
-                <div
-                  key={order.id}
-                  className="border border-[#5c432d] bg-[#2a2018] p-3"
-                >
-                  <div className="flex flex-wrap items-baseline justify-between gap-2">
-                    <div className="text-sm font-semibold text-[#f7e7c8]">
-                      Entrega {order.orderNumber} · {order.townName}
-                    </div>
-                    <span className="font-mono-tabular text-xs text-[#e39654]">
-                      {order.tag}
-                    </span>
-                  </div>
-
-                  <div className="mt-1 flex flex-wrap items-center justify-between gap-2 text-xs text-[#cbb899]">
-                    <span>
-                      <strong className="text-[#9ae3b4]">{order.potionName}</strong> ({order.recipeLabel})
-                    </span>
-                    <span className="font-mono-tabular">
-                      {order.delivered
-                        ? 'Entregue'
-                        : packedCount > 0
-                        ? `Caixa Lacrada (${packedCount})`
-                        : looseCount > 0
-                        ? `Solta (${looseCount}) — falta embalar`
-                        : 'Falta misturar'}
-                    </span>
-                  </div>
+            <div className="parchment-note mt-3 px-4 py-3 text-sm text-[#2b1b0e]">
+              {activeContract ? (
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span>
+                    Contrato Ativo:{' '}
+                    <strong className="text-base">
+                      #{activeContract.orderNumber} · {activeContract.townName}
+                    </strong>{' '}
+                    ({activeContract.potionName})
+                  </span>
+                  <span className="font-mono-tabular font-bold text-[#781f17]">
+                    {hud.packedBoxes[activeContract.townId] > 0
+                      ? 'Caixa embalada — pronta para entregar!'
+                      : hud.craftedPotions[activeContract.potionId] > 0
+                      ? 'Poção pronta — embale na Bancada'
+                      : 'Prepare no Caldeirão'}
+                  </span>
                 </div>
-              );
-            })}
-          </div>
+              ) : openOrders.length > 0 ? (
+                <span className="font-hand text-base">
+                  Nenhum contrato ativo no momento. Clique em um pedido abaixo para aceitar.
+                </span>
+              ) : (
+                <span className="font-hand text-base">
+                  Todos os pedidos deste turno já foram despachados! Descanse na cama da cabana.
+                </span>
+              )}
+            </div>
 
-          <p className="mt-4 text-xs text-[#b59f7e]">
-            Fluxo obrigatório: colha nos 4 canteiros (regando com o Regador da porta), misture no Caldeirão e lacre a caixa na Estação de Embalagem.
-          </p>
+            <div className="mt-3 flex flex-col gap-3">
+              {openOrders.map((order) => {
+                const isSelected = activeContract?.id === order.id;
+                const reward = computeDeliveryReward(order, hud.upgrades);
+                const packedCount = hud.packedBoxes[order.townId];
+                const looseCount = hud.craftedPotions[order.potionId];
+
+                return (
+                  <button
+                    key={order.id}
+                    type="button"
+                    onClick={() => handlePickOrder(order.id)}
+                    className={`parchment-note w-full cursor-pointer p-4 text-left transition-transform duration-150 hover:brightness-[1.03] active:translate-y-[1px] ${
+                      isSelected ? 'ring-2 ring-[#8c271e]' : ''
+                    }`}
+                  >
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="flex flex-wrap items-baseline gap-2.5">
+                        <span className="font-mono-tabular text-sm font-bold text-[#6e380d]">
+                          Pedido #{order.orderNumber}
+                        </span>
+                        <span className="font-display text-lg font-extrabold text-[#2b1b0e]">
+                          {order.townName}
+                        </span>
+                        <span className="font-hand text-sm font-bold text-[#52351b]">
+                          ({order.recipient})
+                        </span>
+                      </div>
+
+                      <span
+                        className={`px-3 py-1 text-sm font-bold ${
+                          isSelected ? 'btn-wax' : 'btn-leather'
+                        }`}
+                      >
+                        {isSelected ? 'Contrato Ativo' : 'Aceitar Pedido'}
+                      </span>
+                    </div>
+
+                    <div className="mt-2 flex flex-wrap items-center justify-between gap-2 text-sm">
+                      <span className="text-[#2b1b0e]">
+                        Poção:{' '}
+                        <strong className="text-base text-[#1d542e]">{order.potionName}</strong>{' '}
+                        <span className="text-[#593b1f]">({order.recipeLabel})</span>
+                      </span>
+                      <span className="font-mono-tabular font-bold text-[#6e380d]">
+                        Recompensa: {reward.coins} moedas de casca · {order.tag}
+                      </span>
+                    </div>
+
+                    {(packedCount > 0 || looseCount > 0) && (
+                      <div className="mt-1.5 font-mono-tabular text-sm font-bold text-[#5c3d22]">
+                        {packedCount > 0
+                          ? `Caixa já embalada (${packedCount}x)`
+                          : `Poção solta na bolsa (${looseCount}x)`}
+                      </div>
+                    )}
+                  </button>
+                );
+              })}
+            </div>
+
+            <p className="font-hand mt-4 border-t-2 parchment-divider pt-3 text-sm text-[#4f341b]">
+              Regra de contrato: aceite 1 pedido por vez, misture a poção no Caldeirão e embale apenas a caixa do contrato ativo na Bancada.
+            </p>
+          </div>
         </div>
       </div>
     );
   }
 
-  // 2. ESTAÇÃO DE EMBALAGEM (CAIXAS, PALHA, BARBANTE E CERA)
+  // 2. ESTAÇÃO DE EMBALAGEM (APENAS O PEDIDO ATIVO SELECIONADO PODE SER EMBALADO)
   if (hud.activeStation === 'packing_station') {
     return (
-      <div className="fixed inset-0 z-30 flex items-center justify-center bg-[#080a12]/80 p-4">
+      <div className="fixed inset-0 z-30 flex items-center justify-center bg-[#0d0704]/80 p-4">
         <div
           role="dialog"
           aria-modal="true"
           aria-labelledby="packing-title"
-          className="w-full max-w-xl border-2 border-[#7d5836] bg-[#1e1611] p-6 text-[#efe2c8] shadow-2xl"
+          className="wood-frame w-full max-w-2xl p-2.5"
         >
-          <div className="flex items-start justify-between gap-4 border-b border-[#4a3625] pb-3">
-            <div>
-              <h2 id="packing-title" className="font-display text-2xl font-bold text-[#f4dfba]">
-                Estação de Embalagem
-              </h2>
-              <p className="mt-1 text-xs text-[#bfa986]">
-                Acomode a poção solta com palha, amarre com barbante e sele com cera para liberar a entrega.
-              </p>
+          <div className="parchment-sheet p-6">
+            <WaxSeal className="absolute -right-3 -top-3" />
+
+            <div className="flex items-start justify-between gap-4 border-b-2 parchment-divider pb-3">
+              <div>
+                <h2 id="packing-title" className="font-display text-2xl font-extrabold text-[#2b1b0e]">
+                  Estação de Embalagem
+                </h2>
+                <p className="font-hand mt-1 text-base text-[#52351b]">
+                  Apenas a poção do contrato ativo escolhido no Mural pode ser embalada para esta viagem.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={onClose}
+                className="btn-wood shrink-0 cursor-pointer whitespace-nowrap px-3.5 py-2 text-sm font-bold"
+              >
+                Fechar [E / Esc]
+              </button>
             </div>
-            <button
-              type="button"
-              onClick={onClose}
-              className="shrink-0 cursor-pointer whitespace-nowrap border border-[#6e5035] bg-[#2c2119] px-3 py-1.5 font-mono-tabular text-xs text-[#e6d2b0] hover:border-[#e09d4c]"
-            >
-              Fechar [E / Esc]
-            </button>
-          </div>
 
-          <div className="mt-4 flex flex-col gap-3">
-            {hud.deliveries.map((order) => {
-              const looseCount = hud.craftedPotions[order.potionId];
-              const packedCount = hud.packedBoxes[order.townId];
-              const boxLabel = getPackedBoxLabel(order.townName);
-              const canPack = !order.delivered && looseCount > 0;
+            {!activeContract && openOrders.length > 0 && (
+              <div className="parchment-note mt-3 border-[#8c271e] px-4 py-3 text-sm font-bold text-[#751d15]">
+                Nenhum pedido ativo selecionado! Vá ao Mural de Pedidos ao lado e escolha 1 contrato primeiro.
+              </div>
+            )}
 
-              return (
-                <div
-                  key={order.id}
-                  className="flex flex-wrap items-center justify-between gap-3 border border-[#5c432d] bg-[#2a2018] p-3.5"
-                >
-                  <div className="min-w-0 flex-1">
-                    <div className="flex flex-col gap-0.5">
-                      <span className="font-mono-tabular text-xs font-bold text-[#ffcb7d]">
-                        Entrega {order.orderNumber}
-                      </span>
-                      <span className="text-sm font-semibold text-[#f7e7c8]">
-                        {boxLabel}
-                      </span>
-                    </div>
-                    <div className="mt-1 text-xs text-[#cbb899]">
-                      Exige: <strong className="text-[#9ae3b4]">{order.potionName}</strong> · Solta na bolsa: {looseCount}x · Lacrada: {packedCount}x
-                    </div>
-                  </div>
-
-                  <button
-                    type="button"
-                    disabled={!canPack}
-                    onClick={() => onPackOrder(order.id)}
-                    className={`shrink-0 cursor-pointer whitespace-nowrap border px-4 py-2 font-mono-tabular text-xs font-semibold transition-colors ${
-                      canPack
-                        ? 'border-[#f0b467] bg-[#c97e32] text-[#090d1a] hover:bg-[#e09443]'
-                        : 'cursor-not-allowed border-[#4a3a2a] bg-[#231b15] text-[#7a6b58]'
-                    }`}
-                  >
-                    {order.delivered
-                      ? 'Já Entregue'
-                      : looseCount > 0
-                      ? 'Embalar & Lacrar'
-                      : 'Sem Poção Solta'}
-                  </button>
+            <div className="mt-4 flex flex-col gap-3">
+              {openOrders.length === 0 ? (
+                <div className="parchment-note font-hand p-5 text-center text-base text-[#3d2613]">
+                  Não há mais encomendas abertas para embalar hoje.
                 </div>
-              );
-            })}
+              ) : (
+                openOrders.map((order) => {
+                  const looseCount = hud.craftedPotions[order.potionId];
+                  const packedCount = hud.packedBoxes[order.townId];
+                  const boxLabel = getPackedBoxLabel(order.townName);
+                  const isContract = activeContract?.id === order.id;
+                  const canPack = isContract && looseCount > 0 && totalPackedBoxes === 0;
+
+                  return (
+                    <div
+                      key={order.id}
+                      className={`parchment-note flex flex-wrap items-center justify-between gap-3 p-4 ${
+                        isContract ? 'ring-2 ring-[#8c271e]' : 'opacity-80'
+                      }`}
+                    >
+                      <div className="min-w-0 flex-1">
+                        <div className="flex flex-col gap-0.5">
+                          <span className="font-mono-tabular text-sm font-bold text-[#752319]">
+                            Entrega #{order.orderNumber} {isContract ? '· Contrato Ativo' : ''}
+                          </span>
+                          <span className="font-display text-base font-extrabold text-[#2b1b0e]">
+                            {boxLabel}
+                          </span>
+                        </div>
+                        <div className="mt-1 text-sm text-[#3d2613]">
+                          Exige: <strong className="text-[#1d542e]">{order.potionName}</strong> · Solta: {looseCount}x · Lacrada: {packedCount}x
+                        </div>
+                      </div>
+
+                      <button
+                        type="button"
+                        disabled={!canPack}
+                        onClick={() => onPackOrder(order.id)}
+                        className={`shrink-0 whitespace-nowrap px-4 py-2 text-sm font-bold ${
+                          canPack ? 'btn-wax cursor-pointer' : 'btn-disabled-rustic'
+                        }`}
+                      >
+                        {!isContract
+                          ? 'Outro Contrato'
+                          : packedCount > 0 || totalPackedBoxes > 0
+                          ? 'Já Embalada'
+                          : looseCount > 0
+                          ? 'Embalar & Lacrar'
+                          : 'Sem Poção Solta'}
+                      </button>
+                    </div>
+                  );
+                })
+              )}
+            </div>
           </div>
         </div>
       </div>
@@ -220,60 +298,64 @@ export const CabinStationModal: React.FC<CabinStationModalProps> = ({
   // 3. PLANTIO NO CANTEIRO (MUDAS DA FLORESTA)
   if (hud.activeStation === 'plant_bed') {
     return (
-      <div className="fixed inset-0 z-30 flex items-center justify-center bg-[#080a12]/80 p-4">
+      <div className="fixed inset-0 z-30 flex items-center justify-center bg-[#0d0704]/80 p-4">
         <div
           role="dialog"
           aria-modal="true"
           aria-labelledby="plant-bed-title"
-          className="w-full max-w-md border-2 border-[#4d6e45] bg-[#161c15] p-6 text-[#efe2c8] shadow-2xl"
+          className="wood-frame w-full max-w-md p-2.5"
         >
-          <div className="flex items-start justify-between gap-4 border-b border-[#344a30] pb-3">
-            <div>
-              <h2 id="plant-bed-title" className="font-display text-2xl font-bold text-[#e2f2d0]">
-                Plantar no Canteiro
-              </h2>
-              <p className="mt-1 text-xs text-[#abc49b]">
-                Escolha uma muda colhida na floresta. Depois regue com o Regador da porta (2 noites para crescer).
-              </p>
-            </div>
-            <button
-              type="button"
-              onClick={onClose}
-              className="shrink-0 cursor-pointer whitespace-nowrap border border-[#4a6644] bg-[#212b1f] px-3 py-1.5 font-mono-tabular text-xs text-[#d6eadf] hover:border-[#8fd979]"
-            >
-              Fechar
-            </button>
-          </div>
+          <div className="parchment-sheet p-6">
+            <WaxSeal className="absolute -right-3 -top-3" />
 
-          <div className="mt-4 flex flex-col gap-2.5">
-            {PLANT_IDS.map((pid) => {
-              const count = hud.seeds[pid];
-              return (
-                <button
-                  key={pid}
-                  type="button"
-                  disabled={count <= 0}
-                  onClick={() => onPlantSeed(pid)}
-                  className={`flex cursor-pointer items-center justify-between border p-3 text-left transition-colors ${
-                    count > 0
-                      ? 'border-[#547a4b] bg-[#212b1f] hover:border-[#9ae38f]'
-                      : 'cursor-not-allowed border-[#2c3829] bg-[#141913] opacity-50'
-                  }`}
-                >
-                  <div>
-                    <div className="text-sm font-semibold text-[#eaf5df]">
-                      Muda de {INGREDIENT_NAMES[pid]}
+            <div className="flex items-start justify-between gap-4 border-b-2 parchment-divider pb-3">
+              <div>
+                <h2 id="plant-bed-title" className="font-display text-2xl font-extrabold text-[#2b1b0e]">
+                  Plantar no Canteiro
+                </h2>
+                <p className="font-hand mt-1 text-base text-[#52351b]">
+                  Escolha uma muda colhida na floresta e depois regue com o Regador da porta.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={onClose}
+                className="btn-wood shrink-0 cursor-pointer whitespace-nowrap px-3.5 py-2 text-sm font-bold"
+              >
+                Fechar
+              </button>
+            </div>
+
+            <div className="mt-4 flex flex-col gap-3">
+              {PLANT_IDS.map((pid) => {
+                const count = hud.seeds[pid];
+                return (
+                  <button
+                    key={pid}
+                    type="button"
+                    disabled={count <= 0}
+                    onClick={() => onPlantSeed(pid)}
+                    className={`parchment-note flex items-center justify-between p-4 text-left ${
+                      count > 0
+                        ? 'cursor-pointer hover:brightness-[1.03]'
+                        : 'cursor-not-allowed opacity-55'
+                    }`}
+                  >
+                    <div>
+                      <div className="text-base font-bold text-[#2b1b0e]">
+                        Muda de {INGREDIENT_NAMES[pid]}
+                      </div>
+                      <div className="text-sm text-[#4f341b]">
+                        2 noites após regar com o Regador
+                      </div>
                     </div>
-                    <div className="text-[11px] text-[#9eb594]">
-                      2 noites após regar com o Regador
-                    </div>
-                  </div>
-                  <span className="font-mono-tabular text-xs font-bold text-[#b8f0a8]">
-                    x{count}
-                  </span>
-                </button>
-              );
-            })}
+                    <span className="font-mono-tabular text-base font-bold text-[#1d542e]">
+                      x{count}
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
           </div>
         </div>
       </div>
@@ -301,7 +383,9 @@ export const CabinStationModal: React.FC<CabinStationModalProps> = ({
   const canMix =
     slotA !== null &&
     slotB !== null &&
-    (slotA === slotB ? hud.ingredients[slotA] >= 2 : hud.ingredients[slotA] >= 1 && hud.ingredients[slotB] >= 1);
+    (slotA === slotB
+      ? hud.ingredients[slotA] >= 2
+      : hud.ingredients[slotA] >= 1 && hud.ingredients[slotB] >= 1);
 
   const preview = slotA && slotB ? previewCraft(slotA, slotB) : null;
 
@@ -313,124 +397,140 @@ export const CabinStationModal: React.FC<CabinStationModalProps> = ({
   };
 
   return (
-    <div className="fixed inset-0 z-30 flex items-center justify-center bg-[#080a12]/80 p-4">
+    <div className="fixed inset-0 z-30 flex items-center justify-center bg-[#0d0704]/80 p-4">
       <div
         role="dialog"
         aria-modal="true"
         aria-labelledby="cauldron-title"
-        className="w-full max-w-xl border-2 border-[#6e5238] bg-[#1b1613] p-6 text-[#efe2c8] shadow-2xl"
+        className="wood-frame w-full max-w-2xl p-2.5"
       >
-        <div className="flex items-start justify-between gap-4 border-b border-[#4a3726] pb-3">
-          <div>
-            <h2 id="cauldron-title" className="font-display text-2xl font-bold text-[#f4dfba]">
-              Caldeirão do Alquimista
-            </h2>
-            <p className="mt-1 text-xs text-[#bfa986]">
-              Misture 2 ingredientes para criar a poção solta (depois embale na Estação de Embalagem) ou óleo extra.
-            </p>
+        <div className="parchment-sheet p-6">
+          <WaxSeal className="absolute -right-3 -top-3" />
+
+          <div className="flex items-start justify-between gap-4 border-b-2 parchment-divider pb-3">
+            <div>
+              <h2 id="cauldron-title" className="font-display text-2xl font-extrabold text-[#2b1b0e]">
+                Caldeirão do Alquimista
+              </h2>
+              <p className="font-hand mt-1 text-base text-[#52351b]">
+                Misture 2 ingredientes para criar a poção solta ou óleo extra para o lampião.
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={onClose}
+              className="btn-wood shrink-0 cursor-pointer whitespace-nowrap px-3.5 py-2 text-sm font-bold"
+            >
+              Fechar [E / Esc]
+            </button>
           </div>
-          <button
-            type="button"
-            onClick={onClose}
-            className="shrink-0 cursor-pointer whitespace-nowrap border border-[#6e5035] bg-[#2c2119] px-3 py-1.5 font-mono-tabular text-xs text-[#e6d2b0] hover:border-[#e09d4c]"
-          >
-            Fechar [E / Esc]
-          </button>
-        </div>
 
-        {/* Inventory Grid */}
-        <div className="mt-4">
-          <div className="mb-2 text-xs font-semibold text-[#cbb899]">Ingredientes no Inventário</div>
-          <div className="grid grid-cols-2 gap-2 sm:grid-cols-3">
-            {INGREDIENT_LIST.map((ing) => {
-              const count = hud.ingredients[ing.id];
-              const usedCount = (slotA === ing.id ? 1 : 0) + (slotB === ing.id ? 1 : 0);
-              const remaining = count - usedCount;
-              return (
-                <button
-                  key={ing.id}
-                  type="button"
-                  disabled={remaining <= 0}
-                  onClick={() => pickIngredient(ing.id)}
-                  className={`cursor-pointer border p-2.5 text-left transition-colors ${
-                    remaining > 0
-                      ? 'border-[#5c4530] bg-[#292019] hover:border-[#e09d4c]'
-                      : 'cursor-not-allowed border-[#36291f] bg-[#17120f] opacity-50'
-                  }`}
-                >
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="text-xs font-semibold" style={{ color: ing.accentHex }}>
-                      {ing.name}
-                    </span>
-                    <span className="font-mono-tabular text-xs font-bold text-[#f2eadb]">
-                      x{count}
-                    </span>
-                  </div>
-                  <div className="mt-0.5 text-[11px] text-[#9e8a6c]">{ing.shortHint}</div>
-                </button>
-              );
-            })}
-          </div>
-        </div>
-
-        {/* Mixing Slots */}
-        <div className="mt-4 grid grid-cols-2 gap-3 border-t border-[#4a3726] pt-4">
-          <button
-            type="button"
-            onClick={() => setSlotA(null)}
-            className="cursor-pointer border border-dashed border-[#7a5a3c] bg-[#241b15] p-3 text-left hover:border-[#e09d4c]"
-          >
-            <div className="font-mono-tabular text-[10px] text-[#9e8a6c]">Ingrediente 1</div>
-            <div className="mt-1 text-sm font-semibold text-[#f2eadb]">
-              {slotA ? INGREDIENT_NAMES[slotA] : 'Selecionar acima'}
-            </div>
-          </button>
-
-          <button
-            type="button"
-            onClick={() => setSlotB(null)}
-            className="cursor-pointer border border-dashed border-[#7a5a3c] bg-[#241b15] p-3 text-left hover:border-[#e09d4c]"
-          >
-            <div className="font-mono-tabular text-[10px] text-[#9e8a6c]">Ingrediente 2</div>
-            <div className="mt-1 text-sm font-semibold text-[#f2eadb]">
-              {slotB ? INGREDIENT_NAMES[slotB] : 'Selecionar acima'}
-            </div>
-          </button>
-        </div>
-
-        {/* Result Preview + Mix CTA */}
-        <div className="mt-4 flex flex-wrap items-center justify-between gap-3 border border-[#54402d] bg-[#241c16] p-3.5">
-          <div>
-            <div className="text-xs font-semibold text-[#f2c485]">
-              {preview ? preview.title : 'Aguardando 2 ingredientes'}
-            </div>
-            <div className="mt-0.5 text-xs text-[#bfa986]">
-              {preview ? preview.description : 'Dica: Óleo Luminoso + Resina cria Óleo Solar para o lampião'}
-            </div>
-          </div>
-          <button
-            type="button"
-            disabled={!canMix}
-            onClick={handleMix}
-            className={`cursor-pointer border px-5 py-2.5 text-sm font-semibold transition-colors ${
-              canMix
-                ? 'border-[#f0b467] bg-[#c97e32] text-[#090d1a] hover:bg-[#e09443]'
-                : 'cursor-not-allowed border-[#4a3a2a] bg-[#2a2119] text-[#7a6b58]'
-            }`}
-          >
-            Misturar
-          </button>
-        </div>
-
-        {/* Crafted Loose Potions Summary */}
-        <div className="mt-3 border-t border-[#3b2c1e] pt-2.5 text-xs text-[#cbb899]">
-          <div className="mb-1 text-[11px] text-[#9e8a6c]">Poções Soltas (Prontas para Embalar)</div>
-          <div className="flex flex-wrap items-center gap-x-5 gap-y-1">
-            {(['elixir_orvalho', 'tonico_nevoa', 'essencia_cinzas'] as PotionId[]).map((pid) => (
-              <span key={pid} className="font-mono-tabular text-[#9ae3b4]">
-                {POTION_NAMES[pid]}: {hud.craftedPotions[pid]}
+          <div className="mt-4">
+            <div className="mb-2 flex items-center justify-between text-sm font-bold text-[#3d2613]">
+              <span>Ingredientes na Bolsa</span>
+              <span className="font-mono-tabular text-sm text-[#6e380d]">
+                {Object.values(hud.ingredients).reduce((a, b) => a + b, 0)}/{hud.maxIngredients}
               </span>
-            ))}
+            </div>
+            <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-3">
+              {INGREDIENT_LIST.map((ing) => {
+                const count = hud.ingredients[ing.id];
+                const usedCount = (slotA === ing.id ? 1 : 0) + (slotB === ing.id ? 1 : 0);
+                const remaining = count - usedCount;
+                return (
+                  <button
+                    key={ing.id}
+                    type="button"
+                    disabled={remaining <= 0}
+                    onClick={() => pickIngredient(ing.id)}
+                    className={`parchment-note p-3 text-left ${
+                      remaining > 0
+                        ? 'cursor-pointer hover:brightness-[1.03]'
+                        : 'cursor-not-allowed opacity-55'
+                    }`}
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="flex items-center gap-1.5 text-sm font-bold text-[#2b1b0e]">
+                        <span
+                          className="inline-block h-3 w-3 shrink-0 border border-[#2b1b0e]"
+                          style={{ backgroundColor: ing.accentHex }}
+                          aria-hidden="true"
+                        />
+                        {ing.name}
+                      </span>
+                      <span className="font-mono-tabular text-sm font-bold text-[#6e380d]">
+                        x{count}
+                      </span>
+                    </div>
+                    <div className="mt-1 text-xs font-medium text-[#52351b]">{ing.shortHint}</div>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+
+          <div className="mt-4 grid grid-cols-2 gap-3 border-t-2 parchment-divider pt-4">
+            <button
+              type="button"
+              onClick={() => setSlotA(null)}
+              className="parchment-note cursor-pointer border-dashed p-3.5 text-left hover:brightness-[1.03]"
+            >
+              <div className="text-xs font-bold uppercase tracking-wider text-[#6e380d]">
+                Ingrediente 1
+              </div>
+              <div className="mt-1 text-base font-bold text-[#2b1b0e]">
+                {slotA ? INGREDIENT_NAMES[slotA] : 'Selecionar acima'}
+              </div>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setSlotB(null)}
+              className="parchment-note cursor-pointer border-dashed p-3.5 text-left hover:brightness-[1.03]"
+            >
+              <div className="text-xs font-bold uppercase tracking-wider text-[#6e380d]">
+                Ingrediente 2
+              </div>
+              <div className="mt-1 text-base font-bold text-[#2b1b0e]">
+                {slotB ? INGREDIENT_NAMES[slotB] : 'Selecionar acima'}
+              </div>
+            </button>
+          </div>
+
+          <div className="parchment-note mt-4 flex flex-wrap items-center justify-between gap-3 p-4">
+            <div>
+              <div className="text-base font-bold text-[#2b1b0e]">
+                {preview ? preview.title : 'Aguardando 2 ingredientes'}
+              </div>
+              <div className="font-hand mt-0.5 text-sm text-[#4f341b]">
+                {preview
+                  ? preview.description
+                  : 'Dica: Óleo Luminoso + Resina cria Óleo Solar para o lampião'}
+              </div>
+            </div>
+            <button
+              type="button"
+              disabled={!canMix}
+              onClick={handleMix}
+              className={`px-6 py-2.5 font-display text-base font-bold ${
+                canMix ? 'btn-wax cursor-pointer' : 'btn-disabled-rustic'
+              }`}
+            >
+              Misturar
+            </button>
+          </div>
+
+          <div className="mt-3 border-t-2 parchment-divider pt-3 text-sm text-[#3d2613]">
+            <div className="mb-1 text-xs font-bold uppercase tracking-wider text-[#6e380d]">
+              Poções Soltas na Bolsa
+            </div>
+            <div className="flex flex-wrap items-center gap-x-5 gap-y-1 font-bold text-[#1d542e]">
+              {(['elixir_orvalho', 'tonico_nevoa', 'essencia_cinzas'] as PotionId[]).map((pid) => (
+                <span key={pid} className="font-mono-tabular">
+                  {POTION_NAMES[pid]}: {hud.craftedPotions[pid]}
+                </span>
+              ))}
+            </div>
           </div>
         </div>
       </div>

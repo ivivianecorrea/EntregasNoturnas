@@ -122,3 +122,23 @@ export function advanceGardenBedNight(bed: GardenBedStatus): boolean {
   }
   return false;
 }
+
+export function interactWateringCanSpot(hasWateringCan: boolean): {
+  hasWateringCan: boolean;
+  action: 'picked_up' | 'returned';
+  message: string;
+} {
+  if (hasWateringCan) {
+    return {
+      hasWateringCan: false,
+      action: 'returned',
+      message: 'Regador devolvido ao suporte na varanda da cabana.',
+    };
+  }
+  return {
+    hasWateringCan: true,
+    action: 'picked_up',
+    message: 'Regador guardado na bolsa! Use-o nos canteiros plantados para regar (2 noites para crescer).',
+  };
+}
+

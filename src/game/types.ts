@@ -1,14 +1,24 @@
 export type TimePhase = 'Tarde' | 'Anoitecer' | 'Noite' | 'Madrugada';
 
-export type LeftHandItem = 'none' | 'potion' | 'list' | 'map' | 'watering_can';
+export type LeftHandItem = 'none' | 'parcel_box';
+
+export type ActiveOverlayScreen = 'none' | 'list' | 'map';
 
 export type LanternMode = 'strong' | 'low' | 'off';
 
 export type MonsterArchetype =
+  | 'distant_silhouette'
+  | 'peeking_gnome'
+  | 'tall_big_eyes'
+  | 'smooth_watcher'
+  | 'shadow_puller'
   | 'moss_statue'
   | 'dew_tracker'
   | 'thorn_runner'
-  | 'magpie_fairy';
+  | 'magpie_fairy'
+  | 'spore_crawler'
+  | 'drowned_reflection'
+  | 'vine_hanged';
 
 export type TownId = 'mushroom_skylight' | 'mirror_bridge' | 'willow_root';
 
@@ -105,7 +115,8 @@ export type InteractableKind =
   | 'dragonfly'
   | 'delivery_box'
   | 'shop_counter'
-  | 'signpost';
+  | 'signpost'
+  | 'dropped_parcel';
 
 export interface InteractableInfo {
   id: string;
@@ -158,6 +169,7 @@ export interface HudSnapshot {
   activeStation: ActiveStationModal;
   activeBedId: string | null;
   activeDialogue: ActiveDialogue | null;
+  activeOverlay: ActiveOverlayScreen;
   day: number;
   hourFloat: number;
   clockText: string;
@@ -173,6 +185,8 @@ export interface HudSnapshot {
   oilFlasks: number;
   potionsCarried: number;
   maxPotions: number;
+  maxIngredients: number;
+  maxOilFlasks: number;
   barkCoins: number;
   upgrades: PlayerUpgrades;
   consumables: SpecialConsumables;
@@ -181,18 +195,27 @@ export interface HudSnapshot {
   seeds: PlantSeedInventory;
   craftedPotions: PotionInventory;
   packedBoxes: PackedBoxInventory;
+  activeParcelTownId: TownId | null;
   hasWateringCan: boolean;
   gardenBeds: GardenBedStatus[];
   leftHandItem: LeftHandItem;
+  isCarryingBox: boolean;
   isMounted: boolean;
+  isRidingDragonfly: boolean;
   isPointerLocked: boolean;
   nightEscalation: number;
+  isBeingDragged: boolean;
+  dragIntensity: number;
+  struggleProgress: number;
+  dragMonsterName: string | null;
   inCrossroadsFog: boolean;
+  onSafeShortcut: boolean;
   playerX: number;
   playerZ: number;
   playerYaw: number;
   altitude: number;
   currentDeliveryNumber: number;
+  activeContractOrderId: string | null;
   deliveries: DeliveryOrder[];
   activePrompt: { label: string; hint: string; available: boolean } | null;
   toastMessage: string | null;

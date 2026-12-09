@@ -1,8 +1,13 @@
 import { createOrdersForDay, TOWN_A, TOWN_B, TOWN_C } from './alchemy';
+import {
+  bridgeApproachFlatnessAt,
+  bridgeDeckHeightAt,
+  bridgeRavineOffsetAt,
+} from './routes';
 import type { AabbCollider, DeliveryOrder } from './types';
 
 export { TOWN_A, TOWN_B, TOWN_C };
-export const WORLD_RADIUS = 102;
+export const WORLD_RADIUS = 560;
 export const PLAYER_RADIUS = 0.45;
 export const PLAYER_EYE_HEIGHT = 1.68;
 export const WALK_SPEED = 5.4;
@@ -11,6 +16,11 @@ export const JUMP_VELOCITY = 6.8;
 export const GRAVITY = 18.5;
 export const COYOTE_TIME = 0.11;
 export const JUMP_BUFFER_TIME = 0.12;
+export const SAFE_DISMOUNT_ALTITUDE = 4.2;
+
+export function canSafelyDismount(x: number, y: number, z: number): boolean {
+  return y - floorHeightAt(x, z) <= SAFE_DISMOUNT_ALTITUDE;
+}
 
 export const CABIN_CENTER = { x: 0, z: 0 };
 export const PIER_CENTER = { x: 0, z: 14 };
@@ -41,6 +51,7 @@ export interface MoveInput {
   sprintBoostActive?: boolean;
   dragonflySpeedMult?: number;
   dragonflyAgilityMult?: number;
+  dragonflyMaxAltitude?: number;
 }
 
 /**
@@ -54,23 +65,31 @@ export function groundHeightAt(x: number, z: number): number {
   const dTownB = Math.hypot(x - TOWN_B.x, z - TOWN_B.z);
   const dTownC = Math.hypot(x - TOWN_C.x, z - TOWN_C.z);
 
-  // Smooth clearing plateaus around key landmarks
+  // Smooth clearing plateaus around key landmarks & narrow bridge approaches
   const cabinFlat = smoothstep(8.5, 17.0, dCabin);
   const pierFlat = smoothstep(5.0, 12.0, dPier);
   const townAFlat = smoothstep(16.0, 26.0, dTownA);
   const townBFlat = smoothstep(16.0, 26.0, dTownB);
   const townCFlat = smoothstep(16.0, 26.0, dTownC);
-  const flatness = cabinFlat * pierFlat * townAFlat * townBFlat * townCFlat;
+  const bridgeFlat = bridgeApproachFlatnessAt(x, z);
+  const flatness = cabinFlat * pierFlat * townAFlat * townBFlat * townCFlat * bridgeFlat;
 
   // Gentle rolling low-poly forest hills + rim elevation beyond playable zone
   const rolling =
-    Math.sin(x * 0.08) * Math.cos(z * 0.08) * 1.45 +
-    Math.sin(x * 0.19 + 1.2) * Math.sin(z * 0.16) * 0.55;
+    Math.sin(x * 0.05) * Math.cos(z * 0.05) * 1.45 +
+    Math.sin(x * 0.14 + 1.2) * Math.sin(z * 0.12) * 0.55;
 
   const distOrigin = Math.hypot(x, z);
-  const rimLift = Math.max(0, distOrigin - 78) * 0.35;
+  const rimLift = Math.max(0, distOrigin - (WORLD_RADIUS - 36)) * 0.35;
 
-  return Math.max(0, rolling * flatness + rimLift);
+  return Math.max(0, rolling * flatness + rimLift) + bridgeRavineOffsetAt(x, z);
+}
+
+/**
+ * Walkable surface elevation including narrow wooden bridge decks over ravines.
+ */
+export function floorHeightAt(x: number, z: number): number {
+  return Math.max(groundHeightAt(x, z), bridgeDeckHeightAt(x, z));
 }
 
 function smoothstep(edge0: number, edge1: number, x: number): number {
@@ -216,11 +235,34 @@ export function stepPlayerMovement(
     const nextX = body.x + body.vx * clampedDt;
     const nextZ = body.z + body.vz * clampedDt;
     const resolved = resolveHorizontalCollision(nextX, body.y, nextZ, 0.95, colliders);
+    const pushX = resolved.x - nextX;
+    const pushZ = resolved.z - nextZ;
+    const pushLen = Math.hypot(pushX, pushZ);
+    if (pushLen > 0.0001) {
+      const nX = pushX / pushLen;
+      const nZ = pushZ / pushLen;
+      const vn = body.vx * nX + body.vz * nZ;
+      if (vn < 0) {
+        body.vx -= vn * nX;
+        body.vz -= vn * nZ;
+      }
+    }
     body.x = resolved.x;
     body.z = resolved.z;
 
-    const ground = groundHeightAt(body.x, body.z);
-    body.y = Math.max(ground + 0.9, Math.min(26, body.y + body.vy * clampedDt));
+    const ground = floorHeightAt(body.x, body.z);
+    const minFlyY = ground + 0.9;
+    const maxFlyY = ground + (input.dragonflyMaxAltitude ?? 26);
+    const rawY = body.y + body.vy * clampedDt;
+    if (rawY <= minFlyY) {
+      body.y = minFlyY;
+      if (body.vy < 0) body.vy = 0;
+    } else if (rawY >= maxFlyY) {
+      body.y = maxFlyY;
+      if (body.vy > 0) body.vy = 0;
+    } else {
+      body.y = rawY;
+    }
     body.grounded = false;
     body.walkDistance += Math.hypot(body.vx, body.vz) * clampedDt;
     return { stamina, jumped: false, landed: false };
@@ -290,7 +332,7 @@ export function stepPlayerMovement(
   body.x = resolved.x;
   body.z = resolved.z;
 
-  const floorY = groundHeightAt(body.x, body.z);
+  const floorY = floorHeightAt(body.x, body.z);
   body.y += body.vy * clampedDt;
 
   let landed = false;

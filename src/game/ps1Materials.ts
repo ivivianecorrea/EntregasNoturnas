@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 
-export const PS1_WORLD_LIGHT_COUNT = 5;
+export const PS1_WORLD_LIGHT_COUNT = 8;
 
 export interface Ps1Uniforms {
   uTime: { value: number };
@@ -391,6 +391,11 @@ export interface Ps1MaterialSet {
   dewTrackerMat: THREE.MeshLambertMaterial;
   thornRunnerMat: THREE.MeshLambertMaterial;
   magpieFairyMat: THREE.MeshLambertMaterial;
+  paleSkinMat: THREE.MeshLambertMaterial;
+  darkShadowMat: THREE.MeshLambertMaterial;
+  gnomeHatMat: THREE.MeshLambertMaterial;
+  drownedSkinMat: THREE.MeshLambertMaterial;
+  sporeBodyMat: THREE.MeshLambertMaterial;
   shadowDiscMat: THREE.MeshBasicMaterial;
   textures: THREE.Texture[];
   makeMat: (
@@ -847,6 +852,11 @@ export function createPs1MaterialSet(uniforms: Ps1Uniforms): Ps1MaterialSet {
   const dewTrackerMat = makeMat({ color: 0xffffff, map: dewTrackerTex });
   const thornRunnerMat = makeMat({ color: 0xffffff, map: thornRunnerTex });
   const magpieFairyMat = makeMat({ color: 0xffffff, map: magpieFairyTex });
+  const paleSkinMat = makeMat({ color: 0xc9c3b8, emissive: 0x1e1d1c, emissiveIntensity: 0.28 });
+  const darkShadowMat = makeMat({ color: 0x05060a });
+  const gnomeHatMat = makeMat({ color: 0x1e2030 });
+  const drownedSkinMat = makeMat({ color: 0x8ea6bd, emissive: 0x1c2b3d, emissiveIntensity: 0.35 });
+  const sporeBodyMat = makeMat({ color: 0x472838, map: mushroomCapPurpleTex });
 
   const shadowDiscMat = new THREE.MeshBasicMaterial({
     map: shadowTex,
@@ -915,6 +925,11 @@ export function createPs1MaterialSet(uniforms: Ps1Uniforms): Ps1MaterialSet {
     dewTrackerMat,
     thornRunnerMat,
     magpieFairyMat,
+    paleSkinMat,
+    darkShadowMat,
+    gnomeHatMat,
+    drownedSkinMat,
+    sporeBodyMat,
     shadowDiscMat,
     textures,
     makeMat,

@@ -1,6 +1,7 @@
 import { TOWN_A, TOWN_B, TOWN_C } from './alchemy';
+import { CANOPY_LANDING_ZONES, ROUTE_CROSSROADS } from './routes';
 import { normalizeHour } from './timeCycle';
-import type { LanternMode, MonsterArchetype } from './types';
+import type { LanternMode, MonsterArchetype, TownId } from './types';
 
 export const CROSSROADS_FOG_CENTER = { x: 0, z: 32 };
 export const CROSSROADS_FOG_RADIUS = 13.5;
@@ -14,33 +15,13 @@ export interface DenseCanopyZone {
 }
 
 export const FLIGHT_HAZARD_ZONES: DenseCanopyZone[] = [
-  {
-    id: 'canopy-west-1',
-    x: -16,
-    z: 36,
-    radius: 6.2,
-    reason: 'Galhos baixos e cerrados — a libélula pousou para seguir a pé com o lampião.',
-  },
-  {
-    id: 'canopy-east-1',
-    x: 18,
-    z: 38,
-    radius: 6.2,
-    reason: 'Copa densa de pinheiros — pousou para seguir a pé com o lampião.',
-  },
-  {
-    id: 'canopy-north-1',
-    x: -10,
-    z: 58,
-    radius: 6.5,
-    reason: 'Troncos entrelaçados à frente — pousou para seguir a pé com o lampião.',
-  },
+  ...CANOPY_LANDING_ZONES,
   {
     id: 'fog-crossroads',
     x: CROSSROADS_FOG_CENTER.x,
     z: CROSSROADS_FOG_CENTER.z,
-    radius: 9.2,
-    reason: 'Névoa espessa da encruzilhada — pousou para guiar a travessia com o lampião.',
+    radius: 9.5,
+    reason: 'Névoa espessa da encruzilhada — pousou para guiar a travessia a pé com o lampião.',
   },
   {
     id: 'town-moss-gate',
@@ -75,6 +56,11 @@ export function checkForcedLandingZone(x: number, z: number): DenseCanopyZone | 
 }
 
 export function isInCrossroadsFog(x: number, z: number): boolean {
+  for (const cr of ROUTE_CROSSROADS) {
+    if (cr.inFog && Math.hypot(x - cr.x, z - cr.z) < cr.fogRadius) {
+      return true;
+    }
+  }
   return (
     Math.hypot(x - CROSSROADS_FOG_CENTER.x, z - CROSSROADS_FOG_CENTER.z) < CROSSROADS_FOG_RADIUS
   );
@@ -101,7 +87,7 @@ export function scrambleSignText(realText: string, tick: number): string {
 }
 
 /**
- * Computes night progression factor [0..1] from 17:30 (Anoitecer) through 05:00 (Madrugada).
+ * Computes night progression factor [0..1.25] from 17:30 (Anoitecer) through 05:00 (Madrugada).
  */
 export function computeNightEscalation(hourFloat: number, day = 1): number {
   const h = normalizeHour(hourFloat);
@@ -113,7 +99,6 @@ export function computeNightEscalation(hourFloat: number, day = 1): number {
   } else {
     return 0;
   }
-  // 17:30 -> 0.12, 20:00 -> 0.42, 00:00 -> 0.80, 03:30+ -> 1.0
   const base = Math.min(1, 0.12 + (hoursSinceDusk / 10.5) * 0.88);
   const dayBump = Math.min(0.25, Math.max(0, day - 1) * 0.08);
   return Math.min(1.25, base + dayBump);
@@ -125,8 +110,182 @@ export function getActiveMonsterCount(escalation: number, totalMonsters: number)
   return Math.max(3, Math.round(totalMonsters * ratio));
 }
 
-export function getMonsterSpeedMultiplier(escalation: number): number {
-  return 0.9 + Math.min(1.25, escalation) * 0.62;
+export function getMonsterSpeedMultiplier(escalation: number, deliveryNumber = 1): number {
+  const deliveryBonus = deliveryNumber >= 3 ? Math.min(0.42, (deliveryNumber - 2) * 0.07) : 0;
+  return 0.9 + Math.min(1.25, escalation) * 0.62 + deliveryBonus;
+}
+
+/**
+ * Reaction time multiplier shrinks as deliveries advance from Entrega 3 onward (shorter telegraph & grace windows).
+ */
+export function getReactionTimeMultiplier(deliveryNumber = 1): number {
+  if (deliveryNumber <= 3) return 1.0;
+  return Math.max(0.58, 1.0 - (deliveryNumber - 3) * 0.08);
+}
+
+export type DeliveryTensionStage = 'tutorial' | 'uncanny' | 'hostile';
+
+export function getDeliveryStage(deliveryNumber: number): DeliveryTensionStage {
+  if (deliveryNumber <= 1) return 'tutorial';
+  if (deliveryNumber === 2) return 'uncanny';
+  return 'hostile';
+}
+
+export const UNCANNY_ARCHETYPES: MonsterArchetype[] = [
+  'peeking_gnome',
+  'tall_big_eyes',
+  'smooth_watcher',
+];
+
+export const COMMON_HOSTILE_ARCHETYPES: MonsterArchetype[] = [
+  'shadow_puller',
+  'moss_statue',
+  'dew_tracker',
+  'magpie_fairy',
+  'thorn_runner',
+];
+
+export const ROUTE_EXCLUSIVE_MONSTER: Record<TownId, MonsterArchetype> = {
+  mushroom_skylight: 'spore_crawler',
+  mirror_bridge: 'drowned_reflection',
+  willow_root: 'vine_hanged',
+};
+
+export function isHostileArchetype(archetype: MonsterArchetype): boolean {
+  return (
+    archetype !== 'distant_silhouette' &&
+    archetype !== 'peeking_gnome' &&
+    archetype !== 'tall_big_eyes' &&
+    archetype !== 'smooth_watcher'
+  );
+}
+
+export function isPullCapableArchetype(archetype: MonsterArchetype): boolean {
+  return (
+    archetype === 'shadow_puller' ||
+    archetype === 'moss_statue' ||
+    archetype === 'drowned_reflection' ||
+    archetype === 'vine_hanged'
+  );
+}
+
+export interface RouteEncounterSlot {
+  id: string;
+  townId: TownId;
+  triggerProgress: number;
+  archetype: MonsterArchetype;
+  triggered: boolean;
+  resolved: boolean;
+}
+
+export type RouteEncounterPlan = Record<TownId, RouteEncounterSlot[]>;
+
+/**
+ * Rolls between 0 and 3 creature encounters for a single route trip (never > 3, not always 3).
+ * Escalates frequency from Entrega 3 onward toward the cap of 3.
+ */
+export function rollSingleTripEncounterCount(
+  deliveryNumber = 3,
+  rng: () => number = Math.random
+): 0 | 1 | 2 | 3 {
+  const stage = getDeliveryStage(deliveryNumber);
+  const r = rng();
+
+  if (stage === 'tutorial') {
+    // Entrega 1: 0 hostile monsters; optional distant fog silhouette only (~50% chance)
+    return r < 0.5 ? 0 : 1;
+  }
+
+  if (stage === 'uncanny') {
+    // Entrega 2: 1 or 2 harmless eerie sightings
+    if (r < 0.12) return 0;
+    if (r < 0.58) return 1;
+    return 2;
+  }
+
+  // Entrega 3+: progressively higher odds of 2-3 hostile encounters, strictly capped at 3
+  const ramp = Math.min(1, Math.max(0, deliveryNumber - 3) * 0.16);
+  const pZero = Math.max(0.04, 0.16 - ramp * 0.12);
+  const pOne = Math.max(0.18, 0.44 - ramp * 0.22);
+  const pTwo = 0.78 - ramp * 0.16;
+
+  if (r < pZero) return 0;
+  if (r < pZero + pOne) return 1;
+  if (r < pTwo) return 2;
+  return 3;
+}
+
+/**
+ * Generates an unpredictable 0-3 encounter schedule per town route based on current delivery number
+ * and town-specific monster exclusivity, preserving quiet suspenseful stretches.
+ */
+export function generateRouteEncounterPlan(
+  deliveryNumber = 3,
+  rng: () => number = Math.random
+): RouteEncounterPlan {
+  const plan: RouteEncounterPlan = {
+    mushroom_skylight: [],
+    mirror_bridge: [],
+    willow_root: [],
+  };
+
+  const stage = getDeliveryStage(deliveryNumber);
+  const townIds: TownId[] = ['mushroom_skylight', 'mirror_bridge', 'willow_root'];
+
+  for (const townId of townIds) {
+    const count = rollSingleTripEncounterCount(deliveryNumber, rng);
+    if (count === 0) continue;
+
+    // Candidate windows leaving silent stretches at start, middle, and town entrance
+    const candidateWindows = [0.20, 0.36, 0.54, 0.70, 0.84];
+    const picked: number[] = [];
+    const pool = [...candidateWindows];
+
+    for (let i = 0; i < count && pool.length > 0; i++) {
+      const idx = Math.floor(rng() * pool.length);
+      const base = pool.splice(idx, 1)[0];
+      const jitter = (rng() - 0.5) * 0.05;
+      picked.push(Math.max(0.16, Math.min(0.86, base + jitter)));
+      // Remove adjacent window to enforce quiet suspenseful stretches between encounters
+      for (let j = pool.length - 1; j >= 0; j--) {
+        if (Math.abs(pool[j] - base) < 0.17) {
+          pool.splice(j, 1);
+        }
+      }
+    }
+
+    picked.sort((a, b) => a - b);
+
+    const exclusive = ROUTE_EXCLUSIVE_MONSTER[townId];
+    plan[townId] = picked.map((triggerProgress, i) => {
+      let archetype: MonsterArchetype;
+      if (stage === 'tutorial') {
+        archetype = 'distant_silhouette';
+      } else if (stage === 'uncanny') {
+        archetype = UNCANNY_ARCHETYPES[Math.floor(rng() * UNCANNY_ARCHETYPES.length)];
+      } else {
+        // Entrega 3+: guaranteed strong presence of route-exclusive monster + shared hostiles (+ rare uncanny spice)
+        if (i === picked.length - 1 && rng() < 0.65) {
+          archetype = exclusive;
+        } else if (rng() < 0.38) {
+          archetype = exclusive;
+        } else {
+          archetype = COMMON_HOSTILE_ARCHETYPES[Math.floor(rng() * COMMON_HOSTILE_ARCHETYPES.length)];
+        }
+      }
+
+      return {
+        id: `${townId}-enc-${i + 1}`,
+        townId,
+        triggerProgress,
+        archetype,
+        triggered: false,
+        resolved: false,
+      };
+    });
+  }
+
+  return plan;
 }
 
 export function nextLanternMode(current: LanternMode): LanternMode {
@@ -154,8 +313,8 @@ export function getLanternLightProfile(
     return {
       effectiveState: 'ember',
       label: 'Brasa no Pavio',
-      radius: 5.5,
-      intensity: 0.58 * Math.max(0.8, atmosphereWarmth),
+      radius: 4.8,
+      intensity: 0.52 * Math.max(0.8, atmosphereWarmth),
       oilDrainPerSec: 0,
     };
   }
@@ -163,8 +322,8 @@ export function getLanternLightProfile(
     return {
       effectiveState: 'off',
       label: 'Apagado',
-      radius: 2.2,
-      intensity: 0.12,
+      radius: 1.5,
+      intensity: 0.03,
       oilDrainPerSec: 0,
     };
   }
@@ -172,17 +331,17 @@ export function getLanternLightProfile(
     return {
       effectiveState: 'low',
       label: 'Luz Baixa',
-      radius: 13.5,
-      intensity: 2.05 * atmosphereWarmth,
-      oilDrainPerSec: (isInCabin ? 0.08 : 0.45) * drainMultiplier,
+      radius: 12.5,
+      intensity: 2.15 * atmosphereWarmth,
+      oilDrainPerSec: (isInCabin ? 0.06 : 0.30) * drainMultiplier,
     };
   }
   return {
     effectiveState: 'strong',
     label: 'Luz Forte',
-    radius: 31,
-    intensity: 5.45 * atmosphereWarmth,
-    oilDrainPerSec: (isInCabin ? 0.2 : 1.65) * drainMultiplier,
+    radius: 28,
+    intensity: 5.55 * atmosphereWarmth,
+    oilDrainPerSec: (isInCabin ? 0.15 : 1.15) * drainMultiplier,
   };
 }
 
@@ -207,7 +366,6 @@ export function isPointInViewCone(
   const nz = dz / dist;
 
   const cos = fx * nx + fz * nz;
-  // Right vector in XZ is (-fz, fx)
   const rightX = -fz;
   const rightZ = fx;
   const pan = Math.max(-1, Math.min(1, nx * rightX + nz * rightZ));
@@ -220,6 +378,24 @@ export function isPointInViewCone(
   };
 }
 
+export const MONSTER_MAX_ACTIVE_SECONDS = 120;
+
+export type MonsterBehaviorState =
+  | 'idle'
+  | 'stalking'
+  | 'frozen'
+  | 'passing'
+  | 'telegraph'
+  | 'charging'
+  | 'recover'
+  | 'scared'
+  | 'hiding'
+  | 'sinking'
+  | 'pulling'
+  | 'descending'
+  | 'leaping'
+  | 'dissolving';
+
 export interface MonsterSimState {
   id: string;
   archetype: MonsterArchetype;
@@ -228,13 +404,57 @@ export interface MonsterSimState {
   x: number;
   z: number;
   yaw: number;
-  state: 'idle' | 'stalking' | 'frozen' | 'passing' | 'telegraph' | 'charging' | 'recover' | 'scared';
+  state: MonsterBehaviorState;
   timer: number;
   cooldown: number;
   stillTimer: number;
   stealProgress: number;
   chargeVx: number;
   chargeVz: number;
+  stareTimer?: number;
+  headTilt?: number;
+  pullTimer?: number;
+  pullDirX?: number;
+  pullDirZ?: number;
+  struggleProgress?: number;
+  hangHeight?: number;
+  reactionGraceTimer?: number;
+  activeTimer?: number;
+  dissolveTimer?: number;
+}
+
+export function createMonsterSimState(
+  id: string,
+  archetype: MonsterArchetype,
+  x: number,
+  z: number
+): MonsterSimState {
+  return {
+    id,
+    archetype,
+    homeX: x,
+    homeZ: z,
+    x,
+    z,
+    yaw: 0,
+    state: 'idle',
+    timer: 0,
+    cooldown: 0,
+    stillTimer: 0,
+    stealProgress: 0,
+    chargeVx: 0,
+    chargeVz: 0,
+    stareTimer: 0,
+    headTilt: 0,
+    pullTimer: 0,
+    pullDirX: 0,
+    pullDirZ: 0,
+    struggleProgress: 0,
+    hangHeight: archetype === 'vine_hanged' ? 3.8 : 0,
+    reactionGraceTimer: 0,
+    activeTimer: 0,
+    dissolveTimer: 0,
+  };
 }
 
 export interface PlayerObserveContext {
@@ -248,6 +468,12 @@ export interface PlayerObserveContext {
   isMounted: boolean;
   inCabin: boolean;
   speedMult: number;
+  reactionMult?: number;
+  roadNearestX?: number;
+  roadNearestZ?: number;
+  roadDist?: number;
+  inPuddle?: boolean;
+  struggleInput?: boolean;
 }
 
 export interface MonsterStepEvents {
@@ -256,6 +482,114 @@ export interface MonsterStepEvents {
   telegraphPan: number | null;
   fairyScared: boolean;
   dewPassedHarmlessly: boolean;
+  startedPull?: boolean;
+  pullDamage?: number;
+  brokeFree?: boolean;
+  pushBackDirX?: number;
+  pushBackDirZ?: number;
+  leaptAtPlayer?: boolean;
+  vanishedEerie?: boolean;
+  pullTickActive?: boolean;
+  startedDissolve?: boolean;
+  dissolvedTimeout?: boolean;
+}
+
+function computeAwayFromRoadDir(
+  playerX: number,
+  playerZ: number,
+  homeX: number,
+  homeZ: number,
+  roadNearestX?: number,
+  roadNearestZ?: number
+): { dx: number; dz: number } {
+  if (roadNearestX !== undefined && roadNearestZ !== undefined) {
+    const outX = playerX - roadNearestX;
+    const outZ = playerZ - roadNearestZ;
+    const outLen = Math.hypot(outX, outZ);
+    if (outLen > 0.35) {
+      return { dx: outX / outLen, dz: outZ / outLen };
+    }
+  }
+  const hx = homeX - playerX;
+  const hz = homeZ - playerZ;
+  const hLen = Math.hypot(hx, hz);
+  if (hLen > 0.25) {
+    return { dx: hx / hLen, dz: hz / hLen };
+  }
+  return { dx: 1, dz: 0 };
+}
+
+function stepPullingState(
+  m: MonsterSimState,
+  player: PlayerObserveContext,
+  view: { inCone: boolean; cos: number; dist: number; pan: number },
+  dt: number,
+  events: MonsterStepEvents
+): MonsterStepEvents {
+  events.pullTickActive = true;
+  m.pullTimer = Math.max(0, (m.pullTimer ?? 30) - dt);
+  const dirX = m.pullDirX ?? 1;
+  const dirZ = m.pullDirZ ?? 0;
+
+  // Keep monster locked right beside/ahead of player during drag
+  m.x = player.x + dirX * 1.45;
+  m.z = player.z + dirZ * 1.45;
+  m.yaw = Math.atan2(player.x - m.x, player.z - m.z);
+
+  const dps = 12.0 * Math.min(1.45, Math.max(1.0, player.speedMult * 0.92));
+  events.pullDamage = dps * dt;
+
+  // Resistance bar fills on rapid [E] or [Space] taps and decays slowly if player stops mashing
+  let progress = m.struggleProgress ?? 0;
+  if (player.struggleInput) {
+    progress += 0.19;
+  } else {
+    progress -= dt * 0.24;
+  }
+  if (view.inCone && player.lanternState === 'strong') {
+    progress += dt * 0.14;
+  }
+  m.struggleProgress = Math.max(0, Math.min(1.15, progress));
+
+  if (m.struggleProgress >= 1.0) {
+    m.state = 'recover';
+    m.timer = 3.2;
+    m.cooldown = 5.2;
+    m.pullTimer = 0;
+    m.struggleProgress = 0;
+    // Shove monster back deeper into brush so player has room to sprint to the road/dragonfly
+    m.x += dirX * 5.8;
+    m.z += dirZ * 5.8;
+    events.brokeFree = true;
+    events.pushBackDirX = -dirX;
+    events.pushBackDirZ = -dirZ;
+    events.pullTickActive = false;
+  }
+  return events;
+}
+
+function beginPullIntoForest(
+  m: MonsterSimState,
+  player: PlayerObserveContext,
+  events: MonsterStepEvents
+): MonsterStepEvents {
+  const away = computeAwayFromRoadDir(
+    player.x,
+    player.z,
+    m.homeX,
+    m.homeZ,
+    player.roadNearestX,
+    player.roadNearestZ
+  );
+  m.state = 'pulling';
+  m.pullDirX = away.dx;
+  m.pullDirZ = away.dz;
+  m.pullTimer = 30.0;
+  m.struggleProgress = 0.08;
+  m.reactionGraceTimer = 0;
+  events.startedPull = true;
+  events.pullTickActive = true;
+  return events;
 }
 
 export function stepMonsterAI(
@@ -272,14 +606,37 @@ export function stepMonsterAI(
   };
 
   m.cooldown = Math.max(0, m.cooldown - dt);
+  const reactionMult = player.reactionMult ?? 1.0;
 
-  // Cabin interior is safe sanctuary
+  // Cabin & town interiors are safe sanctuaries
   if (player.inCabin) {
     m.x += (m.homeX - m.x) * Math.min(1, dt * 1.2);
     m.z += (m.homeZ - m.z) * Math.min(1, dt * 1.2);
     m.state = 'idle';
     m.stillTimer = 0;
     m.stealProgress = 0;
+    m.pullTimer = 0;
+    m.struggleProgress = 0;
+    m.reactionGraceTimer = 0;
+    return events;
+  }
+
+  // Handle 120-second active presence timeout & mist dissolution
+  if (m.state === 'dissolving') {
+    m.dissolveTimer = Math.max(0, (m.dissolveTimer ?? 1.6) - dt);
+    if (m.dissolveTimer <= 0) {
+      m.state = 'passing';
+      m.timer = 0;
+      events.dissolvedTimeout = true;
+    }
+    return events;
+  }
+
+  m.activeTimer = (m.activeTimer ?? 0) + dt;
+  if (m.activeTimer >= MONSTER_MAX_ACTIVE_SECONDS && m.state !== 'pulling' && m.state !== 'passing') {
+    m.state = 'dissolving';
+    m.dissolveTimer = 1.6;
+    events.startedDissolve = true;
     return events;
   }
 
@@ -293,16 +650,135 @@ export function stepMonsterAI(
     0.58 // ~54 deg half cone matches 70deg FOV perspective cleanly
   );
 
-  // 1. ESTÁTUA DE MUSGO (Freeze while player looks at it)
+  // =========================================================================
+  // ENTREGA 1: VULTO DISTANTE NA NÉVOA (Zero danger, pure atmosphere)
+  // =========================================================================
+  if (m.archetype === 'distant_silhouette') {
+    m.yaw = Math.atan2(player.x - m.x, player.z - m.z);
+    if (m.state === 'sinking') {
+      m.timer -= dt;
+      m.x += (m.homeX - player.x) * 0.35 * dt;
+      m.z += (m.homeZ - player.z) * 0.35 * dt;
+      if (m.timer <= 0) {
+        m.state = 'passing';
+        m.timer = 0;
+      }
+      return events;
+    }
+    if (view.dist < 17) {
+      m.state = 'sinking';
+      m.timer = 1.1;
+      events.vanishedEerie = true;
+    }
+    return events;
+  }
+
+  // =========================================================================
+  // ENTREGA 2 (INOFENSIVAS / UNCANNY VALLEY - ZERO DAMAGE)
+  // =========================================================================
+  if (m.archetype === 'peeking_gnome') {
+    m.yaw = Math.atan2(player.x - m.x, player.z - m.z);
+    if (m.state === 'hiding') {
+      m.timer -= dt;
+      const awayX = m.homeX - player.x;
+      const awayZ = m.homeZ - player.z;
+      const len = Math.hypot(awayX, awayZ) || 1;
+      m.x += (awayX / len) * 6.5 * dt;
+      m.z += (awayZ / len) * 6.5 * dt;
+      if (m.timer <= 0) {
+        m.state = 'passing';
+        m.timer = 0;
+      }
+      return events;
+    }
+
+    if (view.dist < 24 && view.inCone && view.cos > 0.84) {
+      m.state = 'hiding';
+      m.timer = 0.85;
+      events.vanishedEerie = true;
+    } else if (view.dist < 4.5) {
+      m.state = 'hiding';
+      m.timer = 0.85;
+      events.vanishedEerie = true;
+    }
+    return events;
+  }
+
+  if (m.archetype === 'tall_big_eyes') {
+    // Always rotates head & body smoothly to track the player
+    m.yaw = Math.atan2(player.x - m.x, player.z - m.z);
+    if (m.state === 'sinking' || m.state === 'hiding') {
+      m.timer -= dt;
+      if (m.state === 'hiding') {
+        const awayX = m.x - player.x;
+        const awayZ = m.z - player.z;
+        const len = Math.hypot(awayX, awayZ) || 1;
+        m.x += (awayX / len) * 9.5 * dt;
+        m.z += (awayZ / len) * 9.5 * dt;
+      }
+      if (m.timer <= 0) {
+        m.state = 'passing';
+        m.timer = 0;
+      }
+      return events;
+    }
+
+    if (view.inCone && view.cos > 0.82 && view.dist < 32) {
+      m.stareTimer = (m.stareTimer ?? 0) + dt;
+    } else {
+      m.stareTimer = Math.max(0, (m.stareTimer ?? 0) - dt * 0.5);
+    }
+
+    if (view.dist < 8.5 || (m.stareTimer ?? 0) >= 2.6) {
+      m.state = (m.stareTimer ?? 0) >= 2.6 ? 'sinking' : 'hiding';
+      m.timer = 1.1;
+      events.vanishedEerie = true;
+    }
+    return events;
+  }
+
+  if (m.archetype === 'smooth_watcher') {
+    m.yaw = Math.atan2(player.x - m.x, player.z - m.z);
+    m.timer += dt;
+    // Unnatural slow neck tilting angles while player passes by
+    const slowTilt = Math.sin(m.timer * 1.45) * 0.58;
+    const twitch = Math.sin(m.timer * 5.2) > 0.92 ? 0.34 : 0;
+    m.headTilt = slowTilt + twitch;
+    if (m.timer > 22 && view.dist > 28) {
+      m.state = 'passing';
+      m.timer = 0;
+    }
+    return events;
+  }
+
+  // =========================================================================
+  // ENTREGA 3+: MONSTROS HOSTIS (COMUNS + EXCLUSIVOS DE ROTA)
+  // =========================================================================
+
+  // Handle active drag-into-forest state for any pull-capable monster
+  if (m.state === 'pulling') {
+    return stepPullingState(m, player, view, dt, events);
+  }
+
+  if (m.state === 'recover') {
+    m.timer -= dt;
+    if (m.timer <= 0) {
+      m.state = 'idle';
+    }
+    return events;
+  }
+
+  // 1. ESTÁTUA DE MUSGO (Freeze when viewed; when looked away -> stalks & grabs/drags into forest!)
   if (m.archetype === 'moss_statue') {
     if (view.dist < 28 && view.inCone) {
       m.state = 'frozen';
+      m.reactionGraceTimer = 0;
       return events;
     }
 
     if (view.dist < 26 && m.cooldown <= 0) {
       m.state = 'stalking';
-      const moveSpeed = 4.6 * player.speedMult;
+      const moveSpeed = 4.8 * player.speedMult;
       const dx = player.x - m.x;
       const dz = player.z - m.z;
       const len = Math.hypot(dx, dz) || 1;
@@ -310,9 +786,9 @@ export function stepMonsterAI(
       m.z += (dz / len) * moveSpeed * dt;
       m.yaw = Math.atan2(dx, dz);
 
-      if (len < 1.65) {
-        m.cooldown = 2.4;
+      if (len < 1.85) {
         events.hitPlayer = true;
+        return beginPullIntoForest(m, player, events);
       }
     } else {
       m.state = 'idle';
@@ -322,11 +798,44 @@ export function stepMonsterAI(
     return events;
   }
 
-  // 2. RASTREADOR DE ORVALHO (Stay completely still + low/off light for 1.5s)
+  // 2. PUXADOR DAS SOMBRAS (Comum - obriga olhar diretamente ao recuar/passar; se desviar o olhar, puxa para o mato!)
+  if (m.archetype === 'shadow_puller') {
+    if (view.dist < 24 && view.inCone) {
+      m.state = 'frozen';
+      m.yaw = Math.atan2(player.x - m.x, player.z - m.z);
+      m.reactionGraceTimer = 0;
+      return events;
+    }
+
+    if (view.dist < 17 && m.cooldown <= 0) {
+      m.reactionGraceTimer = (m.reactionGraceTimer ?? 0) + dt;
+      const graceLimit = 0.62 * reactionMult;
+      if (m.reactionGraceTimer >= graceLimit) {
+        m.state = 'stalking';
+        const dashSpeed = 9.2 * player.speedMult;
+        const dx = player.x - m.x;
+        const dz = player.z - m.z;
+        const len = Math.hypot(dx, dz) || 1;
+        m.x += (dx / len) * dashSpeed * dt;
+        m.z += (dz / len) * dashSpeed * dt;
+        m.yaw = Math.atan2(dx, dz);
+
+        if (len < 2.2) {
+          events.hitPlayer = true;
+          return beginPullIntoForest(m, player, events);
+        }
+      }
+    } else {
+      m.reactionGraceTimer = 0;
+      m.state = 'idle';
+    }
+    return events;
+  }
+
+  // 3. RASTREADOR DE ORVALHO (Comum - ficar totalmente parado e com lampião baixo/apagado até passar; se falhar e encostar, puxa!)
   if (m.archetype === 'dew_tracker') {
     if (m.state === 'passing') {
       m.timer -= dt;
-      // Glides gently past and away from home
       const awayX = m.homeX - player.x;
       const awayZ = m.homeZ - player.z;
       const len = Math.hypot(awayX, awayZ) || 1;
@@ -366,9 +875,9 @@ export function stepMonsterAI(
         m.z += (dz / len) * 4.3 * player.speedMult * aggroMult * dt;
         m.yaw = Math.atan2(dx, dz);
 
-        if (len < 1.75) {
-          m.cooldown = 2.4;
+        if (len < 1.8) {
           events.hitPlayer = true;
+          return beginPullIntoForest(m, player, events);
         }
       }
     } else {
@@ -380,7 +889,7 @@ export function stepMonsterAI(
     return events;
   }
 
-  // 3. CORREDOR DE ESPINHOS (Directional audio + flash before straight-line dash)
+  // 4. CORREDOR DE ESPINHOS (Comum - telegraph + dash; se acertar o bote, agarra e arrasta)
   if (m.archetype === 'thorn_runner') {
     if (m.state === 'telegraph') {
       m.timer -= dt;
@@ -403,31 +912,20 @@ export function stepMonsterAI(
       m.x += m.chargeVx * dt;
       m.z += m.chargeVz * dt;
       const distToPlayer = Math.hypot(player.x - m.x, player.z - m.z);
-      if (distToPlayer < 1.6 && m.cooldown <= 0) {
-        m.cooldown = 2.5;
+      if (distToPlayer < 1.75 && m.cooldown <= 0) {
         events.hitPlayer = true;
-        m.state = 'recover';
-        m.timer = 2.2;
-        return events;
+        return beginPullIntoForest(m, player, events);
       }
       if (m.timer <= 0) {
         m.state = 'recover';
-        m.timer = 2.2;
-      }
-      return events;
-    }
-
-    if (m.state === 'recover') {
-      m.timer -= dt;
-      if (m.timer <= 0) {
-        m.state = 'idle';
+        m.timer = 2.2 * reactionMult;
       }
       return events;
     }
 
     if (view.dist < 21 && m.cooldown <= 0) {
       m.state = 'telegraph';
-      m.timer = 1.25;
+      m.timer = 1.25 * reactionMult;
       events.telegraphPan = view.pan;
       return events;
     }
@@ -438,7 +936,7 @@ export function stepMonsterAI(
     return events;
   }
 
-  // 4. FADAS-GRALHA (Appear on screen edges in darkness, steal items unless strong light points at them)
+  // 5. FADAS-GRALHA (Comum - tentam roubar/derrubar a caixa embalada no escuro; fogem com luz forte)
   if (m.archetype === 'magpie_fairy') {
     if (m.state === 'scared') {
       m.timer -= dt;
@@ -455,7 +953,6 @@ export function stepMonsterAI(
       return events;
     }
 
-    // If player shines strong light at it -> flee immediately!
     if (player.lanternState === 'strong' && view.dist < 16 && view.cos > 0.68) {
       m.state = 'scared';
       m.timer = 3.0;
@@ -473,13 +970,12 @@ export function stepMonsterAI(
       return events;
     }
 
-    // In darkness on foot: hover near peripheral edge of player's vision and close in to steal
     m.state = 'stalking';
     const fLen = Math.hypot(player.forwardX, player.forwardZ) || 1;
     const fx = player.forwardX / fLen;
     const fz = player.forwardZ / fLen;
     const sideSign = m.id.endsWith('1') ? 1 : -1;
-    const edgeAngle = sideSign * 0.92; // ~52 deg edge of screen
+    const edgeAngle = sideSign * 0.92;
     const cosA = Math.cos(edgeAngle);
     const sinA = Math.sin(edgeAngle);
     const edgeDirX = fx * cosA - fz * sinA;
@@ -492,13 +988,132 @@ export function stepMonsterAI(
     m.z += (targetZ - m.z) * Math.min(1, dt * 3.8 * player.speedMult);
     m.yaw = Math.atan2(player.x - m.x, player.z - m.z);
 
-    m.stealProgress += dt * 0.28 * player.speedMult;
+    m.stealProgress += dt * (0.28 / Math.max(0.65, reactionMult)) * player.speedMult;
     if (m.stealProgress >= 1.0) {
       m.stealProgress = 0;
       m.cooldown = 10.0;
       m.state = 'scared';
       m.timer = 2.5;
       events.stoleItem = true;
+    }
+    return events;
+  }
+
+  // 6. ESPORO-RASTEJANTE (Exclusivo Clarabóia dos Cogumelos - disfarça de cogumelo e salta se passar correndo perto; se acertar, agarra!)
+  if (m.archetype === 'spore_crawler') {
+    if (m.state === 'leaping') {
+      m.timer -= dt;
+      m.x += m.chargeVx * dt;
+      m.z += m.chargeVz * dt;
+      const dist = Math.hypot(player.x - m.x, player.z - m.z);
+      if (dist < 1.85 && m.cooldown <= 0) {
+        events.hitPlayer = true;
+        return beginPullIntoForest(m, player, events);
+      }
+      if (m.timer <= 0) {
+        m.state = 'recover';
+        m.timer = 2.2 * reactionMult;
+      }
+      return events;
+    }
+
+    if (m.state === 'telegraph') {
+      m.timer -= dt;
+      const dx = player.x - m.x;
+      const dz = player.z - m.z;
+      m.yaw = Math.atan2(dx, dz);
+      if (m.timer <= 0) {
+        const len = Math.hypot(dx, dz) || 1;
+        const leapSpeed = 13.5 * player.speedMult;
+        m.chargeVx = (dx / len) * leapSpeed;
+        m.chargeVz = (dz / len) * leapSpeed;
+        m.state = 'leaping';
+        m.timer = 0.85;
+        events.leaptAtPlayer = true;
+      }
+      return events;
+    }
+
+    const triggerRadius = 9.5 + (1 - reactionMult) * 3.0;
+    const isMovingFast = player.speed > 4.6 || player.isMounted;
+    if (view.dist < triggerRadius && isMovingFast && m.cooldown <= 0) {
+      m.state = 'telegraph';
+      m.timer = 0.42 * reactionMult;
+      events.telegraphPan = view.pan;
+    } else {
+      m.state = 'idle';
+    }
+    return events;
+  }
+
+  // 7. REFLEXO AFOGADO (Exclusivo Ponte do Espelho d'Água - surge nas poças/canais; puxa se pisar na água ou tirar os olhos dele)
+  if (m.archetype === 'drowned_reflection') {
+    const dist = view.dist;
+    const steppedInWater = Boolean(player.inPuddle) && dist < 12;
+
+    if (steppedInWater && m.cooldown <= 0) {
+      events.hitPlayer = true;
+      return beginPullIntoForest(m, player, events);
+    }
+
+    if (dist < 22 && view.inCone) {
+      m.state = 'frozen';
+      m.yaw = Math.atan2(player.x - m.x, player.z - m.z);
+      m.reactionGraceTimer = 0;
+      return events;
+    }
+
+    if (dist < 16.5 && m.cooldown <= 0) {
+      m.reactionGraceTimer = (m.reactionGraceTimer ?? 0) + dt;
+      if (m.reactionGraceTimer >= 0.58 * reactionMult) {
+        m.state = 'stalking';
+        const dx = player.x - m.x;
+        const dz = player.z - m.z;
+        const len = Math.hypot(dx, dz) || 1;
+        m.x += (dx / len) * 8.4 * player.speedMult * dt;
+        m.z += (dz / len) * 8.4 * player.speedMult * dt;
+        m.yaw = Math.atan2(dx, dz);
+
+        if (len < 2.2) {
+          events.hitPlayer = true;
+          return beginPullIntoForest(m, player, events);
+        }
+      }
+    } else {
+      m.reactionGraceTimer = 0;
+      m.state = 'idle';
+    }
+    return events;
+  }
+
+  // 8. ENFORCADO DE CIPÓ (Exclusivo Raiz Oca do Salgueiro - desce dos galhos altos e exige apagar o lampião para não ser puxado)
+  if (m.archetype === 'vine_hanged') {
+    const dist = view.dist;
+    m.yaw = Math.atan2(player.x - m.x, player.z - m.z);
+    const lanternOff = player.lanternState === 'off' || player.lanternState === 'ember';
+
+    if (dist < 26) {
+      m.hangHeight = Math.max(0.45, (m.hangHeight ?? 3.8) - dt * 2.2 * player.speedMult);
+    } else {
+      m.hangHeight = Math.min(3.8, (m.hangHeight ?? 3.8) + dt * 1.4);
+    }
+
+    if (lanternOff) {
+      m.state = dist < 24 ? 'descending' : 'idle';
+      m.reactionGraceTimer = 0;
+      return events;
+    }
+
+    if (dist < 14.5 && m.cooldown <= 0) {
+      m.state = 'descending';
+      m.reactionGraceTimer = (m.reactionGraceTimer ?? 0) + dt;
+      if (m.reactionGraceTimer >= 0.78 * reactionMult) {
+        events.hitPlayer = true;
+        return beginPullIntoForest(m, player, events);
+      }
+    } else {
+      m.reactionGraceTimer = 0;
+      m.state = dist < 26 ? 'descending' : 'idle';
     }
     return events;
   }
