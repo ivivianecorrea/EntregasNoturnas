@@ -105,8 +105,8 @@ function makeBridgeBetween(
   townId: TownId,
   p1: RouteWaypoint,
   p2: RouteWaypoint,
-  width = 4.8,
-  length = 16
+  width = 6.6,
+  length = 18
 ): NarrowBridgeDef {
   const x = (p1.x + p2.x) * 0.5;
   const z = (p1.z + p2.z) * 0.5;
@@ -431,9 +431,9 @@ export function bridgeRavineOffsetAt(x: number, z: number): number {
     // along = distance along bridge span; across = distance perpendicular (along stream)
     const along = dx * sinY + dz * cosY;
     const across = Math.abs(dx * cosY - dz * sinY);
-    const halfSpan = b.length * 0.45;
-    if (Math.abs(along) < halfSpan + 3.5 && across < 22) {
-      const spanFactor = 1 - Math.max(0, Math.min(1, (Math.abs(along) - (halfSpan - 3.0)) / 6.5));
+    const halfSpan = b.length * 0.44;
+    if (Math.abs(along) < halfSpan + 1.2 && across < 22) {
+      const spanFactor = 1 - Math.max(0, Math.min(1, (Math.abs(along) - (halfSpan - 2.6)) / 3.8));
       const streamFactor = 1 - Math.max(0, Math.min(1, (across - 12) / 10));
       const dip = -2.15 * spanFactor * streamFactor;
       if (dip < minOffset) minOffset = dip;
@@ -443,18 +443,18 @@ export function bridgeRavineOffsetAt(x: number, z: number): number {
 }
 
 /**
- * Returns the bridge deck elevation if (x, z) lies on a narrow bridge plank deck, otherwise -Infinity.
+ * Returns the bridge deck elevation if (x, z) lies on a wide open bridge plank deck, otherwise -Infinity.
  */
 export function bridgeDeckHeightAt(x: number, z: number): number {
   for (const b of NARROW_BRIDGES) {
     const dx = x - b.x;
     const dz = z - b.z;
-    if (Math.abs(dx) > 14 || Math.abs(dz) > 14) continue;
+    if (Math.abs(dx) > 16 || Math.abs(dz) > 16) continue;
     const sinY = Math.sin(b.yaw);
     const cosY = Math.cos(b.yaw);
     const along = dx * sinY + dz * cosY;
     const across = Math.abs(dx * cosY - dz * sinY);
-    if (Math.abs(along) <= b.length * 0.5 + 0.8 && across <= b.width * 0.5 + 0.2) {
+    if (Math.abs(along) <= b.length * 0.5 + 0.9 && across <= b.width * 0.5 + 0.25) {
       return b.deckY;
     }
   }

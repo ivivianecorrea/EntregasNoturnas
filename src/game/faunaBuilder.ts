@@ -1,18 +1,95 @@
 import * as THREE from 'three';
-import { CABIN_CENTER, PIER_CENTER, TOWN_A, TOWN_B, TOWN_C } from './physics';
+import { CABIN_CENTER, groundHeightAt, PIER_CENTER, TOWN_A, TOWN_B, TOWN_C } from './physics';
 import type { Ps1MaterialSet } from './ps1Materials';
-import { distanceToAnyRoad, NARROW_BRIDGES } from './routes';
-import type { IngredientId, InteractableInfo, PlantIngredientId } from './types';
+import {
+  CANOPY_LANDING_ZONES,
+  distanceToAnyRoad,
+  MIRROR_PUDDLES,
+  NARROW_BRIDGES,
+  sampleRoutePoint,
+} from './routes';
+import type { FaunaSpecies, IngredientId, InteractableInfo, PlantIngredientId, TownId } from './types';
 
-export type FaunaSpecies =
-  | 'fox'
-  | 'deer'
-  | 'owl'
-  | 'boar'
-  | 'beetle'
-  | 'frog'
-  | 'rabbit'
-  | 'squirrel';
+export type { FaunaSpecies };
+
+export type FaunaBiome =
+  | 'water_bank'
+  | 'forest_edge'
+  | 'meadow_glade'
+  | 'deep_woods'
+  | 'canopy_woods';
+
+export const FAUNA_BIOME_BY_SPECIES: Record<FaunaSpecies, FaunaBiome> = {
+  frog: 'water_bank',
+  fox: 'forest_edge',
+  squirrel: 'forest_edge',
+  deer: 'meadow_glade',
+  rabbit: 'meadow_glade',
+  boar: 'deep_woods',
+  beetle: 'deep_woods',
+  owl: 'canopy_woods',
+};
+
+export const POND_CENTER = {
+  x: PIER_CENTER.x,
+  z: PIER_CENTER.z + 6.5,
+};
+export const POND_RADIUS = 7.8;
+
+export interface WaterProximity {
+  edgeDist: number;
+  insideWater: boolean;
+  source: 'pond' | 'stream' | 'puddle';
+}
+
+export function getWaterProximity(x: number, z: number): WaterProximity {
+  // 1. Cabin Misty Pond
+  const dPond = Math.hypot(x - POND_CENTER.x, z - POND_CENTER.z);
+  let best: WaterProximity = {
+    edgeDist: Math.abs(dPond - POND_RADIUS),
+    insideWater: dPond < POND_RADIUS,
+    source: 'pond',
+  };
+
+  // 2. Streams underneath the 6 wooden plank bridges (Plane 38 x 5.6 aligned to bridge yaw)
+  for (const b of NARROW_BRIDGES) {
+    const dx = x - b.x;
+    const dz = z - b.z;
+    const sinY = Math.sin(b.yaw);
+    const cosY = Math.cos(b.yaw);
+    // localX runs along stream length (±19m); localZ runs across stream width (±2.8m)
+    const alongStream = dx * cosY - dz * sinY;
+    const acrossStream = dx * sinY + dz * cosY;
+    const halfLen = 19;
+    const halfW = 2.8;
+    const inside = Math.abs(alongStream) < halfLen && Math.abs(acrossStream) < halfW;
+    const edgeDist = inside
+      ? Math.min(halfLen - Math.abs(alongStream), halfW - Math.abs(acrossStream))
+      : Math.hypot(
+          alongStream - Math.max(-halfLen, Math.min(halfLen, alongStream)),
+          acrossStream - Math.max(-halfW, Math.min(halfW, acrossStream))
+        );
+    if (inside && !best.insideWater) {
+      best = { edgeDist, insideWater: true, source: 'stream' };
+    } else if (inside === best.insideWater && edgeDist < best.edgeDist) {
+      best = { edgeDist, insideWater: inside, source: 'stream' };
+    }
+  }
+
+  // 3. Roadside dark mirror water puddles along Ponte do Espelho d'Água
+  for (const puddle of MIRROR_PUDDLES) {
+    const dp = Math.hypot(x - puddle.x, z - puddle.z);
+    const inside = dp < puddle.radius;
+    const edgeDist = Math.abs(dp - puddle.radius);
+    if (inside && !best.insideWater) {
+      best = { edgeDist, insideWater: true, source: 'puddle' };
+    } else if (inside === best.insideWater && edgeDist < best.edgeDist) {
+      best = { edgeDist, insideWater: inside, source: 'puddle' };
+    }
+  }
+
+  return best;
+}
 
 export interface FaunaDropMeta {
   label: string;
@@ -95,6 +172,7 @@ export interface ForestObstacleCircle {
 export interface FaunaPlacement {
   id: string;
   species: FaunaSpecies;
+  biome: FaunaBiome;
   x: number;
   z: number;
   phase: number;
@@ -104,6 +182,7 @@ export interface FaunaPlacement {
 export interface ForestCritterRig {
   id: string;
   kind: FaunaSpecies;
+  biome: FaunaBiome;
   ingredientId: IngredientId;
   dropLabel: string;
   amount: number;
@@ -153,95 +232,270 @@ export function generateForestFaunaPlacements(
   obstacles: ForestObstacleCircle[],
   rand: () => number
 ): FaunaPlacement[] {
-  const schedule: FaunaSpecies[] = [
-    'fox',
-    'fox',
-    'fox',
-    'deer',
-    'deer',
-    'deer',
-    'owl',
-    'owl',
-    'owl',
-    'boar',
-    'boar',
-    'boar',
-    'beetle',
-    'beetle',
-    'beetle',
-    'frog',
-    'frog',
-    'frog',
-    'rabbit',
-    'rabbit',
-    'squirrel',
-    'squirrel',
+  const schedule: Array<{ species: FaunaSpecies; routeBias?: TownId; waterHint?: number }> = [
+    // 5 Frogs strictly along water banks (cabin pond + bridge streams + mirror puddle)
+    { species: 'frog', waterHint: 0 }, // Cabin pond bank
+    { species: 'frog', waterHint: 1 }, // West stream (bridge-a1)
+    { species: 'frog', waterHint: 2 }, // East stream (bridge-b1)
+    { species: 'frog', waterHint: 3 }, // North stream (bridge-c1)
+    { species: 'frog', waterHint: 4 }, // Mirror puddles / bridge-a2 stream
+    // 3 Foxes along forest edges flanking routes
+    { species: 'fox', routeBias: 'mushroom_skylight' },
+    { species: 'fox', routeBias: 'mirror_bridge' },
+    { species: 'fox', routeBias: 'willow_root' },
+    // 3 Deer in open grassy meadow glades
+    { species: 'deer', routeBias: 'mushroom_skylight' },
+    { species: 'deer', routeBias: 'mirror_bridge' },
+    { species: 'deer', routeBias: 'willow_root' },
+    // 3 Owls perched near closed-canopy crossroads & woods
+    { species: 'owl', routeBias: 'mushroom_skylight' },
+    { species: 'owl', routeBias: 'mirror_bridge' },
+    { species: 'owl', routeBias: 'willow_root' },
+    // 3 Boars in deep muddy/root woods
+    { species: 'boar', routeBias: 'willow_root' },
+    { species: 'boar', routeBias: 'mushroom_skylight' },
+    { species: 'boar', routeBias: 'mirror_bridge' },
+    // 3 Beetles in mossy deep woods
+    { species: 'beetle', routeBias: 'mushroom_skylight' },
+    { species: 'beetle', routeBias: 'mirror_bridge' },
+    { species: 'beetle', routeBias: 'willow_root' },
+    // 2 Rabbits in sunny meadows near cabin & trail clearings
+    { species: 'rabbit', routeBias: 'mushroom_skylight' },
+    { species: 'rabbit', routeBias: 'mirror_bridge' },
+    // 2 Squirrels along pine forest edges
+    { species: 'squirrel', routeBias: 'willow_root' },
+    { species: 'squirrel', routeBias: 'mushroom_skylight' },
   ];
 
   const placements: FaunaPlacement[] = [];
 
-  const isSpotSafe = (x: number, z: number): boolean => {
-    // Strictly keep outside cabin yard & garden beds so animals never stick to cabin walls
+  const isSpotSafe = (
+    x: number,
+    z: number,
+    species: FaunaSpecies,
+    roamRadius: number,
+    ignoreSpacing = false
+  ): boolean => {
+    const isFrog = species === 'frog';
+
+    // Strictly keep outside cabin yard & garden beds
     if (Math.hypot(x - CABIN_CENTER.x, z - CABIN_CENTER.z) < 17.5) return false;
-    // Keep outside pier & pond water body
+    // Keep outside wooden pier deck
     if (Math.hypot(x - PIER_CENTER.x, z - PIER_CENTER.z) < 11.5) return false;
-    if (Math.hypot(x - PIER_CENTER.x, z - (PIER_CENTER.z + 6.5)) < 9.5) return false;
-    // Keep outside town perimeters & narrow bridges
+
+    // Keep outside town perimeters & bridge plank decks
     if (Math.hypot(x - TOWN_A.x, z - TOWN_A.z) < 22) return false;
     if (Math.hypot(x - TOWN_B.x, z - TOWN_B.z) < 22) return false;
     if (Math.hypot(x - TOWN_C.x, z - TOWN_C.z) < 22) return false;
-    for (const b of NARROW_BRIDGES) {
-      if (Math.hypot(x - b.x, z - b.z) < 12) return false;
-    }
-    // Sit in forest glades/bushes off cobblestone paths
-    if (distanceToAnyRoad(x, z) < 3.6) return false;
 
-    for (const ob of obstacles) {
-      if (Math.hypot(x - ob.x, z - ob.z) < ob.radius + 1.85) return false;
+    for (const b of NARROW_BRIDGES) {
+      const dBridge = Math.hypot(x - b.x, z - b.z);
+      if (isFrog) {
+        // Frogs live on the stream banks flanking bridges, never on the bridge planks
+        const sinY = Math.sin(b.yaw);
+        const cosY = Math.cos(b.yaw);
+        const alongStream = Math.abs((x - b.x) * cosY - (z - b.z) * sinY);
+        const acrossStream = Math.abs((x - b.x) * sinY + (z - b.z) * cosY);
+        if (alongStream < b.width * 0.5 + 2.2 && acrossStream < b.length * 0.5 + 1.5) {
+          return false;
+        }
+      } else if (dBridge < 12) {
+        return false;
+      }
     }
-    for (const prev of placements) {
-      if (Math.hypot(x - prev.x, z - prev.z) < 4.5) return false;
+
+    // Never sit directly on cobblestone trails
+    const roadDist = distanceToAnyRoad(x, z);
+    if (roadDist < (isFrog ? 3.2 : 4.2)) return false;
+
+    // Water & biome constraints
+    const water = getWaterProximity(x, z);
+    if (isFrog) {
+      // Frogs MUST inhabit water banks: close to water edge, never submerged inside deep water
+      if (water.insideWater || water.edgeDist < 0.7 || water.edgeDist > 4.2) return false;
+      // Ensure full roam orbit stays out of deep water
+      const roamCheckOffsets: Array<[number, number]> = [
+        [roamRadius, 0],
+        [-roamRadius, 0],
+        [0, roamRadius],
+        [0, -roamRadius],
+      ];
+      for (const [ox, oz] of roamCheckOffsets) {
+        if (getWaterProximity(x + ox, z + oz).insideWater) return false;
+      }
+    } else {
+      // Terrestrial/forest creatures keep safely clear of water bodies
+      if (water.insideWater || water.edgeDist < 2.2) return false;
+      // Keep off extreme rim hills
+      const gy = groundHeightAt(x, z);
+      if (species === 'deer' || species === 'rabbit') {
+        if (gy > 2.25) return false;
+      } else if (gy > 2.75) {
+        return false;
+      }
+    }
+
+    // Clear tree trunks & obstacle circles including roam radius buffer
+    const obsMargin = Math.max(1.85, roamRadius * 0.75 + 1.1);
+    for (const ob of obstacles) {
+      if (Math.hypot(x - ob.x, z - ob.z) < ob.radius + obsMargin) return false;
+    }
+
+    if (!ignoreSpacing) {
+      for (const prev of placements) {
+        const minSep = prev.species === species ? 18 : 9;
+        if (Math.hypot(x - prev.x, z - prev.z) < minSep) return false;
+      }
     }
     return true;
   };
 
-  schedule.forEach((species, idx) => {
+  const sampleFrogCandidate = (hint: number, attempt: number): { x: number; z: number } => {
+    const slot = (hint + Math.floor(attempt / 45)) % 6;
+    if (slot === 0) {
+      // Cabin misty pond bank (south/sides away from pier and road)
+      const angle = (0.18 + rand() * 0.64) * Math.PI; // +Z side of pond
+      const dist = POND_RADIUS + 1.35 + rand() * 1.9;
+      return {
+        x: POND_CENTER.x + Math.cos(angle) * dist * (rand() > 0.5 ? 1 : -1),
+        z: POND_CENTER.z + Math.sin(angle) * dist,
+      };
+    }
+    if (slot >= 1 && slot <= 4) {
+      const bridgeIndices = [0, 2, 4, 1, 3, 5];
+      const b = NARROW_BRIDGES[bridgeIndices[(slot - 1 + Math.floor(attempt / 12)) % bridgeIndices.length]];
+      const sinY = Math.sin(b.yaw);
+      const cosY = Math.cos(b.yaw);
+      const sideLen = rand() > 0.5 ? 1 : -1;
+      const sideBank = rand() > 0.5 ? 1 : -1;
+      const alongStream = sideLen * (6.8 + rand() * 8.5);
+      const acrossStream = sideBank * (3.9 + rand() * 1.6);
+      return {
+        x: b.x + alongStream * cosY + acrossStream * sinY,
+        z: b.z - alongStream * sinY + acrossStream * cosY,
+      };
+    }
+    // Mirror puddles grassy wet banks
+    const puddle = MIRROR_PUDDLES[attempt % MIRROR_PUDDLES.length];
+    const ang = rand() * Math.PI * 2;
+    const dist = puddle.radius + 1.4 + rand() * 1.6;
+    return {
+      x: puddle.x + Math.cos(ang) * dist,
+      z: puddle.z + Math.sin(ang) * dist,
+    };
+  };
+
+  const sampleBiomeCandidate = (
+    species: FaunaSpecies,
+    routeBias: TownId | undefined
+  ): { x: number; z: number } => {
+    const routes: TownId[] = ['mushroom_skylight', 'mirror_bridge', 'willow_root'];
+    const townId = routeBias ?? routes[Math.floor(rand() * routes.length)];
+
+    if (species === 'owl') {
+      if (rand() < 0.65) {
+        const zone = CANOPY_LANDING_ZONES[Math.floor(rand() * CANOPY_LANDING_ZONES.length)];
+        const ang = rand() * Math.PI * 2;
+        const r = 15 + rand() * 16;
+        return { x: zone.x + Math.cos(ang) * r, z: zone.z + Math.sin(ang) * r };
+      }
+      const pt = sampleRoutePoint(townId, 0.25 + rand() * 0.62);
+      const side = rand() > 0.5 ? 1 : -1;
+      const perp = 11 + rand() * 18;
+      return { x: pt.x + -pt.tz * side * perp, z: pt.z + pt.tx * side * perp };
+    }
+
+    if (species === 'fox' || species === 'squirrel') {
+      // Forest edge flanking routes
+      const t = 0.08 + rand() * 0.8;
+      const pt = sampleRoutePoint(townId, t);
+      const side = rand() > 0.5 ? 1 : -1;
+      const perp = 6.5 + rand() * 13.5;
+      return {
+        x: pt.x + -pt.tz * side * perp + (rand() - 0.5) * 6,
+        z: pt.z + pt.tx * side * perp + (rand() - 0.5) * 6,
+      };
+    }
+
+    if (species === 'deer' || species === 'rabbit') {
+      // Sunny/open grassy meadow clearings flanking routes or outer cabin meadow
+      if (rand() < 0.32) {
+        const ang = rand() * Math.PI * 2;
+        const r = 24 + rand() * 32;
+        return { x: Math.cos(ang) * r, z: Math.sin(ang) * r + 18 };
+      }
+      const t = 0.1 + rand() * 0.78;
+      const pt = sampleRoutePoint(townId, t);
+      const side = rand() > 0.5 ? 1 : -1;
+      const perp = species === 'rabbit' ? 6.0 + rand() * 12 : 12 + rand() * 22;
+      return {
+        x: pt.x + -pt.tz * side * perp + (rand() - 0.5) * 8,
+        z: pt.z + pt.tx * side * perp + (rand() - 0.5) * 8,
+      };
+    }
+
+    // Boar & Beetle: deeper woods along routes
+    const t = 0.16 + rand() * 0.74;
+    const pt = sampleRoutePoint(townId, t);
+    const side = rand() > 0.5 ? 1 : -1;
+    const perp = species === 'boar' ? 13 + rand() * 22 : 9 + rand() * 18;
+    return {
+      x: pt.x + -pt.tz * side * perp + (rand() - 0.5) * 8,
+      z: pt.z + pt.tx * side * perp + (rand() - 0.5) * 8,
+    };
+  };
+
+  schedule.forEach((entry, idx) => {
+    const { species, routeBias, waterHint } = entry;
     const roamRadius =
-      species === 'owl' ? 0 : species === 'frog' || species === 'beetle' ? 1.8 : species === 'deer' ? 3.8 : 2.9;
+      species === 'owl'
+        ? 0
+        : species === 'frog'
+        ? 1.15
+        : species === 'beetle'
+        ? 1.6
+        : species === 'deer'
+        ? 3.4
+        : 2.5;
 
     let chosenX = 0;
     let chosenZ = 0;
     let found = false;
 
-    for (let attempt = 0; attempt < 180; attempt++) {
-      const baseAngle = ((idx / schedule.length) * Math.PI * 2) + (rand() - 0.5) * 0.85;
-      const dist =
-        species === 'owl'
-          ? 20 + rand() * 34
-          : species === 'deer' || species === 'boar' || species === 'fox'
-          ? 22 + rand() * 44
-          : 18 + rand() * 34;
-      const tx = Math.cos(baseAngle) * dist;
-      const tz = Math.sin(baseAngle) * dist + 14;
-      if (isSpotSafe(tx, tz)) {
-        chosenX = tx;
-        chosenZ = tz;
+    for (let attempt = 0; attempt < 260; attempt++) {
+      const cand =
+        species === 'frog'
+          ? sampleFrogCandidate(waterHint ?? idx, attempt)
+          : sampleBiomeCandidate(species, routeBias);
+
+      if (isSpotSafe(cand.x, cand.z, species, roamRadius, attempt > 200)) {
+        chosenX = cand.x;
+        chosenZ = cand.z;
         found = true;
         break;
       }
     }
 
     if (!found) {
-      // Deterministic safe fallback ring in outer forest clearings
-      const fallbackAngle = (idx / schedule.length) * Math.PI * 2 + 0.35;
-      const fallbackDist = 26 + (idx % 4) * 9;
-      chosenX = Math.cos(fallbackAngle) * fallbackDist;
-      chosenZ = Math.sin(fallbackAngle) * fallbackDist + 16;
+      // Deterministic biome-faithful fallback
+      if (species === 'frog') {
+        const b = NARROW_BRIDGES[idx % NARROW_BRIDGES.length];
+        const sinY = Math.sin(b.yaw);
+        const cosY = Math.cos(b.yaw);
+        chosenX = b.x + 9.5 * cosY + 4.3 * sinY;
+        chosenZ = b.z - 9.5 * sinY + 4.3 * cosY;
+      } else {
+        const pt = sampleRoutePoint(routeBias ?? 'mushroom_skylight', 0.28 + (idx % 5) * 0.12);
+        const side = idx % 2 === 0 ? 1 : -1;
+        chosenX = pt.x + -pt.tz * side * 14;
+        chosenZ = pt.z + pt.tx * side * 14;
+      }
     }
 
     placements.push({
       id: `fauna-${species}-${idx + 1}`,
       species,
+      biome: FAUNA_BIOME_BY_SPECIES[species],
       x: chosenX,
       z: chosenZ,
       phase: rand() * Math.PI * 2,
@@ -860,6 +1114,7 @@ export function buildForestFauna(
     rigs.push({
       id: p.id,
       kind: p.species,
+      biome: p.biome,
       ingredientId: meta.ingredientId,
       dropLabel: meta.dropLabel,
       amount: meta.amount,

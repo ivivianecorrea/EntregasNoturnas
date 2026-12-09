@@ -72,6 +72,7 @@ const INITIAL_HUD: HudSnapshot = {
   currentDeliveryNumber: 1,
   activeContractOrderId: null,
   deliveries: createOrdersForDay(1, 1),
+  faunaMarkers: [],
   activePrompt: null,
   toastMessage: null,
   settings: {
@@ -114,7 +115,7 @@ export default function App() {
       <div
         ref={canvasMountRef}
         className="absolute inset-0 h-full w-full"
-        aria-label="Mundo 3D de Vespera"
+        aria-label="Mundo 3D de Entregas Noturnas"
       />
 
       <div

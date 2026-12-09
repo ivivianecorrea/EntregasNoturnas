@@ -183,8 +183,8 @@ export function createViewmodelRig(): ViewmodelRig {
   ) => {
     uniforms.uTime.value = elapsed;
     uniforms.uPs1Jitter.value = ps1JitterEnabled ? 1.0 : 0.0;
-    parcelBoxGroup.visible = isCarryingBox;
-    if (!isCarryingBox) return;
+    parcelBoxGroup.visible = isCarryingBox && !isMounted;
+    if (!parcelBoxGroup.visible) return;
 
     const moveFactor = Math.min(1, speed / 7.5);
     const gaitPhase = walkDistance * 1.45;

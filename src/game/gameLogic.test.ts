@@ -1,9 +1,11 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  createEmptyIngredients,
   createEmptyPackedBoxes,
   createEmptyPotions,
   createOrdersForDay,
+  getDeliveryHudStatus,
   getPackedBoxLabel,
   packPotionIntoBox,
   previewCraft,
@@ -55,28 +57,43 @@ import {
 } from './nightMonsters';
 import {
   CABIN_CENTER,
+  CAMERA_NEAR_PLANE,
   canSafelyDismount,
+  computeMountedDragonflyPose,
   createInitialDeliveries,
   createStaticColliders,
+  DRAGONFLY_MOUNT_FORWARD_OFFSET,
+  DRAGONFLY_MOUNT_SCALE,
+  DRAGONFLY_MOUNT_Y_OFFSET,
   floorHeightAt,
   groundHeightAt,
   PIER_CENTER,
+  PLAYER_MOUNT_EYE_HEIGHT,
   SAFE_DISMOUNT_ALTITUDE,
+  sanitizeMountedTakeoffState,
   stepPlayerMovement,
   type PlayerBodyState,
+  WORLD_RADIUS,
 } from './physics';
 import {
   CANOPY_LANDING_ZONES,
+  distanceToAnyRoad,
   getRouteLength,
   NARROW_BRIDGES,
   TOWN_ROUTES,
   TRUNK_PATH,
 } from './routes';
 import {
+  FAUNA_BIOME_BY_SPECIES,
   FAUNA_SPECIES_META,
   generateForestFaunaPlacements,
+  getWaterProximity,
   type FaunaSpecies,
 } from './faunaBuilder';
+import {
+  computeDragonflyFlightAudioParams,
+  GameAudio,
+} from './audio';
 
 test('time cycle transitions across all 4 phases (Tarde, Anoitecer, Noite, Madrugada)', () => {
   assert.equal(getTimePhase(13.5), 'Tarde');
@@ -1070,10 +1087,26 @@ test('daytime forest wildlife spawns all 7 species safely in forest clearings aw
   const seenSpecies = new Set<FaunaSpecies>();
   for (const p of placements) {
     seenSpecies.add(p.species);
+    assert.equal(p.biome, FAUNA_BIOME_BY_SPECIES[p.species]);
     const distCabin = Math.hypot(p.x - CABIN_CENTER.x, p.z - CABIN_CENTER.z);
     const distPier = Math.hypot(p.x - PIER_CENTER.x, p.z - PIER_CENTER.z);
     assert.ok(distCabin >= 17.0, `Animal ${p.id} spawned too close to cabin (${distCabin.toFixed(1)}m)`);
     assert.ok(distPier >= 11.0, `Animal ${p.id} spawned too close to pier (${distPier.toFixed(1)}m)`);
+    assert.ok(distanceToAnyRoad(p.x, p.z) >= 3.1, `Animal ${p.id} spawned too close to dry trail`);
+
+    const water = getWaterProximity(p.x, p.z);
+    if (p.species === 'frog') {
+      assert.equal(p.biome, 'water_bank');
+      assert.equal(water.insideWater, false, `Frog ${p.id} spawned submerged in water`);
+      assert.ok(
+        water.edgeDist >= 0.6 && water.edgeDist <= 4.3,
+        `Frog ${p.id} spawned far from water bank (${water.edgeDist.toFixed(2)}m)`
+      );
+    } else {
+      assert.equal(water.insideWater, false, `Animal ${p.id} spawned inside water`);
+      assert.ok(water.edgeDist >= 2.0, `Animal ${p.id} spawned too close to deep water`);
+    }
+
     for (const ob of obstacles) {
       const distOb = Math.hypot(p.x - ob.x, p.z - ob.z);
       assert.ok(distOb >= ob.radius + 1.8, `Animal ${p.id} clipped obstacle (${distOb.toFixed(2)}m)`);
@@ -1253,10 +1286,11 @@ test('wide open wooden bridges allow unobstructed mounted dragonfly flight along
   );
 
   for (const b of NARROW_BRIDGES) {
-    assert.ok(b.width >= 4.6, `Expected wide bridge (>= 4.6m) for ${b.id}, got ${b.width}`);
+    assert.ok(b.width >= 6.4, `Expected wide open bridge (>= 6.4m) for ${b.id}, got ${b.width}`);
+    assert.ok(b.length >= 18, `Expected full-span bridge (>= 18m) for ${b.id}, got ${b.length}`);
     const perpX = Math.cos(b.yaw);
     const perpZ = -Math.sin(b.yaw);
-    for (const lat of [-2.0, 0, 2.0]) {
+    for (const lat of [-2.8, 0, 2.8]) {
       const y = floorHeightAt(b.x + perpX * lat, b.z + perpZ * lat);
       assert.ok(y >= b.deckY - 0.05, `Bridge ${b.id} deck must support lateral offset ${lat}`);
     }
@@ -1268,10 +1302,15 @@ test('wide open wooden bridges allow unobstructed mounted dragonfly flight along
   arch.trunk.geometry.dispose();
   arch.archLimb.geometry.dispose();
 
-  // Simulate mounted dragonfly flight along trunk + all 3 town routes without static collider obstruction
+  // Simulate mounted dragonfly flight along trunk + all 3 town routes into town centers without static collider obstruction
   const colliders = createStaticColliders();
+  const townCenters = {
+    mushroom_skylight: TOWN_A,
+    mirror_bridge: TOWN_B,
+    willow_root: TOWN_C,
+  } as const;
   for (const townId of ['mushroom_skylight', 'mirror_bridge', 'willow_root'] as const) {
-    const fullPath = [...TRUNK_PATH.slice(1), ...TOWN_ROUTES[townId]];
+    const fullPath = [...TRUNK_PATH.slice(1), ...TOWN_ROUTES[townId], townCenters[townId]];
     const rider: PlayerBodyState = {
       x: fullPath[0].x,
       y: floorHeightAt(fullPath[0].x, fullPath[0].z) + 3.2,
@@ -1312,5 +1351,282 @@ test('wide open wooden bridges allow unobstructed mounted dragonfly flight along
     }
   }
 });
+
+test('mounted dragonfly pose stays ahead/below FPP camera without near-plane clipping and takeoff sanitizes invalid coordinates', () => {
+  const colliders = createStaticColliders();
+
+  // 1. Corrupted / out-of-bounds / underground takeoff state is sanitized into valid playable coordinates
+  const badBody: PlayerBodyState = {
+    x: Number.NaN,
+    y: -50,
+    z: 9999,
+    vx: Number.NaN,
+    vy: Number.NEGATIVE_INFINITY,
+    vz: Number.NaN,
+    yaw: Number.NaN,
+    pitch: 0,
+    grounded: true,
+    coyoteTimer: 0,
+    jumpBufferTimer: 0,
+    walkDistance: 0,
+    isMounted: false,
+  };
+  sanitizeMountedTakeoffState(badBody, colliders, 1.15, 26);
+
+  assert.equal(badBody.isMounted, true);
+  assert.equal(badBody.grounded, false);
+  assert.ok(Number.isFinite(badBody.x) && Number.isFinite(badBody.y) && Number.isFinite(badBody.z));
+  assert.ok(Number.isFinite(badBody.vx) && Number.isFinite(badBody.vy) && Number.isFinite(badBody.vz));
+  assert.ok(Math.hypot(badBody.x, badBody.z) <= WORLD_RADIUS - 6 + 0.001);
+  assert.ok(badBody.y >= floorHeightAt(badBody.x, badBody.z) + 2.0);
+
+  // 2. Mounted dragonfly pose positions the model ahead/below camera with safe near-plane clearance
+  const body: PlayerBodyState = {
+    x: PIER_CENTER.x,
+    y: floorHeightAt(PIER_CENTER.x, PIER_CENTER.z) + 3.0,
+    z: PIER_CENTER.z,
+    vx: 0,
+    vy: 3.0,
+    vz: -10,
+    yaw: Math.PI * 0.25,
+    pitch: 0,
+    grounded: false,
+    coyoteTimer: 0,
+    jumpBufferTimer: 0,
+    walkDistance: 0,
+    isMounted: true,
+  };
+  const pose = computeMountedDragonflyPose(body, 1.25, 0.08);
+  assert.ok(Number.isFinite(pose.x) && Number.isFinite(pose.y) && Number.isFinite(pose.z));
+  assert.equal(pose.scale, DRAGONFLY_MOUNT_SCALE);
+  assert.ok(pose.scale >= 1.0, 'Dragonfly model must stay at full size without shrinking');
+
+  const camY = body.y + PLAYER_MOUNT_EYE_HEIGHT;
+  const forwardX = -Math.sin(body.yaw);
+  const forwardZ = -Math.cos(body.yaw);
+  const relForward = (pose.x - body.x) * forwardX + (pose.z - body.z) * forwardZ;
+  const relY = pose.y - camY;
+
+  assert.ok(Math.abs(relForward - DRAGONFLY_MOUNT_FORWARD_OFFSET) < 0.001);
+  assert.ok(relY < 0, 'Dragonfly origin must sit below first-person eye level');
+  assert.ok(Math.abs(relY - (DRAGONFLY_MOUNT_Y_OFFSET - PLAYER_MOUNT_EYE_HEIGHT)) <= 0.05);
+
+  // Camera sits forward over the thorax/saddle behind the neck, keeping the head in the lower viewport border
+  const headForward = relForward + 0.85 * pose.scale;
+  const headTopRelY = relY + 0.6 * pose.scale;
+  assert.ok(headForward > 0.8, 'Dragonfly head must stay ahead of camera');
+  assert.ok(
+    headTopRelY / headForward < -0.35,
+    'Dragonfly head must sit low below the center sightline so the road ahead stays clear'
+  );
+
+  // Saddle top-back edge (~z=-0.575, y=+0.57 scaled) must clear CAMERA_NEAR_PLANE safely
+  const closestSaddleForward = relForward - 0.575 * pose.scale;
+  const closestSaddleDy = relY + 0.57 * pose.scale;
+  const distToCamera = Math.hypot(closestSaddleForward, closestSaddleDy);
+  assert.ok(
+    distToCamera > CAMERA_NEAR_PLANE * 5,
+    `Closest dragonfly mesh (${distToCamera.toFixed(3)}m) must stay well clear of camera near plane (${CAMERA_NEAR_PLANE}m)`
+  );
+});
+
+test('HUD delivery tracker transitions cleanly through states 0 -> 1 -> 2 -> 3 -> 4 and resets after sleep', () => {
+  const deliveries = createOrdersForDay(1, 1);
+  const firstOrder = deliveries[0];
+
+  // Estado 0: Sem contrato selecionado
+  const s0 = getDeliveryHudStatus({
+    activeContractOrderId: null,
+    deliveries,
+    ingredients: createEmptyIngredients(),
+    craftedPotions: createEmptyPotions(),
+    packedBoxes: createEmptyPackedBoxes(),
+  });
+  assert.equal(s0.state, 0);
+  assert.equal(s0.stepLine, 'Selecione um pedido no mural.');
+
+  // Estado 1: Contrato aceito, antes de fazer a poção (com progresso de coleta)
+  const s1Partial = getDeliveryHudStatus({
+    activeContractOrderId: firstOrder.id,
+    deliveries,
+    ingredients: { ...createEmptyIngredients(), flor_orvalho: 1 },
+    craftedPotions: createEmptyPotions(),
+    packedBoxes: createEmptyPackedBoxes(),
+  });
+  assert.equal(s1Partial.state, 1);
+  assert.equal(s1Partial.contractLine, `Contrato #1: ${firstOrder.potionName}`);
+  assert.equal(
+    s1Partial.stepLine,
+    `Caldeirão: ${firstOrder.potionName} (1/1x Flor-de-Orvalho, 0/1x Cogumelo Vidro)`
+  );
+
+  // Estado 2: Poção pronta no inventário, ainda não embalada
+  const s2 = getDeliveryHudStatus({
+    activeContractOrderId: firstOrder.id,
+    deliveries,
+    ingredients: createEmptyIngredients(),
+    craftedPotions: { ...createEmptyPotions(), [firstOrder.potionId]: 1 },
+    packedBoxes: createEmptyPackedBoxes(),
+  });
+  assert.equal(s2.state, 2);
+  assert.equal(s2.contractLine, `Contrato #1: ${firstOrder.potionName}`);
+  assert.equal(s2.stepLine, 'Vá até a estação de embalagem para lacrar a caixa.');
+
+  // Estado 3: Caixa embalada pronta/carregada
+  const s3 = getDeliveryHudStatus({
+    activeContractOrderId: firstOrder.id,
+    deliveries,
+    ingredients: createEmptyIngredients(),
+    craftedPotions: createEmptyPotions(),
+    packedBoxes: { ...createEmptyPackedBoxes(), [firstOrder.townId]: 1 },
+  });
+  assert.equal(s3.state, 3);
+  assert.equal(s3.contractLine, `Contrato #1: ${firstOrder.potionName}`);
+  assert.equal(
+    s3.stepLine,
+    `Chegue em segurança até ${firstOrder.townName} e entregue o pacote.`
+  );
+
+  // Estado 4: Entrega concluída na cidade (até dormir e resetar para o Estado 0)
+  const afterDelivery = deliveries.map((d) =>
+    d.id === firstOrder.id ? { ...d, delivered: true } : d
+  );
+  const s4 = getDeliveryHudStatus({
+    activeContractOrderId: null,
+    deliveries: afterDelivery,
+    ingredients: createEmptyIngredients(),
+    craftedPotions: createEmptyPotions(),
+    packedBoxes: createEmptyPackedBoxes(),
+  });
+  assert.equal(s4.state, 4);
+  assert.equal(s4.stepLine, 'Volte para a cabana e descanse até amanhã.');
+
+  // Dia seguinte após dormir: reseta para o Estado 0
+  const nextDayOrders = createOrdersForDay(2, 2);
+  const resetS0 = getDeliveryHudStatus({
+    activeContractOrderId: null,
+    deliveries: nextDayOrders,
+    ingredients: createEmptyIngredients(),
+    craftedPotions: createEmptyPotions(),
+    packedBoxes: createEmptyPackedBoxes(),
+  });
+  assert.equal(resetS0.state, 0);
+  assert.equal(resetS0.stepLine, 'Selecione um pedido no mural.');
+});
+
+test('positional dragonfly wing-buzz and flight wind audio scale dynamically with distance, mount state, speed, and bank', () => {
+  const nearIdle = computeDragonflyFlightAudioParams({
+    active: true,
+    mounted: false,
+    speed3d: 0,
+    verticalSpeed: 0,
+    bankAngle: 0,
+    boostActive: false,
+    altitude: 0,
+    dfX: 8,
+    dfY: 2,
+    dfZ: 8,
+    listenerX: 6,
+    listenerY: 2,
+    listenerZ: 8,
+  });
+  assert.ok(nearIdle.wingGain > 0);
+  assert.equal(nearIdle.flightWindGain, 0);
+
+  const farIdle = computeDragonflyFlightAudioParams({
+    active: true,
+    mounted: false,
+    speed3d: 0,
+    verticalSpeed: 0,
+    bankAngle: 0,
+    boostActive: false,
+    altitude: 0,
+    dfX: 8,
+    dfY: 2,
+    dfZ: 8,
+    listenerX: 50,
+    listenerY: 2,
+    listenerZ: 8,
+  });
+  assert.equal(farIdle.wingGain, 0);
+
+  const slowHover = computeDragonflyFlightAudioParams({
+    active: true,
+    mounted: true,
+    speed3d: 1,
+    verticalSpeed: 0,
+    bankAngle: 0,
+    boostActive: false,
+    altitude: 4,
+    dfX: 0,
+    dfY: 6,
+    dfZ: -0.7,
+    listenerX: 0,
+    listenerY: 6.4,
+    listenerZ: 0,
+  });
+
+  const fastBankFlight = computeDragonflyFlightAudioParams({
+    active: true,
+    mounted: true,
+    speed3d: 22,
+    verticalSpeed: 4,
+    bankAngle: 0.14,
+    boostActive: true,
+    altitude: 18,
+    dfX: 0,
+    dfY: 20,
+    dfZ: -0.7,
+    listenerX: 0,
+    listenerY: 20.4,
+    listenerZ: 0,
+  });
+
+  assert.ok(fastBankFlight.wingGain > slowHover.wingGain);
+  assert.ok(fastBankFlight.wingFlutterHz > slowHover.wingFlutterHz);
+  assert.ok(fastBankFlight.flightWindGain > slowHover.flightWindGain);
+  assert.ok(fastBankFlight.flightWindFreqHz > slowHover.flightWindFreqHz);
+  assert.ok(fastBankFlight.flightWindPan < 0);
+
+  const inactive = computeDragonflyFlightAudioParams({
+    active: false,
+    mounted: true,
+    speed3d: 20,
+    verticalSpeed: 0,
+    bankAngle: 0,
+    boostActive: false,
+    altitude: 10,
+    dfX: 0,
+    dfY: 12,
+    dfZ: 0,
+    listenerX: 0,
+    listenerY: 12.4,
+    listenerZ: 0,
+  });
+  assert.equal(inactive.wingGain, 0);
+  assert.equal(inactive.flightWindGain, 0);
+
+  // Headless Node environment safety (no window/AudioContext)
+  const audio = new GameAudio();
+  audio.startAmbience();
+  audio.updateListenerPose(0, 2, 0, 0, 0, -1, 0, 1, 0);
+  audio.updateDragonflyFlightAudio({
+    active: true,
+    mounted: true,
+    speed3d: 14,
+    verticalSpeed: 1,
+    bankAngle: -0.1,
+    boostActive: false,
+    altitude: 8,
+    dfX: 0,
+    dfY: 10,
+    dfZ: -0.6,
+  });
+  audio.silenceDragonflyFlightAudio();
+  audio.setMuted(true);
+  audio.dispose();
+});
+
+
 
 

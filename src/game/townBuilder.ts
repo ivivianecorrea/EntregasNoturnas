@@ -371,16 +371,7 @@ export function buildThreeTowns(
     if (meta.id === 'mushroom_skylight') {
       blockCoords.forEach(([bx, bz, v]) => addMushroomBlock(townGroup, bx, bz, v % 2 === 1, v));
 
-      // Elevated wooden walkways (passarelas elevadas) connecting the mushroom blocks overhead
-      for (const zBridge of [-6.5, 6.5]) {
-        const deck = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(9.6, 0.2, 1.5, 4, 1, 1)), mats.cabinFloorMat);
-        deck.position.set(0, 3.15, zBridge);
-        const railN = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(9.6, 0.12, 0.1)), mats.cabinWallMat);
-        railN.position.set(0, 3.65, zBridge - 0.68);
-        const railS = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(9.6, 0.12, 0.1)), mats.cabinWallMat);
-        railS.position.set(0, 3.65, zBridge + 0.68);
-        townGroup.add(deck, railN, railS);
-      }
+      // Open-sky streets (overhead walkways removed so low dragonfly flight enters unobstructed)
 
       // Spore lanterns & low streetlamps around plaza and street curbs
       for (const [lx, lz] of [
@@ -405,24 +396,19 @@ export function buildThreeTowns(
     } else if (meta.id === 'mirror_bridge') {
       blockCoords.forEach(([bx, bz, v]) => addSobradoBlock(townGroup, bx, bz, v));
 
-      // Dark reflective canal down x=0 + 3 walkable stone arch bridges so player crosses cleanly
+      // Dark reflective canal down x=0 + 3 wide, open-top wooden plank bridges (no curbs or arches)
       const canal = new THREE.Mesh(trackGeo(new THREE.PlaneGeometry(2.3, 26.5, 2, 12)), mats.darkMirrorWaterMat);
       canal.rotation.x = -Math.PI / 2;
       canal.position.set(0, 0.055, 0);
       townGroup.add(canal);
 
       for (const bz of [-10.2, 0, 10.2]) {
-        const widthZ = bz === 0 ? 6.2 : 2.6;
-        const bridgeDeck = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(3.4, 0.22, widthZ, 2, 1, 2)), mats.wetStoneMat);
+        const bridgeDeck = new THREE.Mesh(
+          trackGeo(new THREE.BoxGeometry(4.6, 0.22, 6.4, 2, 1, 3)),
+          mats.cabinWallMat
+        );
         bridgeDeck.position.set(0, 0.12, bz);
         townGroup.add(bridgeDeck);
-        if (bz !== 0) {
-          for (const pz of [bz - 1.15, bz + 1.15]) {
-            const curb = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(3.4, 0.42, 0.16)), mats.stoneMat);
-            curb.position.set(0, 0.32, pz);
-            townGroup.add(curb);
-          }
-        }
       }
 
       // Low canal & street lamps
@@ -446,16 +432,7 @@ export function buildThreeTowns(
       // Raiz Oca do Salgueiro
       blockCoords.forEach(([bx, bz, v]) => addWillowRootBlock(townGroup, bx, bz, v));
 
-      // Giant root archway framing the northern town square & alleys
-      for (const side of [-1, 1]) {
-        const archPillar = new THREE.Mesh(trackGeo(new THREE.CylinderGeometry(0.55, 0.95, 5.2, 8)), mats.willowRootMat);
-        archPillar.position.set(side * 2.8, 2.5, -10.8);
-        archPillar.rotation.z = side * 0.22;
-        townGroup.add(archPillar);
-      }
-      const rootCrown = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(6.6, 0.85, 1.1, 3, 1, 1)), mats.willowRootMat);
-      rootCrown.position.set(0, 4.95, -10.8);
-      townGroup.add(rootCrown);
+      // Open-sky northern entrance (low root archway removed so dragonfly enters town cleanly)
 
       for (const [lx, lz] of [
         [-3.4, -3.2],

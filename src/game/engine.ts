@@ -35,14 +35,18 @@ import {
 } from './nightMonsters';
 import {
   CABIN_CENTER,
+  CAMERA_NEAR_PLANE,
   canSafelyDismount,
+  computeMountedDragonflyPose,
   createStaticColliders,
   floorHeightAt,
   groundHeightAt,
   PIER_CENTER,
   PLAYER_EYE_HEIGHT,
+  PLAYER_MOUNT_EYE_HEIGHT,
   PLAYER_RADIUS,
   resolveHorizontalCollision,
+  sanitizeMountedTakeoffState,
   stepPlayerMovement,
   type PlayerBodyState,
 } from './physics';
@@ -196,6 +200,8 @@ export class VesperaEngine {
   private activeParcelTownId: TownId | null = null;
   private takeoffGraceTimer = 0;
   private fragileBreakCooldown = 0;
+  private dragonflyBankAngle = 0;
+  private dragonflyParkBaseY = this.world.dragonflyRestPos.y;
   private hasWateringCan = false;
   private gardenBeds: GardenBedStatus[] = createInitialGardenBeds();
   private leftHandItem: LeftHandItem = 'none';
@@ -321,7 +327,7 @@ export class VesperaEngine {
     this.scene.fog = this.fog;
     this.scene.background = new THREE.Color(0x695443);
 
-    this.camera = new THREE.PerspectiveCamera(70, 16 / 9, 0.1, 165);
+    this.camera = new THREE.PerspectiveCamera(70, 16 / 9, CAMERA_NEAR_PLANE, 165);
     this.camera.rotation.order = 'YXZ';
 
     this.hemiLight = new THREE.HemisphereLight(0xb8966e, 0x2f3b26, 0.72);
@@ -399,6 +405,7 @@ export class VesperaEngine {
       this.activeOverlay = 'none';
       this.keysHeld.clear();
       this.isDraggingLook = false;
+      this.audio.silenceDragonflyFlightAudio();
       if (document.pointerLockElement === this.renderer.domElement) {
         document.exitPointerLock?.();
       }
@@ -586,9 +593,18 @@ export class VesperaEngine {
       walkDistance: 0,
       isMounted: false,
     };
+    this.dragonflyBankAngle = 0;
+    this.dragonflyParkBaseY = this.world.dragonflyRestPos.y;
     this.world.dragonflyGroup.visible = true;
+    this.world.dragonflyGroup.scale.setScalar(1);
     this.world.dragonflyGroup.position.copy(this.world.dragonflyRestPos);
+    this.world.dragonflyGroup.rotation.order = 'YXZ';
     this.world.dragonflyGroup.rotation.set(0, 0, 0);
+    this.setDragonflyInteractablePos(
+      this.world.dragonflyRestPos.x,
+      this.world.dragonflyRestPos.y,
+      this.world.dragonflyRestPos.z
+    );
   }
 
   public closeStationModal() {
@@ -728,10 +744,16 @@ export class VesperaEngine {
       this.deliveries.find((d) => d.townId === this.activeParcelTownId && !d.delivered) ??
       this.deliveries.find((d) => d.townId === this.activeParcelTownId);
     if (order) {
+      const reinforced = hasFragileProtection(this.upgrades);
       this.viewmodel.updateParcelBoxTexture(
         order.townName,
         order.potionName,
-        hasFragileProtection(this.upgrades)
+        reinforced
+      );
+      this.world.updateDragonflyParcelTexture(
+        order.townName,
+        order.potionName,
+        reinforced
       );
     }
   }
@@ -759,7 +781,7 @@ export class VesperaEngine {
     this.emitHud();
   }
 
-  private deliverOrderBox(order: DeliveryOrder): boolean {
+  private deliverOrderBox(order: DeliveryOrder, keepShopOpen = false): boolean {
     if (order.delivered || this.packedBoxes[order.townId] <= 0) return false;
 
     this.packedBoxes[order.townId] -= 1;
@@ -801,18 +823,29 @@ export class VesperaEngine {
         ? `${dlgLines.deliveredLine} +${reward.coins} moedas${bonusStr}! Volte à Libélula para retornar à cabana!`
         : `+${reward.coins} moedas${bonusStr}! Volte à cabana escolher o próximo pedido (${remaining} restante(s)).`
     );
-    this.activeDialogue = null;
-    this.keysHeld.clear();
+    if (!keepShopOpen) {
+      this.activeDialogue = null;
+      this.keysHeld.clear();
+    }
     this.emitHud();
     return true;
   }
 
   public confirmRecipientDelivery() {
     const dlg = this.activeDialogue;
-    if (!dlg || dlg.kind !== 'recipient') return;
-    const order = this.deliveries.find((d) => d.id === dlg.orderId);
+    if (!dlg) return;
+
+    const order =
+      dlg.kind === 'recipient'
+        ? this.deliveries.find((d) => d.id === dlg.orderId)
+        : this.deliveries.find(
+            (d) => !d.delivered && d.townId === SHOP_CATALOG[dlg.shopId]?.townId
+          );
+
     if (!order || order.delivered) {
-      this.closeDialogueModal();
+      if (dlg.kind === 'recipient') {
+        this.closeDialogueModal();
+      }
       return;
     }
     if (this.packedBoxes[order.townId] <= 0) {
@@ -829,7 +862,7 @@ export class VesperaEngine {
       }
       return;
     }
-    this.deliverOrderBox(order);
+    this.deliverOrderBox(order, dlg.kind === 'shop');
   }
 
   public selectActiveOrder(orderId: string): { ok: boolean; message: string } {
@@ -1421,8 +1454,11 @@ export class VesperaEngine {
       this.camera.updateMatrixWorld();
       this.playerLanternLight.position.set(0, 2.2, 5.2);
       this.playerLanternLight.intensity = 2.6;
+      this.audio.silenceDragonflyFlightAudio();
     } else if (this.mode === 'playing') {
       this.stepGameplay(dt);
+    } else {
+      this.audio.silenceDragonflyFlightAudio();
     }
 
     this.syncPs1LightUniforms();
@@ -1508,14 +1544,15 @@ export class VesperaEngine {
   private updateWorldAnimations(dt: number) {
     const wingSpeed = this.body.isMounted ? 38 : 11;
     const wingAmp = this.body.isMounted ? 0.34 : 0.08;
+    const wingBias = this.body.isMounted ? 0.16 : 0;
     this.world.dragonflyWings.forEach((wing, i) => {
       const sign = i % 2 === 0 ? 1 : -1;
-      wing.rotation.z = Math.sin(this.elapsed * wingSpeed + i * 0.4) * wingAmp * sign;
+      wing.rotation.z = (wingBias + Math.sin(this.elapsed * wingSpeed + i * 0.4) * wingAmp) * sign;
     });
 
     if (!this.body.isMounted) {
       this.world.dragonflyGroup.position.y =
-        this.world.dragonflyRestPos.y + Math.sin(this.elapsed * 2.4) * 0.14;
+        this.dragonflyParkBaseY + Math.sin(this.elapsed * 2.4) * 0.14;
     }
 
     // Anatomical daytime forest wildlife roaming, hopping, and owl head-swivels
@@ -1558,11 +1595,20 @@ export class VesperaEngine {
       this.activeOverlay !== 'none'
     ) {
       // Freeze player movement while reading 2D overlays, Mural, Cauldron, or Town/Shop dialogue
+      this.audio.silenceDragonflyFlightAudio();
+      if (this.activeOverlay === 'map') {
+        this.hudEmitTimer += dt;
+        if (this.hudEmitTimer >= 0.2) {
+          this.hudEmitTimer = 0;
+          this.emitHud();
+        }
+      }
       return;
     }
 
     if (this.hitstopTimer > 0) {
       this.hitstopTimer = Math.max(0, this.hitstopTimer - dt);
+      this.audio.silenceDragonflyFlightAudio();
       return;
     }
 
@@ -1704,7 +1750,7 @@ export class VesperaEngine {
       this.useHealingPotion();
     }
 
-    this.world.dragonflyGroup.visible = !this.body.isMounted;
+    this.world.dragonflyGroup.visible = true;
 
     const speed = Math.hypot(this.body.vx, this.body.vz);
     const lookDelta = Math.abs(yawDelta) + Math.abs(pitchDelta);
@@ -1728,17 +1774,61 @@ export class VesperaEngine {
 
     this.camera.position.set(
       this.body.x + bobX,
-      this.body.y + (this.body.isMounted ? 1.05 : PLAYER_EYE_HEIGHT) + bobY,
+      this.body.y + (this.body.isMounted ? PLAYER_MOUNT_EYE_HEIGHT : PLAYER_EYE_HEIGHT) + bobY,
       this.body.z
     );
     this.camera.rotation.set(this.body.pitch + shakePitch, this.body.yaw + shakeYaw, 0, 'YXZ');
     this.camera.updateMatrixWorld();
+
+    if (this.body.isMounted) {
+      this.syncMountedDragonflyTransform(dt, strafe, yawDelta);
+    } else {
+      this.world.dragonflyGroup.scale.setScalar(1);
+      this.world.dragonflyParcelGroup.visible = false;
+      this.world.dragonflyReinsGroup.visible = false;
+    }
 
     this.updateGazeInteractables();
     if (this.interactJustPressed) {
       this.interactJustPressed = false;
       this.handleInteract();
     }
+
+    const uiModalOpened =
+      this.activeStation !== 'none' ||
+      this.activeDialogue !== null ||
+      this.activeOverlay !== 'none' ||
+      this.mode !== 'playing';
+    this.camera.getWorldDirection(this._forward);
+    this._v1.set(0, 1, 0).applyQuaternion(this.camera.quaternion).normalize();
+    this.audio.updateListenerPose(
+      this.camera.position.x,
+      this.camera.position.y,
+      this.camera.position.z,
+      this._forward.x,
+      this._forward.y,
+      this._forward.z,
+      this._v1.x,
+      this._v1.y,
+      this._v1.z
+    );
+    const speed3d = Math.hypot(this.body.vx, this.body.vy, this.body.vz);
+    const altitude = Math.max(0, this.body.y - floorHeightAt(this.body.x, this.body.z));
+    this.audio.updateDragonflyFlightAudio({
+      active: !uiModalOpened,
+      mounted: this.body.isMounted,
+      speed3d,
+      verticalSpeed: this.body.vy,
+      bankAngle: this.dragonflyBankAngle,
+      boostActive: this.sprintBoostTimer > 0,
+      altitude,
+      dfX: this.world.dragonflyGroup.position.x,
+      dfY: this.world.dragonflyGroup.position.y,
+      dfZ: this.world.dragonflyGroup.position.z,
+      listenerX: this.camera.position.x,
+      listenerY: this.camera.position.y,
+      listenerZ: this.camera.position.z,
+    });
 
     const sinY = Math.sin(this.body.yaw);
     const cosY = Math.cos(this.body.yaw);
@@ -1789,6 +1879,79 @@ export class VesperaEngine {
     }
   }
 
+  private setDragonflyInteractablePos(x: number, y: number, z: number) {
+    const info = this.world.interactables.find((it) => it.id === 'dragonfly');
+    if (info) {
+      info.x = x;
+      info.y = y;
+      info.z = z;
+    }
+  }
+
+  private syncMountedDragonflyTransform(dt = 0, strafe = 0, yawDelta = 0) {
+    const targetBank = THREE.MathUtils.clamp(strafe * 0.11 - yawDelta * 2.4, -0.14, 0.14);
+    if (dt > 0) {
+      const alpha = 1 - Math.exp(-8.5 * Math.min(dt, 0.05));
+      this.dragonflyBankAngle += (targetBank - this.dragonflyBankAngle) * alpha;
+    } else {
+      this.dragonflyBankAngle = targetBank;
+    }
+    const pose = computeMountedDragonflyPose(this.body, this.elapsed, this.dragonflyBankAngle);
+    this.world.dragonflyGroup.visible = true;
+    this.world.dragonflyGroup.scale.setScalar(pose.scale);
+    this.world.dragonflyGroup.position.set(pose.x, pose.y, pose.z);
+    this.world.dragonflyGroup.rotation.order = 'YXZ';
+    this.world.dragonflyGroup.rotation.set(pose.rotX, pose.rotY, pose.rotZ);
+    this.world.dragonflyParcelGroup.visible = this.isCarryingBox();
+    this.world.dragonflyGroup.updateMatrixWorld(true);
+
+    // Update stretched low-poly rope reins from neck harness rings to lower camera edges (zero hands)
+    this.world.dragonflyReinsGroup.visible = true;
+    const upAxis = new THREE.Vector3(0, 1, 0);
+    const camRight = new THREE.Vector3(1, 0, 0).applyQuaternion(this.camera.quaternion).normalize();
+    const updateReinChain = (
+      anchor: THREE.Object3D,
+      segments: THREE.Mesh[],
+      side: -1 | 1
+    ) => {
+      const startPt = new THREE.Vector3();
+      anchor.getWorldPosition(startPt);
+      const steerPull = Math.max(-0.04, Math.min(0.04, this.dragonflyBankAngle * side * 0.28));
+      const endPt = new THREE.Vector3(
+        side * 0.17,
+        -0.21 - steerPull * 0.4,
+        -0.17 + steerPull
+      ).applyMatrix4(this.camera.matrixWorld);
+
+      const sagAmp = Math.max(0.02, 0.055 - steerPull * 0.5);
+      const wingFlutter = Math.sin(this.elapsed * 38 + side * 0.7) * 0.008;
+      const turnSway = -this.dragonflyBankAngle * 0.24;
+
+      const pts: THREE.Vector3[] = [];
+      for (let i = 0; i <= segments.length; i++) {
+        const t = i / segments.length;
+        const p = new THREE.Vector3().lerpVectors(startPt, endPt, t);
+        const arc = Math.sin(t * Math.PI);
+        p.y += (-sagAmp + wingFlutter) * arc;
+        p.addScaledVector(camRight, turnSway * arc);
+        pts.push(p);
+      }
+      for (let i = 0; i < segments.length; i++) {
+        const a = pts[i];
+        const b = pts[i + 1];
+        const diff = new THREE.Vector3().subVectors(b, a);
+        const len = Math.max(0.001, diff.length());
+        const seg = segments[i];
+        seg.position.copy(a).addScaledVector(diff, 0.5);
+        seg.scale.set(1, len + 0.012, 1);
+        seg.quaternion.setFromUnitVectors(upAxis, diff.divideScalar(len));
+      }
+    };
+
+    updateReinChain(this.world.dragonflyReinAnchorL, this.world.dragonflyReinSegmentsL, -1);
+    updateReinChain(this.world.dragonflyReinAnchorR, this.world.dragonflyReinSegmentsR, 1);
+  }
+
   private dismountDragonfly(reason: string) {
     const resolved = resolveHorizontalCollision(
       this.body.x,
@@ -1799,15 +1962,28 @@ export class VesperaEngine {
     );
     this.body.x = resolved.x;
     this.body.z = resolved.z;
+
     const groundY = floorHeightAt(this.body.x, this.body.z);
     this.body.isMounted = false;
     this.body.y = groundY;
     this.body.vy = 0;
     this.body.grounded = true;
+    this.dragonflyBankAngle = 0;
     this.world.dragonflyGroup.visible = true;
+    this.world.dragonflyGroup.scale.setScalar(1);
+    this.world.dragonflyParcelGroup.visible = false;
+    this.world.dragonflyReinsGroup.visible = false;
+    this.world.dragonflyGroup.rotation.order = 'YXZ';
 
     if (Math.hypot(this.body.x - PIER_CENTER.x, this.body.z - PIER_CENTER.z) < 8) {
+      this.dragonflyParkBaseY = this.world.dragonflyRestPos.y;
       this.world.dragonflyGroup.position.copy(this.world.dragonflyRestPos);
+      this.world.dragonflyGroup.rotation.set(0, 0, 0);
+      this.setDragonflyInteractablePos(
+        this.world.dragonflyRestPos.x,
+        this.world.dragonflyRestPos.y,
+        this.world.dragonflyRestPos.z
+      );
     } else {
       // Park dragonfly right beside the player, resolved safely outside buildings and tree trunks
       const sinY = Math.sin(this.body.yaw);
@@ -1819,12 +1995,11 @@ export class VesperaEngine {
         1.0,
         this.colliders
       );
-      this.world.dragonflyGroup.position.set(
-        parked.x,
-        floorHeightAt(parked.x, parked.z) + 1.25,
-        parked.z
-      );
+      const parkedY = floorHeightAt(parked.x, parked.z) + 1.25;
+      this.dragonflyParkBaseY = parkedY;
+      this.world.dragonflyGroup.position.set(parked.x, parkedY, parked.z);
       this.world.dragonflyGroup.rotation.set(0, this.body.yaw + Math.PI, 0);
+      this.setDragonflyInteractablePos(parked.x, parkedY, parked.z);
     }
     this.audio.playInteract();
     this.showToast(reason);
@@ -2671,16 +2846,12 @@ export class VesperaEngine {
           this.hourFloat = 17.75; // Avança diretamente para o Anoitecer
         }
         const mods = getDragonflyFlightModifiers(this.upgrades);
-        this.body.isMounted = true;
+        sanitizeMountedTakeoffState(this.body, this.colliders, mods.takeoffBoost, mods.maxAltitude);
         this.takeoffGraceTimer = 1.65;
-        this.world.dragonflyGroup.visible = false;
+        this.dragonflyBankAngle = 0;
         this.activeInteractable = null;
         this.activePrompt = null;
-        this.body.vy = 4.5 * mods.takeoffBoost;
-        this.body.y = Math.max(
-          this.body.y + 1.8 * mods.takeoffBoost,
-          floorHeightAt(this.body.x, this.body.z) + 2.4 * mods.takeoffBoost
-        );
+        this.syncMountedDragonflyTransform();
         this.audio.playDelivery();
         this.showToast(
           this.upgrades.dragonflySpeedLevel > 0
@@ -2820,6 +2991,16 @@ export class VesperaEngine {
       currentDeliveryNumber: nextOrder?.orderNumber ?? this.completedDeliveriesCount + 1,
       activeContractOrderId: this.activeContractOrderId,
       deliveries: this.deliveries.map((d) => ({ ...d })),
+      faunaMarkers: this.world.critters.map((c) => ({
+        id: c.id,
+        species: c.kind,
+        label: c.interactable.label,
+        dropLabel: c.dropLabel,
+        x: Math.round(c.group.position.x),
+        z: Math.round(c.group.position.z),
+        active: c.group.visible,
+        onCooldown: c.cooldown > 0,
+      })),
       activePrompt: this.activePrompt,
       toastMessage: this.toastMessage,
       settings: { ...this.settings },

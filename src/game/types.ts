@@ -22,6 +22,27 @@ export type MonsterArchetype =
 
 export type TownId = 'mushroom_skylight' | 'mirror_bridge' | 'willow_root';
 
+export type FaunaSpecies =
+  | 'fox'
+  | 'deer'
+  | 'owl'
+  | 'boar'
+  | 'beetle'
+  | 'frog'
+  | 'rabbit'
+  | 'squirrel';
+
+export interface FaunaMapMarker {
+  id: string;
+  species: FaunaSpecies;
+  label: string;
+  dropLabel: string;
+  x: number;
+  z: number;
+  active: boolean;
+  onCooldown: boolean;
+}
+
 export type ShopId =
   | 'lantern_atelier'
   | 'pocket_warehouse'
@@ -217,6 +238,7 @@ export interface HudSnapshot {
   currentDeliveryNumber: number;
   activeContractOrderId: string | null;
   deliveries: DeliveryOrder[];
+  faunaMarkers: FaunaMapMarker[];
   activePrompt: { label: string; hint: string; available: boolean } | null;
   toastMessage: string | null;
   settings: GameSettings;

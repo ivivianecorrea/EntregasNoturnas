@@ -1,5 +1,6 @@
 import type {
   DeliveryOrder,
+  HudSnapshot,
   IngredientId,
   IngredientInventory,
   OrderTag,
@@ -70,6 +71,74 @@ export const POTION_NAMES: Record<PotionId, string> = {
   tonico_nevoa: 'Tônico de Névoa',
   essencia_cinzas: 'Essência de Cinzas',
 };
+
+export const POTION_RECIPES: Record<PotionId, [PlantIngredientId, PlantIngredientId]> = {
+  elixir_orvalho: ['flor_orvalho', 'cogumelo_vidro'],
+  tonico_nevoa: ['cogumelo_vidro', 'folha_cinza'],
+  essencia_cinzas: ['flor_orvalho', 'folha_cinza'],
+};
+
+export interface DeliveryHudStatus {
+  state: 0 | 1 | 2 | 3 | 4;
+  contractLine: string;
+  stepLine: string;
+}
+
+export function getDeliveryHudStatus(
+  hud: Pick<
+    HudSnapshot,
+    'activeContractOrderId' | 'deliveries' | 'ingredients' | 'craftedPotions' | 'packedBoxes'
+  >
+): DeliveryHudStatus {
+  const activeContract = hud.activeContractOrderId
+    ? hud.deliveries.find((d) => d.id === hud.activeContractOrderId && !d.delivered) ?? null
+    : null;
+
+  if (activeContract) {
+    const contractLine = `Contrato #${activeContract.orderNumber}: ${activeContract.potionName}`;
+
+    if ((hud.packedBoxes[activeContract.townId] ?? 0) > 0) {
+      return {
+        state: 3,
+        contractLine,
+        stepLine: `Chegue em segurança até ${activeContract.townName} e entregue o pacote.`,
+      };
+    }
+
+    if ((hud.craftedPotions[activeContract.potionId] ?? 0) > 0) {
+      return {
+        state: 2,
+        contractLine,
+        stepLine: 'Vá até a estação de embalagem para lacrar a caixa.',
+      };
+    }
+
+    const [ingA, ingB] = POTION_RECIPES[activeContract.potionId];
+    const countA = Math.min(1, hud.ingredients[ingA] ?? 0);
+    const countB = Math.min(1, hud.ingredients[ingB] ?? 0);
+    return {
+      state: 1,
+      contractLine,
+      stepLine: `Caldeirão: ${activeContract.potionName} (${countA}/1x ${INGREDIENT_NAMES[ingA]}, ${countB}/1x ${INGREDIENT_NAMES[ingB]})`,
+    };
+  }
+
+  const completedOrders = hud.deliveries.filter((d) => d.delivered);
+  if (completedOrders.length > 0) {
+    const lastCompleted = completedOrders[completedOrders.length - 1];
+    return {
+      state: 4,
+      contractLine: `Contrato #${lastCompleted.orderNumber}: ${lastCompleted.potionName} (Entregue)`,
+      stepLine: 'Volte para a cabana e descanse até amanhã.',
+    };
+  }
+
+  return {
+    state: 0,
+    contractLine: 'Contrato: Nenhum ativo',
+    stepLine: 'Selecione um pedido no mural.',
+  };
+}
 
 export interface CraftResult {
   kind: 'order_potion' | 'lantern_oil' | 'field_tonic';

@@ -17,6 +17,21 @@ export const GRAVITY = 18.5;
 export const COYOTE_TIME = 0.11;
 export const JUMP_BUFFER_TIME = 0.12;
 export const SAFE_DISMOUNT_ALTITUDE = 4.2;
+export const CAMERA_NEAR_PLANE = 0.05;
+export const PLAYER_MOUNT_EYE_HEIGHT = 1.26;
+export const DRAGONFLY_MOUNT_FORWARD_OFFSET = 0.28;
+export const DRAGONFLY_MOUNT_Y_OFFSET = 0.16;
+export const DRAGONFLY_MOUNT_SCALE = 1.0;
+
+export interface MountedDragonflyPose {
+  x: number;
+  y: number;
+  z: number;
+  rotX: number;
+  rotY: number;
+  rotZ: number;
+  scale: number;
+}
 
 export function canSafelyDismount(x: number, y: number, z: number): boolean {
   return y - floorHeightAt(x, z) <= SAFE_DISMOUNT_ALTITUDE;
@@ -201,6 +216,71 @@ export function resolveHorizontalCollision(
   return { x: outX, z: outZ };
 }
 
+export function sanitizeMountedTakeoffState(
+  body: PlayerBodyState,
+  colliders: AabbCollider[],
+  takeoffBoost = 1,
+  maxAltitude = 26
+): void {
+  const safeBoost = Number.isFinite(takeoffBoost) ? Math.max(0.5, Math.min(takeoffBoost, 3)) : 1;
+  const safeMaxAlt = Number.isFinite(maxAltitude) ? Math.max(6, maxAltitude) : 26;
+  const rawX = Number.isFinite(body.x) ? body.x : PIER_CENTER.x;
+  const rawZ = Number.isFinite(body.z) ? body.z : PIER_CENTER.z;
+  const preliminaryY = Number.isFinite(body.y) ? body.y : floorHeightAt(PIER_CENTER.x, PIER_CENTER.z);
+
+  const resolved = resolveHorizontalCollision(rawX, preliminaryY, rawZ, 0.95, colliders);
+  body.x = Number.isFinite(resolved.x) ? resolved.x : PIER_CENTER.x;
+  body.z = Number.isFinite(resolved.z) ? resolved.z : PIER_CENTER.z;
+
+  const groundY = floorHeightAt(body.x, body.z);
+  const safeGroundY = Number.isFinite(groundY) ? groundY : 0;
+  const safeCurY = Number.isFinite(body.y) ? body.y : safeGroundY;
+  const minTakeoffY = safeGroundY + 2.4 * safeBoost;
+  const targetY = Math.max(safeCurY + 1.8 * safeBoost, minTakeoffY);
+  body.y = Math.min(safeGroundY + safeMaxAlt, Math.max(safeGroundY + 0.9, targetY));
+
+  body.vx = Number.isFinite(body.vx) ? body.vx : 0;
+  body.vz = Number.isFinite(body.vz) ? body.vz : 0;
+  body.vy = 4.5 * safeBoost;
+  body.yaw = Number.isFinite(body.yaw) ? body.yaw : 0;
+  body.pitch = Number.isFinite(body.pitch) ? Math.max(-1.25, Math.min(1.25, body.pitch)) : 0;
+  body.grounded = false;
+  body.isMounted = true;
+}
+
+export function computeMountedDragonflyPose(
+  body: Pick<PlayerBodyState, 'x' | 'y' | 'z' | 'vy' | 'yaw'>,
+  elapsed: number,
+  bankAngle = 0
+): MountedDragonflyPose {
+  const safeX = Number.isFinite(body.x) ? body.x : PIER_CENTER.x;
+  const safeZ = Number.isFinite(body.z) ? body.z : PIER_CENTER.z;
+  const safeGround = floorHeightAt(safeX, safeZ);
+  const safeY = Number.isFinite(body.y) ? Math.max(safeGround + 0.9, body.y) : safeGround + 2.0;
+  const safeYaw = Number.isFinite(body.yaw) ? body.yaw : 0;
+  const safeVy = Number.isFinite(body.vy) ? body.vy : 0;
+  const safeTime = Number.isFinite(elapsed) ? elapsed : 0;
+  const safeBank = Number.isFinite(bankAngle) ? Math.max(-0.22, Math.min(0.22, bankAngle)) : 0;
+
+  const sinY = Math.sin(safeYaw);
+  const cosY = Math.cos(safeYaw);
+  const hoverBob = Math.sin(safeTime * 5.2) * 0.03;
+
+  // Local +Z of dragonflyGroup is its head; yaw + Math.PI aligns +Z with camera forward (-sinYaw, -cosYaw).
+  // Negative rotX lifts the head upward when climbing (+vy).
+  const rotX = Math.max(-0.14, Math.min(0.14, -safeVy * 0.02));
+
+  return {
+    x: safeX - sinY * DRAGONFLY_MOUNT_FORWARD_OFFSET,
+    y: safeY + DRAGONFLY_MOUNT_Y_OFFSET + hoverBob,
+    z: safeZ - cosY * DRAGONFLY_MOUNT_FORWARD_OFFSET,
+    rotX,
+    rotY: safeYaw + Math.PI,
+    rotZ: safeBank,
+    scale: DRAGONFLY_MOUNT_SCALE,
+  };
+}
+
 export function stepPlayerMovement(
   body: PlayerBodyState,
   input: MoveInput,
@@ -208,9 +288,21 @@ export function stepPlayerMovement(
   colliders: AabbCollider[],
   stamina: number
 ): { stamina: number; jumped: boolean; landed: boolean } {
-  const clampedDt = Math.min(dt, 0.05);
+  const clampedDt = Number.isFinite(dt) ? Math.min(Math.max(dt, 0), 0.05) : 0;
 
   if (body.isMounted) {
+    if (!Number.isFinite(body.x) || !Number.isFinite(body.z)) {
+      body.x = PIER_CENTER.x;
+      body.z = PIER_CENTER.z;
+    }
+    if (!Number.isFinite(body.y)) {
+      body.y = floorHeightAt(body.x, body.z) + 2.0;
+    }
+    if (!Number.isFinite(body.vx)) body.vx = 0;
+    if (!Number.isFinite(body.vy)) body.vy = 0;
+    if (!Number.isFinite(body.vz)) body.vz = 0;
+    if (!Number.isFinite(body.yaw)) body.yaw = 0;
+
     // Dragonfly flight kinematics: responsive glide + altitude control + Oficina da Libélula upgrades
     const speedUpgrade = input.dragonflySpeedMult ?? 1;
     const agilityUpgrade = input.dragonflyAgilityMult ?? 1;

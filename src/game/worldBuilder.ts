@@ -94,6 +94,13 @@ export interface WorldRefs {
   dragonflyGroup: THREE.Group;
   dragonflyWings: THREE.Mesh[];
   dragonflyRestPos: THREE.Vector3;
+  dragonflyParcelGroup: THREE.Group;
+  updateDragonflyParcelTexture: (townName: string, potionName: string, reinforced?: boolean) => void;
+  dragonflyReinAnchorL: THREE.Object3D;
+  dragonflyReinAnchorR: THREE.Object3D;
+  dragonflyReinsGroup: THREE.Group;
+  dragonflyReinSegmentsL: THREE.Mesh[];
+  dragonflyReinSegmentsR: THREE.Mesh[];
   monsters: NightMonsterVisual[];
   droppedParcelGroup: THREE.Group;
   droppedParcelInteractable: InteractableInfo;
@@ -214,30 +221,31 @@ export function buildWorld(mats: Ps1MaterialSet): WorldRefs {
     stream.position.set(0, -1.65, 0);
     bg.add(stream);
 
-    // Wide open wooden plank deck
+    // Wide open wooden plank deck (no overhead beams, arches, or narrow curbs)
     const deck = new THREE.Mesh(
-      trackGeo(new THREE.BoxGeometry(b.width, 0.22, b.length, 2, 1, 6)),
+      trackGeo(new THREE.BoxGeometry(b.width, 0.22, b.length, 3, 1, 6)),
       mats.cabinWallMat
     );
     deck.position.set(0, b.deckY - 0.11, 0);
     bg.add(deck);
 
-    // Support pilings beneath deck + low flush deck-edge timber curbs (no tall posts, rails, or roofs)
-    for (const side of [-1, 1]) {
-      for (const pz of [-5.5, 0, 5.5]) {
-        const piling = new THREE.Mesh(
-          trackGeo(new THREE.CylinderGeometry(0.16, 0.2, 2.4, 6)),
-          mats.barkMat
-        );
-        piling.position.set(side * (b.width * 0.44), -0.95, pz);
-        bg.add(piling);
-      }
-      const lowCurb = new THREE.Mesh(
-        trackGeo(new THREE.BoxGeometry(0.16, 0.14, b.length)),
+    // Support pilings & cross-timbers strictly underneath deck
+    for (const pz of [-6.2, 0, 6.2]) {
+      const sleeper = new THREE.Mesh(
+        trackGeo(new THREE.BoxGeometry(b.width * 0.94, 0.18, 0.28)),
         mats.barkMat
       );
-      lowCurb.position.set(side * (b.width * 0.49), b.deckY + 0.07, 0);
-      bg.add(lowCurb);
+      sleeper.position.set(0, b.deckY - 0.3, pz);
+      bg.add(sleeper);
+
+      for (const side of [-1, 1]) {
+        const piling = new THREE.Mesh(
+          trackGeo(new THREE.CylinderGeometry(0.18, 0.22, 2.4, 6)),
+          mats.barkMat
+        );
+        piling.position.set(side * (b.width * 0.42), -1.02, pz);
+        bg.add(piling);
+      }
     }
 
     root.add(bg);
@@ -897,12 +905,119 @@ export function buildWorld(mats: Ps1MaterialSet): WorldRefs {
   saddle.position.set(0, 0.46, -0.1);
   dragonflyGroup.add(saddle);
 
+  // Rustic leather & braided hemp rope harness around neck/front thorax
+  const leatherMat = mats.makeMat({ color: 0x4f2c16, map: mats.barkMat.map });
+  const ropeMat = mats.makeMat({ color: 0xc29356, map: mats.cabinWallMat.map });
+
+  const collarLeather = new THREE.Mesh(trackGeo(new THREE.TorusGeometry(0.45, 0.052, 5, 8)), leatherMat);
+  collarLeather.position.set(0, 0.14, 0.52);
+  collarLeather.rotation.x = 0.16;
+  const collarRope = new THREE.Mesh(trackGeo(new THREE.TorusGeometry(0.47, 0.026, 4, 8)), ropeMat);
+  collarRope.position.set(0, 0.14, 0.54);
+  collarRope.rotation.x = 0.16;
+  dragonflyGroup.add(collarLeather, collarRope);
+
+  for (const side of [-1, 1]) {
+    const strap = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(0.07, 0.05, 0.52)), leatherMat);
+    strap.position.set(side * 0.34, 0.34, 0.34);
+    strap.rotation.x = 0.42;
+    strap.rotation.y = side * -0.18;
+    const ring = new THREE.Mesh(trackGeo(new THREE.OctahedronGeometry(0.055, 0)), mats.brassMat);
+    ring.position.set(side * 0.42, 0.24, 0.52);
+    dragonflyGroup.add(strap, ring);
+  }
+
+  const dragonflyReinAnchorL = new THREE.Object3D();
+  dragonflyReinAnchorL.position.set(-0.42, 0.24, 0.52);
+  const dragonflyReinAnchorR = new THREE.Object3D();
+  dragonflyReinAnchorR.position.set(0.42, 0.24, 0.52);
+  dragonflyGroup.add(dragonflyReinAnchorL, dragonflyReinAnchorR);
+
+  // Front-saddle carried Caixa Embalada (shown while mounted and carrying a packed box)
+  const dragonflyParcelGroup = new THREE.Group();
+  dragonflyParcelGroup.position.set(0, 0.67, 0.24);
+  dragonflyParcelGroup.visible = false;
+
+  const dfParcelCanvas = document.createElement('canvas');
+  dfParcelCanvas.width = 96;
+  dfParcelCanvas.height = 64;
+  const dfParcelCtx = dfParcelCanvas.getContext('2d')!;
+  const dfParcelLabelTex = new THREE.CanvasTexture(dfParcelCanvas);
+  dfParcelLabelTex.minFilter = THREE.NearestFilter;
+  dfParcelLabelTex.magFilter = THREE.NearestFilter;
+  dfParcelLabelTex.generateMipmaps = false;
+  dfParcelLabelTex.colorSpace = THREE.SRGBColorSpace;
+  textures.push(dfParcelLabelTex);
+
+  const updateDragonflyParcelTexture = (townName: string, potionName: string, reinforced = false) => {
+    dfParcelCtx.fillStyle = reinforced ? '#d8e3eb' : '#eddab6';
+    dfParcelCtx.fillRect(0, 0, 96, 64);
+    dfParcelCtx.strokeStyle = reinforced ? '#2a587a' : '#7a3525';
+    dfParcelCtx.lineWidth = 3;
+    dfParcelCtx.strokeRect(2, 2, 92, 60);
+    dfParcelCtx.fillStyle = reinforced ? '#1c405c' : '#631d14';
+    dfParcelCtx.font = 'bold 9px monospace';
+    dfParcelCtx.fillText(reinforced ? 'CAIXA REFORC.' : 'CAIXA EMBAL.', 7, 15);
+    dfParcelCtx.fillStyle = '#24180f';
+    dfParcelCtx.font = 'bold 8px monospace';
+    dfParcelCtx.fillText(townName.slice(0, 14), 7, 32);
+    dfParcelCtx.fillStyle = '#385c3d';
+    dfParcelCtx.fillText(potionName.slice(0, 14), 7, 48);
+    dfParcelLabelTex.needsUpdate = true;
+  };
+  updateDragonflyParcelTexture('CLARABOIA', 'ELIXIR', false);
+
+  const dfCrateBody = new THREE.Mesh(
+    trackGeo(new THREE.BoxGeometry(0.36, 0.22, 0.34)),
+    mats.makeMat({ color: 0xc9965d, map: mats.cabinWallMat.map })
+  );
+  const dfStrawRim = new THREE.Mesh(
+    trackGeo(new THREE.BoxGeometry(0.375, 0.032, 0.355)),
+    mats.makeMat({ color: 0xe3c26b })
+  );
+  dfStrawRim.position.y = 0.055;
+  const dfTwineA = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(0.38, 0.23, 0.04)), mats.barkMat);
+  const dfTwineB = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(0.04, 0.23, 0.36)), mats.barkMat);
+  const dfLabelMat = mats.makeMat(
+    {
+      map: dfParcelLabelTex,
+      emissive: 0x614e35,
+      emissiveMap: dfParcelLabelTex,
+      emissiveIntensity: 0.55,
+    },
+    { affineScale: 0.35 }
+  );
+  const dfLabelTop = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(0.24, 0.015, 0.17)), dfLabelMat);
+  dfLabelTop.position.set(0, 0.115, 0.01);
+  const dfWaxSeal = new THREE.Mesh(
+    trackGeo(new THREE.CylinderGeometry(0.042, 0.046, 0.02, 6)),
+    mats.makeMat({ color: 0xc92c3e, emissive: 0x7a1220, emissiveIntensity: 0.55 })
+  );
+  dfWaxSeal.position.set(0.075, 0.12, -0.075);
+  dragonflyParcelGroup.add(dfCrateBody, dfStrawRim, dfTwineA, dfTwineB, dfLabelTop, dfWaxSeal);
+  dragonflyGroup.add(dragonflyParcelGroup);
+
+  // Stretched low-poly rope reins rendered in world space while mounted (no hands)
+  const dragonflyReinsGroup = new THREE.Group();
+  dragonflyReinsGroup.visible = false;
+  const reinSegGeo = trackGeo(new THREE.CylinderGeometry(0.02, 0.02, 1, 5));
+  const dragonflyReinSegmentsL: THREE.Mesh[] = [];
+  const dragonflyReinSegmentsR: THREE.Mesh[] = [];
+  for (let i = 0; i < 4; i++) {
+    const segL = new THREE.Mesh(reinSegGeo, ropeMat);
+    const segR = new THREE.Mesh(reinSegGeo, ropeMat);
+    dragonflyReinsGroup.add(segL, segR);
+    dragonflyReinSegmentsL.push(segL);
+    dragonflyReinSegmentsR.push(segR);
+  }
+  root.add(dragonflyReinsGroup);
+
   const dragonflyWings: THREE.Mesh[] = [];
   const wingGeo = trackGeo(new THREE.PlaneGeometry(2.6, 0.68));
   wingGeo.translate(1.3, 0, 0);
   const wingConfigs = [
-    { x: 0.32, y: 0.42, z: 0.25, side: 1, sweep: 0.15 },
-    { x: -0.32, y: 0.42, z: 0.25, side: -1, sweep: 0.15 },
+    { x: 0.32, y: 0.44, z: 0.25, side: 1, sweep: 0.15 },
+    { x: -0.32, y: 0.44, z: 0.25, side: -1, sweep: 0.15 },
     { x: 0.3, y: 0.36, z: -0.35, side: 1, sweep: -0.22 },
     { x: -0.3, y: 0.36, z: -0.35, side: -1, sweep: -0.22 },
   ];
@@ -943,7 +1058,7 @@ export function buildWorld(mats: Ps1MaterialSet): WorldRefs {
     return seed / 4294967296;
   };
 
-  const isClearOfLandmarks = (tx: number, tz: number, roadMin = 4.8): boolean => {
+  const isClearOfLandmarks = (tx: number, tz: number, roadMin = 5.8): boolean => {
     if (Math.hypot(tx - CABIN_CENTER.x, tz - CABIN_CENTER.z) < 12.5) return false;
     if (Math.hypot(tx - PIER_CENTER.x, tz - PIER_CENTER.z) < 11.5) return false;
     if (Math.hypot(tx - TOWN_A.x, tz - TOWN_A.z) < 20) return false;
@@ -951,21 +1066,21 @@ export function buildWorld(mats: Ps1MaterialSet): WorldRefs {
     if (Math.hypot(tx - TOWN_C.x, tz - TOWN_C.z) < 20) return false;
     if (distanceToAnyRoad(tx, tz) < roadMin) return false;
     for (const b of NARROW_BRIDGES) {
-      if (Math.hypot(tx - b.x, tz - b.z) < 12.5) return false;
+      if (Math.hypot(tx - b.x, tz - b.z) < 15.0) return false;
     }
     return true;
   };
 
-  // Generate dense forest corridors along all 3 winding routes so the journey feels enclosed & ominous
+  // Generate dense forest corridors along all 3 winding routes while keeping roads & bridges wide open
   for (const townId of ['mushroom_skylight', 'mirror_bridge', 'willow_root'] as TownId[]) {
     for (let s = 0; s < 320; s++) {
       const t = (s + rand() * 0.8) / 320;
       const pt = sampleRoutePoint(townId, t);
       const side = rand() > 0.5 ? 1 : -1;
-      const perpDist = 5.2 + rand() * 34;
+      const perpDist = 6.0 + rand() * 34;
       const tx = pt.x + -pt.tz * side * perpDist + (rand() - 0.5) * 6;
       const tz = pt.z + pt.tx * side * perpDist + (rand() - 0.5) * 6;
-      if (!isClearOfLandmarks(tx, tz, 4.9)) continue;
+      if (!isClearOfLandmarks(tx, tz, 5.8)) continue;
       if (rand() < 0.34) {
         twistedCoords.push({ x: tx, z: tz, s: 0.9 + rand() * 0.55, rot: rand() * Math.PI * 2 });
       } else {
@@ -980,7 +1095,7 @@ export function buildWorld(mats: Ps1MaterialSet): WorldRefs {
     const dist = 15 + rand() * 48;
     const tx = Math.cos(angle) * dist;
     const tz = Math.sin(angle) * dist + 14;
-    if (!isClearOfLandmarks(tx, tz, 4.8)) continue;
+    if (!isClearOfLandmarks(tx, tz, 5.8)) continue;
     if (rand() < 0.3) {
       twistedCoords.push({ x: tx, z: tz, s: 0.9 + rand() * 0.5, rot: rand() * Math.PI * 2 });
     } else {
@@ -1803,6 +1918,13 @@ export function buildWorld(mats: Ps1MaterialSet): WorldRefs {
     dragonflyGroup,
     dragonflyWings,
     dragonflyRestPos,
+    dragonflyParcelGroup,
+    updateDragonflyParcelTexture,
+    dragonflyReinAnchorL,
+    dragonflyReinAnchorR,
+    dragonflyReinsGroup,
+    dragonflyReinSegmentsL,
+    dragonflyReinSegmentsR,
     monsters,
     droppedParcelGroup,
     droppedParcelInteractable,
