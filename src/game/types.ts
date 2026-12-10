@@ -1,4 +1,5 @@
 import type { AchievementAccountState, BadgeId } from './achievements';
+import type { WakeCutsceneHudState } from './wakeCutscene';
 export type TimePhase = 'Manhã' | 'Tarde' | 'Anoitecer' | 'Noite' | 'Madrugada';
 
 export type LeftHandItem =
@@ -168,7 +169,10 @@ export type InteractableKind =
   | 'shop_counter'
   | 'signpost'
   | 'dropped_parcel'
-  | 'coat_rack';
+  | 'coat_rack'
+  | 'lamp_cord'
+  | 'window_curtain'
+  | 'cabin_door';
 
 export interface InteractableInfo {
   id: string;
@@ -324,4 +328,5 @@ export interface HudSnapshot {
     accentHex: string;
     unlockSeq: number;
   } | null;
+  wakeCutscene: WakeCutsceneHudState;
 }

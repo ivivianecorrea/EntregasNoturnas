@@ -69,11 +69,11 @@ export const AchievementsModal: React.FC<AchievementsModalProps> = ({
                 id="achievements-modal-title"
                 className="text-xl font-bold uppercase tracking-wider text-white [text-shadow:2px_2px_0px_#000000] sm:text-2xl"
               >
-                Conquistas & Distintivos
+                Conquistas
               </h2>
             </div>
             <p className="mt-1 text-xs text-white/90 sm:text-sm">
-              {unlockedCount}/{totalCount} desbloqueados ·{' '}
+              {unlockedCount}/{totalCount} desbloqueadas ·{' '}
               {account
                 ? `Sincronizado na conta (${account.displayName})`
                 : 'Progresso local (Modo Convidado)'}
@@ -165,8 +165,8 @@ export const AchievementsModal: React.FC<AchievementsModalProps> = ({
 
         <div className="ps1-wood-divider mt-4 border-t-2 pt-3 text-center text-xs text-white/80">
           {account
-            ? 'Os seus distintivos ficam guardados na conta e mantêm-se ao iniciar um Novo Turno.'
-            : 'Entre ou registe uma conta para guardar os seus distintivos na nuvem.'}
+            ? 'As suas conquistas ficam guardadas na conta e mantêm-se ao iniciar um Novo Turno.'
+            : 'Entre ou registe uma conta para guardar as suas conquistas na nuvem.'}
         </div>
       </div>
     </div>

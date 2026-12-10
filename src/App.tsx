@@ -7,6 +7,7 @@ import { GameHud } from './components/GameHud';
 import { GameModals } from './components/GameModals';
 import { RetroOverlayModal } from './components/RetroOverlayModal';
 import { TitleScreen } from './components/TitleScreen';
+import { TitleSettingsModal } from './components/TitleSettingsModal';
 import { TouchControls } from './components/TouchControls';
 import { TownDialogueModal } from './components/TownDialogueModal';
 import {
@@ -52,6 +53,7 @@ import {
   MAX_OIL_FLASKS,
 } from './game/townCatalog';
 import type { HudSnapshot } from './game/types';
+import { createInactiveWakeCutsceneHud } from './game/wakeCutscene';
 
 const INITIAL_HUD: HudSnapshot = {
   mode: 'title',
@@ -153,6 +155,7 @@ const INITIAL_HUD: HudSnapshot = {
   bestScore: 0,
   achievements: createInitialAchievementState(),
   recentBadgeUnlock: null,
+  wakeCutscene: createInactiveWakeCutsceneHud(),
 };
 
 interface PendingCloudSave {
@@ -176,6 +179,7 @@ export default function App() {
   const [authReady, setAuthReady] = useState(false);
   const [account, setAccount] = useState<AuthAccountSummary | null>(null);
   const [authModalOpen, setAuthModalOpen] = useState(false);
+  const [titleSettingsOpen, setTitleSettingsOpen] = useState(false);
   const [achievementsModalOpen, setAchievementsModalOpen] = useState(false);
   const [savedProgress, setSavedProgress] = useState<SerializableGameProgress | null>(null);
   const [asyncError, setAsyncError] = useState<Error | null>(null);
@@ -224,8 +228,17 @@ export default function App() {
   }, []);
 
   useEffect(() => {
-    engineRef.current?.setUiModalBlocked(authModalOpen || achievementsModalOpen);
-  }, [authModalOpen, achievementsModalOpen]);
+    if (hud.mode !== 'title') {
+      setTitleSettingsOpen(false);
+      setAuthModalOpen(false);
+    }
+  }, [hud.mode]);
+
+  useEffect(() => {
+    engineRef.current?.setUiModalBlocked(
+      authModalOpen || achievementsModalOpen || titleSettingsOpen
+    );
+  }, [authModalOpen, achievementsModalOpen, titleSettingsOpen]);
 
   useEffect(() => {
     const mount = canvasMountRef.current;
@@ -434,9 +447,7 @@ export default function App() {
   }
 
   const handleOpenAuthModal = useCallback(() => {
-    if (hudModeRef.current === 'playing') {
-      engineRef.current?.togglePause();
-    }
+    if (hudModeRef.current !== 'title') return;
     setAuthModalOpen(true);
   }, []);
 
@@ -481,18 +492,14 @@ export default function App() {
           <TitleScreen
             bestScore={hud.bestScore}
             difficulty={hud.settings.difficulty}
-            inputModePreference={hud.settings.inputModePreference}
             activeControlMode={hud.activeControlMode}
             authReady={authReady}
             account={account}
             savedRunDay={savedProgress ? savedProgress.day : null}
-            unlockedBadgeCount={hud.achievements.unlockedIds.length}
-            totalBadgeCount={BADGE_DEFINITIONS.length}
             onChangeDifficulty={(difficulty) => engineRef.current?.setDifficulty(difficulty)}
-            onChangeInputMode={(pref) => engineRef.current?.setInputModePreference(pref)}
             onContinueSaved={savedProgress ? handleContinueSaved : undefined}
             onStart={() => engineRef.current?.startNewGame()}
-            onOpenAchievements={handleOpenAchievements}
+            onOpenSettings={() => setTitleSettingsOpen(true)}
             onOpenAuth={handleOpenAuthModal}
             onLogout={handleLogout}
           />
@@ -502,10 +509,7 @@ export default function App() {
           <>
             <GameHud
               hud={hud}
-              account={account}
-              onOpenAuthModal={handleOpenAuthModal}
               onOpenAchievements={handleOpenAchievements}
-              onLogout={handleLogout}
               onTogglePause={() => engineRef.current?.togglePause()}
               onToggleMute={() => engineRef.current?.toggleMute()}
               onToggleHeadBob={() => engineRef.current?.toggleHeadBob()}
@@ -521,6 +525,7 @@ export default function App() {
               onUseHotTea={() => engineRef.current?.useHotTea()}
               onToggleRaincoat={() => engineRef.current?.toggleRaincoat()}
               onRequestLock={() => engineRef.current?.requestPointerLock()}
+              onSkipWakeCutscene={() => engineRef.current?.skipWakeCutscene()}
             />
             <TouchControls
               hud={hud}
@@ -567,10 +572,7 @@ export default function App() {
         {(hud.mode === 'paused' || hud.mode === 'gameover') && (
           <GameModals
             hud={hud}
-            account={account}
-            onOpenAuthModal={handleOpenAuthModal}
             onOpenAchievements={handleOpenAchievements}
-            onLogout={handleLogout}
             onResume={() => engineRef.current?.resumeGame()}
             onRestartDay={() => engineRef.current?.restartCurrentDay()}
             onNextDay={() => engineRef.current?.startNextDay()}
@@ -582,6 +584,18 @@ export default function App() {
           />
         )}
 
+        <TitleSettingsModal
+          open={hud.mode === 'title' && titleSettingsOpen}
+          disabledEscape={achievementsModalOpen}
+          inputModePreference={hud.settings.inputModePreference}
+          activeControlMode={hud.activeControlMode}
+          unlockedAchievementCount={hud.achievements.unlockedIds.length}
+          totalAchievementCount={BADGE_DEFINITIONS.length}
+          onChangeInputMode={(pref) => engineRef.current?.setInputModePreference(pref)}
+          onOpenAchievements={handleOpenAchievements}
+          onClose={() => setTitleSettingsOpen(false)}
+        />
+
         <AchievementsModal
           open={achievementsModalOpen}
           achievements={hud.achievements}
@@ -590,7 +604,7 @@ export default function App() {
         />
 
         <AuthModal
-          open={authModalOpen}
+          open={hud.mode === 'title' && authModalOpen}
           onClose={() => setAuthModalOpen(false)}
           onAuthenticated={(acc) => {
             accountRef.current = acc;

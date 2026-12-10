@@ -5,14 +5,22 @@ import {
   buildTwistedTreeGeometries,
 } from './treeBuilder';
 import {
-  createMonsterSimState,
   CROSSROADS_FOG_CENTER,
   CROSSROADS_FOG_RADIUS,
   FLIGHT_HAZARD_ZONES,
   isInCrossroadsFog,
   scrambleSignText,
-  type MonsterSimState,
 } from './nightMonsters';
+import {
+  buildNightMonsters,
+  type NightMonsterVisual,
+} from './monsterBuilder';
+export type { NightMonsterVisual } from './monsterBuilder';
+import {
+  buildCozyCabinDecor,
+  type CabinDecorRefs,
+} from './cabinDecorBuilder';
+export type { CabinDecorRefs } from './cabinDecorBuilder';
 import {
   CABIN_CENTER,
   groundHeightAt,
@@ -69,17 +77,6 @@ import type {
   RecipeId,
   TownId,
 } from './types';
-
-export interface NightMonsterVisual {
-  sim: MonsterSimState;
-  group: THREE.Group;
-  coreMesh: THREE.Mesh;
-  coreMat: THREE.MeshLambertMaterial;
-  headGroup?: THREE.Group;
-  disguiseGroup?: THREE.Group;
-  wingMeshes: THREE.Mesh[];
-  phase: number;
-}
 
 export interface CrossroadsSignpost {
   id: string;
@@ -171,6 +168,8 @@ export interface WorldRefs {
     rainIntensity: number;
   }) => void;
   cabinLight: THREE.PointLight;
+  cabinLights: THREE.PointLight[];
+  cabinDecor: CabinDecorRefs;
   firefliesPoints: THREE.Points;
   firefliesUniforms: {
     uTime: { value: number };
@@ -435,31 +434,19 @@ export function buildWorld(mats: Ps1MaterialSet): WorldRefs {
   chimney.castShadow = true;
   cabinGroup.add(chimney);
 
-  const winGeo = trackGeo(new THREE.BoxGeometry(1.0, 0.9, 0.42));
-  const mullionVGeo = trackGeo(new THREE.BoxGeometry(0.09, 0.94, 0.48));
-  const mullionHGeo = trackGeo(new THREE.BoxGeometry(1.04, 0.09, 0.48));
-  for (const wx of [-2.35, 2.35]) {
-    const win = new THREE.Mesh(winGeo, mats.warmWindowMat);
-    win.position.set(wx, 1.85, 3.46);
-    const mv = new THREE.Mesh(mullionVGeo, mats.cabinWallMat);
-    mv.position.set(wx, 1.85, 3.46);
-    const mh = new THREE.Mesh(mullionHGeo, mats.cabinWallMat);
-    mh.position.set(wx, 1.85, 3.46);
-    cabinGroup.add(win, mv, mh);
-  }
-
   const porchLanternBody = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(0.28, 0.38, 0.28)), mats.warmWindowMat);
   porchLanternBody.position.set(1.55, 2.55, 5.15);
   cabinGroup.add(porchLanternBody);
 
-  // Central Hanging Cabin Light Fixture in the exact middle of the cabin (0, 2.84, 0)
+  // Central Hanging Cabin Light Fixture pivoted at ceiling mount (0, 5.02, 0), light core at (0, 2.84, 0)
   const centerLampGroup = new THREE.Group();
+  centerLampGroup.position.set(0, 5.02, 0);
   const ceilingPlate = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(0.36, 0.14, 0.36)), mats.barkMat);
-  ceilingPlate.position.set(0, 5.02, 0);
+  ceilingPlate.position.set(0, 0, 0);
   const suspensionRod = new THREE.Mesh(trackGeo(new THREE.CylinderGeometry(0.032, 0.032, 1.9, 5)), mats.barkMat);
-  suspensionRod.position.set(0, 4.05, 0);
+  suspensionRod.position.set(0, -0.97, 0);
   const lampHood = new THREE.Mesh(trackGeo(new THREE.CylinderGeometry(0.14, 0.36, 0.18, 6)), mats.brassMat);
-  lampHood.position.set(0, 3.06, 0);
+  lampHood.position.set(0, -1.96, 0);
   const lampCoreMat = trackMat(
     new THREE.MeshBasicMaterial({
       color: 0xffdf9a,
@@ -467,22 +454,22 @@ export function buildWorld(mats: Ps1MaterialSet): WorldRefs {
     })
   );
   const lampCore = new THREE.Mesh(trackGeo(new THREE.OctahedronGeometry(0.16, 0)), lampCoreMat);
-  lampCore.position.set(0, 2.84, 0);
+  lampCore.position.set(0, -2.18, 0);
   const strutGeo = trackGeo(new THREE.CylinderGeometry(0.018, 0.018, 0.34, 4));
   for (let i = 0; i < 4; i++) {
     const a = (i / 4) * Math.PI * 2 + Math.PI / 4;
     const strut = new THREE.Mesh(strutGeo, mats.brassMat);
-    strut.position.set(Math.cos(a) * 0.21, 2.84, Math.sin(a) * 0.21);
+    strut.position.set(Math.cos(a) * 0.21, -2.18, Math.sin(a) * 0.21);
     centerLampGroup.add(strut);
   }
   const lampBase = new THREE.Mesh(trackGeo(new THREE.CylinderGeometry(0.22, 0.08, 0.12, 6)), mats.brassMat);
-  lampBase.position.set(0, 2.66, 0);
+  lampBase.position.set(0, -2.36, 0);
   centerLampGroup.add(ceilingPlate, suspensionRod, lampHood, lampCore, lampBase);
   cabinGroup.add(centerLampGroup);
 
-  const cabinLight = new THREE.PointLight(0xffb45c, 3.6, 8.4, 1.35);
-  cabinLight.position.set(0, 2.84, 0);
-  cabinGroup.add(cabinLight);
+  const cabinLight = new THREE.PointLight(0xffb45c, 2.55, 8.2, 1.35);
+  cabinLight.position.set(0, -2.18, 0);
+  centerLampGroup.add(cabinLight);
   ambientLights.push(cabinLight);
 
   // Interior Prop A: Mural de Pedidos (mounted on back wall between Cauldron and Oil Barrel)
@@ -921,21 +908,11 @@ export function buildWorld(mats: Ps1MaterialSet): WorldRefs {
     radius: 3.2,
   });
 
-  // Interior Prop D: Cama
+  // Interior Prop D: Cama (base frame & proxy here; cozy pillow/quilted blanket added by cabinDecorBuilder)
   const bedGroup = new THREE.Group();
   const bedFrame = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(1.25, 0.42, 2.05)), mats.cabinWallMat);
   bedFrame.position.set(-2.4, 0.4, 1.45);
   bedGroup.add(bedFrame);
-
-  const blanketMat = mats.makeMat({ color: 0x3b3366, map: mats.townWallMat.map });
-  const bedBlanket = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(1.18, 0.16, 1.45)), blanketMat);
-  bedBlanket.position.set(-2.4, 0.65, 1.2);
-  bedGroup.add(bedBlanket);
-
-  const pillowMat = mats.makeMat({ color: 0xd9d2c5 });
-  const pillow = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(0.85, 0.16, 0.42)), pillowMat);
-  pillow.position.set(-2.4, 0.67, 2.15);
-  bedGroup.add(pillow);
 
   const bedProxy = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(1.5, 1.2, 2.3)), hitProxyMat);
   bedProxy.position.set(-2.4, 0.6, 1.45);
@@ -1348,6 +1325,23 @@ export function buildWorld(mats: Ps1MaterialSet): WorldRefs {
     y: baseY + 1.25,
     z: 2.98,
     radius: 3.1,
+  });
+
+  // Cozy Cabin Interior Upgrades: rugs, bedding, bookcase, herbs, kettles, 3 dynamic windows+curtains, secondary lights, lamp pull cord
+  const cabinDecor = buildCozyCabinDecor({
+    cabinGroup,
+    baseY,
+    mats,
+    hitProxyMat,
+    trackGeo,
+    trackMat,
+    textures,
+    interactables,
+    interactableTargets,
+    centerLampGroup,
+    lampCoreMat,
+    cabinLight,
+    bedGroup,
   });
 
   // Porch Prop: Suporte fixo + Regador ao lado da porta de entrada da casa
@@ -2302,325 +2296,16 @@ export function buildWorld(mats: Ps1MaterialSet): WorldRefs {
   }
 
   // 11. Nocturnal Encounter Pool (1 reusable rig per archetype, activated by progression & route director)
-  const monsters: NightMonsterVisual[] = [];
-  const monsterConfigs: Array<{
-    id: string;
-    archetype:
-      | 'distant_silhouette'
-      | 'peeking_gnome'
-      | 'tall_big_eyes'
-      | 'smooth_watcher'
-      | 'shadow_puller'
-      | 'moss_statue'
-      | 'dew_tracker'
-      | 'thorn_runner'
-      | 'magpie_fairy'
-      | 'spore_crawler'
-      | 'drowned_reflection'
-      | 'vine_hanged';
-    x: number;
-    z: number;
-  }> = [
-    { id: 'enc-distant_silhouette', archetype: 'distant_silhouette', x: 0, z: -40 },
-    { id: 'enc-peeking_gnome', archetype: 'peeking_gnome', x: 0, z: -40 },
-    { id: 'enc-tall_big_eyes', archetype: 'tall_big_eyes', x: 0, z: -40 },
-    { id: 'enc-smooth_watcher', archetype: 'smooth_watcher', x: 0, z: -40 },
-    { id: 'enc-shadow_puller', archetype: 'shadow_puller', x: 0, z: -40 },
-    { id: 'enc-moss_statue', archetype: 'moss_statue', x: 0, z: -40 },
-    { id: 'enc-dew_tracker', archetype: 'dew_tracker', x: 0, z: -40 },
-    { id: 'enc-thorn_runner', archetype: 'thorn_runner', x: 0, z: -40 },
-    { id: 'enc-magpie_fairy', archetype: 'magpie_fairy', x: 0, z: -40 },
-    { id: 'enc-spore_crawler', archetype: 'spore_crawler', x: 0, z: -40 },
-    { id: 'enc-drowned_reflection', archetype: 'drowned_reflection', x: 0, z: -40 },
-    { id: 'enc-vine_hanged', archetype: 'vine_hanged', x: 0, z: -40 },
-  ];
-
-  const statueBodyGeo = trackGeo(new THREE.BoxGeometry(0.95, 2.25, 0.85));
-  const statueHeadGeo = trackGeo(new THREE.DodecahedronGeometry(0.46, 0));
-  const statueArmGeo = trackGeo(new THREE.BoxGeometry(0.24, 0.95, 0.24));
-  const monsterEyeGeo = trackGeo(new THREE.BoxGeometry(0.11, 0.08, 0.1));
-  const dewBodyGeo = trackGeo(new THREE.OctahedronGeometry(0.55, 0));
-  const thornBodyGeo = trackGeo(new THREE.DodecahedronGeometry(0.62, 0));
-  const thornSpikeGeo = trackGeo(new THREE.ConeGeometry(0.14, 0.65, 4));
-  const fairyBodyGeo = trackGeo(new THREE.OctahedronGeometry(0.22, 0));
-  const fairyWingGeo = trackGeo(new THREE.PlaneGeometry(0.52, 0.22));
-  fairyWingGeo.translate(0.26, 0, 0);
-
-  monsterConfigs.forEach((cfg, idx) => {
-    const g = new THREE.Group();
-    const wingMeshes: THREE.Mesh[] = [];
-    let coreMesh: THREE.Mesh;
-    let coreMat: THREE.MeshLambertMaterial;
-    let headGroup: THREE.Group | undefined;
-    let disguiseGroup: THREE.Group | undefined;
-
-    if (cfg.archetype === 'distant_silhouette') {
-      coreMat = mats.makeMat({ color: 0x161b29, emissive: 0x0d1221, emissiveIntensity: 0.4 });
-      const body = new THREE.Mesh(trackGeo(new THREE.CylinderGeometry(0.22, 0.38, 2.6, 5)), mats.darkShadowMat);
-      body.position.y = 1.3;
-      const head = new THREE.Mesh(trackGeo(new THREE.DodecahedronGeometry(0.28, 0)), mats.darkShadowMat);
-      head.position.y = 2.75;
-      coreMesh = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(0.45, 0.25, 0.25)), coreMat);
-      coreMesh.position.y = 2.2;
-      g.add(body, head, coreMesh);
-    } else if (cfg.archetype === 'peeking_gnome') {
-      coreMat = mats.makeMat({ color: 0x262530 });
-      // Nearby dark trunk fragment so gnome feels partially tucked behind a tree
-      const coverTrunk = new THREE.Mesh(trackGeo(new THREE.CylinderGeometry(0.32, 0.44, 3.6, 6)), mats.barkMat);
-      coverTrunk.position.set(-0.52, 1.8, -0.18);
-      const cloak = new THREE.Mesh(trackGeo(new THREE.ConeGeometry(0.28, 0.62, 6)), mats.gnomeHatMat);
-      cloak.position.set(0.06, 0.31, 0.06);
-      const face = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(0.24, 0.24, 0.22)), mats.paleSkinMat);
-      face.position.set(0.06, 0.64, 0.08);
-      const hat = new THREE.Mesh(trackGeo(new THREE.ConeGeometry(0.24, 0.56, 6)), mats.gnomeHatMat);
-      hat.position.set(0.06, 0.96, 0.08);
-      const eyeDotGeo = trackGeo(new THREE.BoxGeometry(0.04, 0.04, 0.04));
-      const eL = new THREE.Mesh(eyeDotGeo, mats.darkShadowMat);
-      eL.position.set(0.0, 0.66, 0.19);
-      const eR = new THREE.Mesh(eyeDotGeo, mats.darkShadowMat);
-      eR.position.set(0.12, 0.66, 0.19);
-      coreMesh = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(0.16, 0.08, 0.12)), coreMat);
-      coreMesh.position.set(0.06, 0.54, 0.12);
-      g.add(coverTrunk, cloak, face, hat, eL, eR, coreMesh);
-    } else if (cfg.archetype === 'tall_big_eyes') {
-      coreMat = mats.makeMat({
-        color: 0xffffff,
-        emissive: 0xeaf2ff,
-        emissiveIntensity: 1.85,
-      });
-      const legGeo = trackGeo(new THREE.CylinderGeometry(0.08, 0.06, 1.8, 5));
-      const legL = new THREE.Mesh(legGeo, mats.darkShadowMat);
-      legL.position.set(-0.18, 0.9, 0);
-      const legR = new THREE.Mesh(legGeo, mats.darkShadowMat);
-      legR.position.set(0.18, 0.9, 0);
-      const torso = new THREE.Mesh(trackGeo(new THREE.CylinderGeometry(0.22, 0.16, 1.4, 5)), mats.darkShadowMat);
-      torso.position.y = 2.4;
-      const longArmGeo = trackGeo(new THREE.CylinderGeometry(0.06, 0.04, 1.85, 5));
-      const armL = new THREE.Mesh(longArmGeo, mats.darkShadowMat);
-      armL.position.set(-0.34, 1.95, 0.05);
-      armL.rotation.z = 0.08;
-      const armR = new THREE.Mesh(longArmGeo, mats.darkShadowMat);
-      armR.position.set(0.34, 1.95, 0.05);
-      armR.rotation.z = -0.08;
-
-      headGroup = new THREE.Group();
-      headGroup.position.set(0, 3.28, 0);
-      const skull = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(0.38, 0.48, 0.34)), mats.darkShadowMat);
-      const bigEyeGeo = trackGeo(new THREE.OctahedronGeometry(0.11, 0));
-      coreMesh = new THREE.Mesh(bigEyeGeo, coreMat);
-      coreMesh.position.set(-0.11, 0.04, 0.17);
-      const eyeR = new THREE.Mesh(bigEyeGeo, coreMat);
-      eyeR.position.set(0.11, 0.04, 0.17);
-      headGroup.add(skull, coreMesh, eyeR);
-      g.add(legL, legR, torso, armL, armR, headGroup);
-    } else if (cfg.archetype === 'smooth_watcher') {
-      coreMat = mats.makeMat({ color: 0xc9c3b8, emissive: 0x242220, emissiveIntensity: 0.35 });
-      const legGeo = trackGeo(new THREE.BoxGeometry(0.16, 1.15, 0.16));
-      const legL = new THREE.Mesh(legGeo, mats.darkShadowMat);
-      legL.position.set(-0.16, 0.58, 0);
-      const legR = new THREE.Mesh(legGeo, mats.darkShadowMat);
-      legR.position.set(0.16, 0.58, 0);
-      const coat = new THREE.Mesh(trackGeo(new THREE.CylinderGeometry(0.24, 0.34, 1.15, 6)), mats.darkShadowMat);
-      coat.position.y = 1.58;
-      const armGeo = trackGeo(new THREE.BoxGeometry(0.13, 1.08, 0.13));
-      const armL = new THREE.Mesh(armGeo, mats.darkShadowMat);
-      armL.position.set(-0.34, 1.48, 0.04);
-      const armR = new THREE.Mesh(armGeo, mats.darkShadowMat);
-      armR.position.set(0.34, 1.48, 0.04);
-
-      headGroup = new THREE.Group();
-      headGroup.position.set(0, 2.18, 0);
-      coreMesh = new THREE.Mesh(trackGeo(new THREE.DodecahedronGeometry(0.24, 0)), coreMat);
-      coreMesh.scale.set(0.82, 1.28, 0.86);
-      coreMesh.position.y = 0.26;
-      headGroup.add(coreMesh);
-      g.add(legL, legR, coat, armL, armR, headGroup);
-    } else if (cfg.archetype === 'shadow_puller') {
-      coreMat = mats.makeMat({
-        color: 0xff6b82,
-        emissive: 0xb82442,
-        emissiveIntensity: 1.5,
-      });
-      const body = new THREE.Mesh(trackGeo(new THREE.DodecahedronGeometry(0.55, 0)), mats.darkShadowMat);
-      body.scale.set(1.0, 1.55, 0.9);
-      body.position.y = 1.28;
-      const head = new THREE.Mesh(trackGeo(new THREE.DodecahedronGeometry(0.34, 0)), mats.darkShadowMat);
-      head.position.set(0, 2.25, 0.18);
-      const clawArmGeo = trackGeo(new THREE.BoxGeometry(0.2, 1.45, 0.22));
-      const armL = new THREE.Mesh(clawArmGeo, mats.darkShadowMat);
-      armL.position.set(-0.56, 1.38, 0.55);
-      armL.rotation.x = -1.1;
-      const armR = new THREE.Mesh(clawArmGeo, mats.darkShadowMat);
-      armR.position.set(0.56, 1.38, 0.55);
-      armR.rotation.x = -1.1;
-      coreMesh = new THREE.Mesh(monsterEyeGeo, coreMat);
-      coreMesh.position.set(-0.14, 2.28, 0.44);
-      const eyeR = new THREE.Mesh(monsterEyeGeo, coreMat);
-      eyeR.position.set(0.14, 2.28, 0.44);
-      g.add(body, head, armL, armR, coreMesh, eyeR);
-    } else if (cfg.archetype === 'moss_statue') {
-      coreMat = mats.makeMat({
-        color: 0x7effb2,
-        emissive: 0x32b86d,
-        emissiveIntensity: 1.5,
-      });
-      const torso = new THREE.Mesh(statueBodyGeo, mats.mossStatueMat);
-      torso.position.y = 1.12;
-      const head = new THREE.Mesh(statueHeadGeo, mats.mossStatueMat);
-      head.position.y = 2.45;
-      const armL = new THREE.Mesh(statueArmGeo, mats.mossStatueMat);
-      armL.position.set(-0.62, 1.45, 0.35);
-      armL.rotation.x = -0.9;
-      const armR = new THREE.Mesh(statueArmGeo, mats.mossStatueMat);
-      armR.position.set(0.62, 1.45, 0.35);
-      armR.rotation.x = -0.9;
-      coreMesh = new THREE.Mesh(monsterEyeGeo, coreMat);
-      coreMesh.position.set(-0.16, 2.48, 0.42);
-      const eyeR = new THREE.Mesh(monsterEyeGeo, coreMat);
-      eyeR.position.set(0.16, 2.48, 0.42);
-      g.add(torso, head, armL, armR, coreMesh, eyeR);
-    } else if (cfg.archetype === 'dew_tracker') {
-      coreMat = mats.makeMat({
-        color: 0x62f2eb,
-        emissive: 0x22a3ad,
-        emissiveIntensity: 1.45,
-      });
-      const body = new THREE.Mesh(dewBodyGeo, mats.dewTrackerMat);
-      body.scale.set(0.95, 1.65, 0.95);
-      body.position.y = 1.25;
-      coreMesh = new THREE.Mesh(monsterEyeGeo, coreMat);
-      coreMesh.position.set(0, 1.75, 0.45);
-      const antL = new THREE.Mesh(thornSpikeGeo, coreMat);
-      antL.position.set(-0.28, 2.15, 0.1);
-      antL.rotation.z = 0.35;
-      const antR = new THREE.Mesh(thornSpikeGeo, coreMat);
-      antR.position.set(0.28, 2.15, 0.1);
-      antR.rotation.z = -0.35;
-      g.add(body, coreMesh, antL, antR);
-    } else if (cfg.archetype === 'thorn_runner') {
-      coreMat = mats.makeMat({
-        color: 0xff5468,
-        emissive: 0xd92647,
-        emissiveIntensity: 1.45,
-      });
-      const body = new THREE.Mesh(thornBodyGeo, mats.thornRunnerMat);
-      body.scale.set(1.15, 0.85, 1.45);
-      body.position.y = 1.1;
-      coreMesh = new THREE.Mesh(trackGeo(new THREE.OctahedronGeometry(0.28, 0)), coreMat);
-      coreMesh.position.set(0, 1.15, 0.52);
-      g.add(body, coreMesh);
-      for (const sx of [-0.45, 0, 0.45]) {
-        const spike = new THREE.Mesh(thornSpikeGeo, mats.thornRunnerMat);
-        spike.position.set(sx, 1.68, -0.1);
-        spike.rotation.x = -0.35;
-        g.add(spike);
-      }
-    } else if (cfg.archetype === 'magpie_fairy') {
-      coreMat = mats.makeMat({
-        color: 0xc973ff,
-        emissive: 0x8d35db,
-        emissiveIntensity: 1.7,
-      });
-      coreMesh = new THREE.Mesh(fairyBodyGeo, coreMat);
-      const hood = new THREE.Mesh(fairyBodyGeo, mats.magpieFairyMat);
-      hood.position.set(0, 0.12, -0.04);
-      const wL = new THREE.Mesh(fairyWingGeo, coreMat);
-      wL.scale.x = -1;
-      const wR = new THREE.Mesh(fairyWingGeo, coreMat);
-      g.add(coreMesh, hood, wL, wR);
-      wingMeshes.push(wL, wR);
-    } else if (cfg.archetype === 'spore_crawler') {
-      // Looks like a giant mushroom on the roadside until legs flare out to leap!
-      coreMat = mats.makeMat({
-        color: 0xd175ff,
-        emissive: 0x8a2be2,
-        emissiveIntensity: 1.1,
-      });
-      const stem = new THREE.Mesh(trackGeo(new THREE.CylinderGeometry(0.45, 0.62, 1.25, 7)), mats.mushroomStemMat);
-      stem.position.y = 0.62;
-      const cap = new THREE.Mesh(trackGeo(new THREE.ConeGeometry(1.38, 0.95, 7)), mats.mushroomCapPurpleMat);
-      cap.position.y = 1.48;
-      coreMesh = new THREE.Mesh(trackGeo(new THREE.OctahedronGeometry(0.26, 0)), coreMat);
-      coreMesh.position.set(0, 0.85, 0.45);
-      disguiseGroup = new THREE.Group();
-      const legGeo = trackGeo(new THREE.BoxGeometry(0.16, 0.95, 0.16));
-      for (const [lx, lz, rx, rz] of [
-        [-0.7, 0.45, 0.45, 0.55],
-        [0.7, 0.45, 0.45, -0.55],
-        [-0.7, -0.45, -0.45, 0.55],
-        [0.7, -0.45, -0.45, -0.55],
-      ]) {
-        const leg = new THREE.Mesh(legGeo, mats.sporeBodyMat);
-        leg.position.set(lx, 0.42, lz);
-        leg.rotation.set(rx, 0, rz);
-        disguiseGroup.add(leg);
-      }
-      disguiseGroup.visible = false;
-      g.add(stem, cap, coreMesh, disguiseGroup);
-    } else if (cfg.archetype === 'drowned_reflection') {
-      coreMat = mats.makeMat({
-        color: 0x8ae8ff,
-        emissive: 0x2d8fa8,
-        emissiveIntensity: 1.4,
-      });
-      const poolRing = new THREE.Mesh(trackGeo(new THREE.CircleGeometry(1.35, 10)), mats.darkMirrorWaterMat);
-      poolRing.rotation.x = -Math.PI / 2;
-      poolRing.position.y = 0.04;
-      const torso = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(0.62, 1.35, 0.36)), mats.drownedSkinMat);
-      torso.position.y = 0.95;
-      const head = new THREE.Mesh(trackGeo(new THREE.DodecahedronGeometry(0.3, 0)), mats.drownedSkinMat);
-      head.position.set(0, 1.88, 0.06);
-      const armGeo = trackGeo(new THREE.BoxGeometry(0.16, 1.1, 0.16));
-      const armL = new THREE.Mesh(armGeo, mats.drownedSkinMat);
-      armL.position.set(-0.44, 1.05, 0.32);
-      armL.rotation.x = -0.75;
-      const armR = new THREE.Mesh(armGeo, mats.drownedSkinMat);
-      armR.position.set(0.44, 1.05, 0.32);
-      armR.rotation.x = -0.75;
-      coreMesh = new THREE.Mesh(monsterEyeGeo, coreMat);
-      coreMesh.position.set(-0.1, 1.9, 0.3);
-      const eyeR = new THREE.Mesh(monsterEyeGeo, coreMat);
-      eyeR.position.set(0.1, 1.9, 0.3);
-      g.add(poolRing, torso, head, armL, armR, coreMesh, eyeR);
-    } else {
-      // vine_hanged: suspended from overhead branches, descends silently
-      coreMat = mats.makeMat({
-        color: 0xffe27a,
-        emissive: 0xc98a22,
-        emissiveIntensity: 1.25,
-      });
-      const rope = new THREE.Mesh(trackGeo(new THREE.CylinderGeometry(0.06, 0.08, 4.4, 5)), mats.willowRootMat);
-      rope.position.y = 4.15;
-      const body = new THREE.Mesh(trackGeo(new THREE.CylinderGeometry(0.24, 0.18, 1.45, 6)), mats.willowRootMat);
-      body.position.y = 1.25;
-      const vineShroud = new THREE.Mesh(trackGeo(new THREE.ConeGeometry(0.52, 1.3, 6)), mats.willowVineMat);
-      vineShroud.position.y = 1.3;
-      const head = new THREE.Mesh(trackGeo(new THREE.DodecahedronGeometry(0.26, 0)), mats.paleSkinMat);
-      head.position.set(0, 2.08, 0.08);
-      head.rotation.z = 0.25;
-      coreMesh = new THREE.Mesh(monsterEyeGeo, coreMat);
-      coreMesh.position.set(-0.08, 2.08, 0.31);
-      const eyeR = new THREE.Mesh(monsterEyeGeo, coreMat);
-      eyeR.position.set(0.08, 2.08, 0.31);
-      g.add(rope, body, vineShroud, head, coreMesh, eyeR);
-    }
-
-    const gy = groundHeightAt(cfg.x, cfg.z);
-    g.position.set(cfg.x, gy, cfg.z);
-    g.visible = false;
-    root.add(g);
-
-    monsters.push({
-      sim: createMonsterSimState(cfg.id, cfg.archetype, cfg.x, cfg.z),
-      group: g,
-      coreMesh,
-      coreMat,
-      headGroup,
-      disguiseGroup,
-      wingMeshes,
-      phase: idx * 0.9,
-    });
+  const monsters: NightMonsterVisual[] = buildNightMonsters({
+    mats,
+    trackGeo,
+    trackMat,
+    trackTex: (t) => {
+      textures.push(t);
+      return t;
+    },
   });
+  monsters.forEach((m) => root.add(m.group));
 
   // 11B. Reusable Dropped Packed Parcel (when Fadas-Gralha knock down a packed box)
   const droppedParcelGroup = new THREE.Group();
@@ -2999,6 +2684,8 @@ export function buildWorld(mats: Ps1MaterialSet): WorldRefs {
     moonHaloMesh,
     syncCelestialSprites,
     cabinLight,
+    cabinLights: cabinDecor.cabinLights,
+    cabinDecor,
     firefliesPoints,
     firefliesUniforms,
     ambientLights,

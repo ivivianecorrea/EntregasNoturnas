@@ -1,25 +1,20 @@
 import React from 'react';
 import type { AuthAccountSummary } from '../game/cloudSave';
 import { DIFFICULTY_ORDER, DIFFICULTY_PROFILES } from '../game/difficulty';
-import { INPUT_MODE_LABELS, INPUT_MODE_ORDER } from '../game/inputMode';
-import type { ActiveControlMode, DifficultyId, InputModePreference } from '../game/types';
-import { PixelTrophyIcon } from './PixelBadgeIcon';
+import type { ActiveControlMode, DifficultyId } from '../game/types';
+import { PixelGearIcon } from './PixelGearIcon';
 
 interface TitleScreenProps {
   bestScore: number;
   difficulty: DifficultyId;
-  inputModePreference: InputModePreference;
   activeControlMode: ActiveControlMode;
   authReady: boolean;
   account: AuthAccountSummary | null;
   savedRunDay: number | null;
-  unlockedBadgeCount: number;
-  totalBadgeCount: number;
   onChangeDifficulty: (difficulty: DifficultyId) => void;
-  onChangeInputMode: (mode: InputModePreference) => void;
   onContinueSaved?: () => void;
   onStart: () => void;
-  onOpenAchievements: () => void;
+  onOpenSettings: () => void;
   onOpenAuth: () => void;
   onLogout: () => void;
 }
@@ -27,18 +22,14 @@ interface TitleScreenProps {
 export const TitleScreen: React.FC<TitleScreenProps> = ({
   bestScore,
   difficulty,
-  inputModePreference,
   activeControlMode,
   authReady,
   account,
   savedRunDay,
-  unlockedBadgeCount,
-  totalBadgeCount,
   onChangeDifficulty,
-  onChangeInputMode,
   onContinueSaved,
   onStart,
-  onOpenAchievements,
+  onOpenSettings,
   onOpenAuth,
   onLogout,
 }) => {
@@ -52,39 +43,54 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
           <h1 className="text-2xl font-bold tracking-wider text-white sm:text-4xl">
             ENTREGAS NOTURNAS
           </h1>
-          <div className="ps1-wood-box mt-3 flex flex-wrap items-center justify-between gap-2 px-3 py-2 text-xs sm:text-sm">
-            <span className="truncate font-bold text-white">
-              {!authReady
-                ? 'A verificar sessão...'
-                : account
-                ? `Conta: ${account.displayName}`
-                : 'Modo Convidado (Local)'}
-            </span>
-            {authReady && (
-              account ? (
-                <button
-                  type="button"
-                  onClick={(e) => {
-                    e.currentTarget.blur();
-                    onLogout();
-                  }}
-                  className="ps1-wood-btn cursor-pointer px-2.5 py-1 text-xs font-bold text-[#ffd966]"
-                >
-                  Sair
-                </button>
-              ) : (
-                <button
-                  type="button"
-                  onClick={(e) => {
-                    e.currentTarget.blur();
-                    onOpenAuth();
-                  }}
-                  className="ps1-wood-btn cursor-pointer px-2.5 py-1 text-xs font-bold text-[#ffd966]"
-                >
-                  Entrar / Registar
-                </button>
-              )
-            )}
+          <div className="mt-3 flex flex-wrap items-stretch gap-2.5">
+            <div className="ps1-wood-box flex min-w-[210px] flex-1 flex-wrap items-center justify-between gap-2 px-3 py-2 text-xs sm:text-sm">
+              <span className="truncate font-bold text-white">
+                {!authReady
+                  ? 'A verificar sessão...'
+                  : account
+                  ? `Conta: ${account.displayName}`
+                  : 'Modo Convidado (Local)'}
+              </span>
+              {authReady && (
+                account ? (
+                  <button
+                    type="button"
+                    onClick={(e) => {
+                      e.currentTarget.blur();
+                      onLogout();
+                    }}
+                    className="ps1-wood-btn cursor-pointer px-2.5 py-1 text-xs font-bold text-[#ffd966]"
+                  >
+                    Sair
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={(e) => {
+                      e.currentTarget.blur();
+                      onOpenAuth();
+                    }}
+                    className="ps1-wood-btn cursor-pointer px-2.5 py-1 text-xs font-bold text-[#ffd966]"
+                  >
+                    Entrar / Registar
+                  </button>
+                )
+              )}
+            </div>
+
+            <button
+              type="button"
+              onClick={(e) => {
+                e.currentTarget.blur();
+                onOpenSettings();
+              }}
+              aria-label="Configurações"
+              className="ps1-wood-btn inline-flex shrink-0 cursor-pointer items-center justify-center gap-2 whitespace-nowrap px-3.5 py-2 text-xs font-bold text-white sm:text-sm"
+            >
+              <PixelGearIcon size={18} />
+              <span>Configurações</span>
+            </button>
           </div>
         </div>
 
@@ -93,7 +99,7 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
           com a libélula gigante pela floresta noturna até as vilas do vale.
         </p>
 
-        <div className="mb-4 sm:mb-5">
+        <div className="mb-5 sm:mb-6">
           <div className="mb-2 text-sm font-bold text-white sm:text-base">
             Dificuldade
           </div>
@@ -129,42 +135,7 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
           </div>
         </div>
 
-        <div className="mb-5 sm:mb-6">
-          <div className="mb-2 flex items-center justify-between gap-2 text-sm font-bold text-white sm:text-base">
-            <span>Controles</span>
-            <span className="text-xs font-normal text-white/90 sm:text-sm">
-              Ativo: {activeControlMode === 'touch' ? 'Toque (Touch)' : 'Teclado e Mouse (PC)'}
-            </span>
-          </div>
-          <div
-            className="grid grid-cols-3 gap-2.5"
-            role="group"
-            aria-label="Modo de controlos"
-          >
-            {INPUT_MODE_ORDER.map((mode) => {
-              const selected = inputModePreference === mode;
-              return (
-                <button
-                  key={mode}
-                  type="button"
-                  aria-pressed={selected}
-                  onClick={(e) => {
-                    e.currentTarget.blur();
-                    onChangeInputMode(mode);
-                  }}
-                  className={`${
-                    selected ? 'ps1-wood-btn-selected' : 'ps1-wood-btn'
-                  } cursor-pointer px-2.5 py-2 text-sm font-bold text-white sm:px-3 sm:text-base`}
-                >
-                  {selected ? '> ' : ''}
-                  {INPUT_MODE_LABELS[mode]}
-                </button>
-              );
-            })}
-          </div>
-        </div>
-
-        <div className="flex flex-wrap items-center gap-4 sm:gap-5">
+        <div className="flex flex-wrap items-center gap-3.5 sm:gap-4">
           {savedRunDay !== null && onContinueSaved ? (
             <>
               <button
@@ -203,20 +174,6 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
             </button>
           )}
 
-          <button
-            type="button"
-            onClick={(e) => {
-              e.currentTarget.blur();
-              onOpenAchievements();
-            }}
-            className="ps1-wood-btn inline-flex shrink-0 cursor-pointer items-center gap-2 whitespace-nowrap px-3.5 py-2.5 text-sm font-bold text-[#ffd966] sm:text-base"
-          >
-            <PixelTrophyIcon size={18} gold={unlockedBadgeCount > 0} />
-            <span>
-              Distintivos ({unlockedBadgeCount}/{totalBadgeCount})
-            </span>
-          </button>
-
           {bestScore > 0 && (
             <span className="text-sm font-bold text-white sm:text-lg">
               Recorde: {bestScore} pts
@@ -233,3 +190,4 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
     </div>
   );
 };
+

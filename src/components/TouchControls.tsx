@@ -42,7 +42,12 @@ export const TouchControls: React.FC<TouchControlsProps> = ({
     hud.activeOverlay !== 'none' ||
     hud.backpackOpen;
 
-  if (hud.mode !== 'playing' || hud.activeControlMode !== 'touch' || modalOpen) {
+  if (
+    hud.mode !== 'playing' ||
+    hud.wakeCutscene.active ||
+    hud.activeControlMode !== 'touch' ||
+    modalOpen
+  ) {
     return null;
   }
 

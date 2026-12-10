@@ -156,6 +156,9 @@ export function createStaticColliders(): AabbCollider[] {
     { minX: -3.7, maxX: -1.35, minZ: 3.2, maxZ: 3.7, maxY: 4.0 },
     // Cabin front-right wall
     { minX: 1.35, maxX: 3.7, minZ: 3.2, maxZ: 3.7, maxY: 4.0 },
+    // Cabin doorway side-frame trims (leave clear 1.60m hinged door opening x in [-0.80, +0.80])
+    { minX: -1.38, maxX: -0.8, minZ: 3.24, maxZ: 3.66, maxY: 4.0 },
+    { minX: 0.8, maxX: 1.38, minZ: 3.24, maxZ: 3.66, maxY: 4.0 },
     // Interior workbench (left-back)
     { minX: -3.1, maxX: -1.5, minZ: -2.9, maxZ: -1.7, maxY: 1.2 },
     // Interior potion shelf (left wall between cauldron and bed)
@@ -175,6 +178,20 @@ export function createStaticColliders(): AabbCollider[] {
   addModularTownBlockColliders(colliders, TOWN_C.x, TOWN_C.z);
 
   return colliders;
+}
+
+export function createCabinDoorCollider(): AabbCollider {
+  return {
+    minX: -0.85,
+    maxX: 0.85,
+    minZ: 3.26,
+    maxZ: 3.64,
+    maxY: 4.0,
+  };
+}
+
+export function syncCabinDoorCollider(collider: AabbCollider, openProgress: number): void {
+  collider.maxY = openProgress >= 0.65 ? -10 : 4.0;
 }
 
 export function resolveHorizontalCollision(

@@ -1,11 +1,11 @@
 import React, { useEffect, useRef, useState } from 'react';
 import {
+  formatDayDeliveriesHudLine,
   getDeliveryHudStatus,
   getFirstDeliveryTutorialStep,
   INGREDIENT_NAMES,
   POTION_NAMES,
 } from '../game/alchemy';
-import type { AuthAccountSummary } from '../game/cloudSave';
 import { adaptControlPromptText } from '../game/inputMode';
 import type { HudSnapshot } from '../game/types';
 import { PixelBadgeIcon, PixelTrophyIcon } from './PixelBadgeIcon';
@@ -15,10 +15,7 @@ import { PixelShopItemIcon } from './PixelShopItemIcon';
 
 interface GameHudProps {
   hud: HudSnapshot;
-  account: AuthAccountSummary | null;
-  onOpenAuthModal: () => void;
   onOpenAchievements: () => void;
-  onLogout: () => void;
   onTogglePause: () => void;
   onToggleMute: () => void;
   onToggleHeadBob: () => void;
@@ -34,6 +31,7 @@ interface GameHudProps {
   onUseHotTea: () => void;
   onToggleRaincoat: () => void;
   onRequestLock: () => void;
+  onSkipWakeCutscene: () => void;
 }
 
 type StatBarTone = 'health' | 'stamina' | 'oil';
@@ -173,79 +171,27 @@ const PixelHealingFlaskFpp: React.FC = () => (
   </div>
 );
 
-const PixelGearIcon: React.FC = () => (
+const PixelPauseIcon: React.FC = () => (
   <svg
-    width={26}
-    height={26}
+    width={24}
+    height={24}
     viewBox="0 0 16 16"
     shapeRendering="crispEdges"
     className="block drop-shadow-[2px_2px_0px_#000000]"
     aria-hidden="true"
   >
     {/* Dark pixel outline */}
-    <rect x="6" y="1" width="4" height="14" fill="#000000" />
-    <rect x="1" y="6" width="14" height="4" fill="#000000" />
-    <rect x="3" y="3" width="10" height="10" fill="#000000" />
-    {/* Crisp white pixel gear teeth & ring */}
-    <rect x="7" y="1" width="2" height="2" fill="#ffffff" />
-    <rect x="7" y="13" width="2" height="2" fill="#ffffff" />
-    <rect x="1" y="7" width="2" height="2" fill="#ffffff" />
-    <rect x="13" y="7" width="2" height="2" fill="#ffffff" />
-    <rect x="3" y="3" width="2" height="2" fill="#ffffff" />
-    <rect x="11" y="3" width="2" height="2" fill="#ffffff" />
-    <rect x="3" y="11" width="2" height="2" fill="#ffffff" />
-    <rect x="11" y="11" width="2" height="2" fill="#ffffff" />
-    <rect x="4" y="4" width="8" height="8" fill="#ffffff" />
-    <rect x="3" y="6" width="10" height="4" fill="#ffffff" />
-    <rect x="6" y="3" width="4" height="10" fill="#ffffff" />
-    {/* Inner axle hole */}
-    <rect x="6" y="6" width="4" height="4" fill="#000000" />
-    <rect x="7" y="7" width="2" height="2" fill="#ffffff" opacity="0.25" />
-  </svg>
-);
-
-const PixelLogoutIcon: React.FC = () => (
-  <svg
-    width={18}
-    height={18}
-    viewBox="0 0 16 16"
-    shapeRendering="crispEdges"
-    className="block drop-shadow-[2px_2px_0px_#000000]"
-    aria-hidden="true"
-  >
-    {/* Door frame */}
-    <rect x="2" y="2" width="7" height="12" fill="#000000" />
-    <rect x="3" y="3" width="5" height="10" fill="#ffffff" />
-    <rect x="4" y="4" width="3" height="8" fill="#1a1009" />
-    {/* Exit arrow */}
-    <rect x="8" y="7" width="5" height="2" fill="#ffd966" />
-    <rect x="11" y="5" width="2" height="6" fill="#ffd966" />
-    <rect x="13" y="6" width="2" height="4" fill="#ffd966" />
-  </svg>
-);
-
-const PixelUserIcon: React.FC = () => (
-  <svg
-    width={18}
-    height={18}
-    viewBox="0 0 16 16"
-    shapeRendering="crispEdges"
-    className="block drop-shadow-[2px_2px_0px_#000000]"
-    aria-hidden="true"
-  >
-    <rect x="5" y="2" width="6" height="6" fill="#000000" />
-    <rect x="6" y="3" width="4" height="4" fill="#ffd966" />
-    <rect x="3" y="9" width="10" height="5" fill="#000000" />
-    <rect x="4" y="10" width="8" height="3" fill="#ffd966" />
+    <rect x="3" y="2" width="4" height="12" fill="#000000" />
+    <rect x="9" y="2" width="4" height="12" fill="#000000" />
+    {/* Crisp white pixel pause bars */}
+    <rect x="4" y="3" width="2" height="10" fill="#ffffff" />
+    <rect x="10" y="3" width="2" height="10" fill="#ffffff" />
   </svg>
 );
 
 export const GameHud: React.FC<GameHudProps> = ({
   hud,
-  account,
-  onOpenAuthModal,
   onOpenAchievements,
-  onLogout,
   onTogglePause,
   onToggleOverlay,
   onToggleWateringCan,
@@ -259,6 +205,7 @@ export const GameHud: React.FC<GameHudProps> = ({
   onUseHotTea,
   onToggleRaincoat,
   onRequestLock,
+  onSkipWakeCutscene,
 }) => {
   const totalPackedBoxes = Object.values(hud.packedBoxes).reduce((a, b) => a + b, 0);
   const totalLoosePotions = (Object.values(hud.craftedPotions) as number[]).reduce(
@@ -318,6 +265,104 @@ export const GameHud: React.FC<GameHudProps> = ({
   const staminaPct = Math.max(0, Math.min(100, (hud.stamina / Math.max(1, hud.maxStamina)) * 100));
   const oilRatio = Math.max(0, Math.min(1, hud.lanternOil / Math.max(1, hud.maxLanternOil)));
   const oilPct = Math.round(oilRatio * 100);
+
+  if (hud.wakeCutscene.active) {
+    const {
+      phase,
+      eyelidOpen,
+      wakeLightBoost,
+      fadeInAlpha,
+      breathingOffset,
+    } = hud.wakeCutscene;
+    const steppedOpen = Math.round(Math.max(0, Math.min(1, eyelidOpen)) * 20) / 20;
+    const isSleeping = phase === 'sleeping';
+    const shutterHeightPct = isSleeping
+      ? 50
+      : Math.round((1 - steppedOpen) * 50 * 10) / 10;
+    const closedMaskOpacity = isSleeping
+      ? Math.round((0.88 - breathingOffset * 0.1) * 100) / 100
+      : Math.round((1 - steppedOpen) * 0.78 * 100) / 100;
+    const glowOpacity =
+      Math.round(Math.max(0, Math.min(1, wakeLightBoost)) * 0.36 * 100) / 100;
+    const veilOpacity =
+      Math.round(Math.max(0, Math.min(1, fadeInAlpha)) * 100) / 100;
+
+    return (
+      <div
+        className="pointer-events-auto fixed inset-0 z-20 flex cursor-pointer flex-col justify-between select-none"
+        role="button"
+        tabIndex={0}
+        aria-label="Pular cena inicial"
+        onClick={(e) => {
+          e.stopPropagation();
+          onSkipWakeCutscene();
+        }}
+        onKeyDown={(e) => {
+          if (e.code === 'Space' || e.code === 'Enter' || e.code === 'KeyE') {
+            e.preventDefault();
+            onSkipWakeCutscene();
+          }
+        }}
+      >
+        {/* Top & bottom first-person PS1 pixel-art eyelid shutters */}
+        <div
+          className="pointer-events-none fixed inset-x-0 top-0 z-20 border-b-2 border-[#2a170b] bg-[#0b0603]"
+          style={{ height: `${shutterHeightPct}%` }}
+          aria-hidden="true"
+        />
+        <div
+          className="pointer-events-none fixed inset-x-0 bottom-0 z-20 border-t-2 border-[#2a170b] bg-[#0b0603]"
+          style={{ height: `${shutterHeightPct}%` }}
+          aria-hidden="true"
+        />
+
+        {/* Subtle closed-eyelid / blink shadow + calm breathing glow while sleeping */}
+        {closedMaskOpacity > 0.01 && (
+          <div
+            className="pointer-events-none fixed inset-0 z-10"
+            style={{
+              opacity: closedMaskOpacity,
+              background: isSleeping
+                ? 'radial-gradient(ellipse at center, rgba(46, 26, 12, 0.92) 0%, rgba(11, 6, 3, 0.98) 72%)'
+                : '#0b0603',
+            }}
+            aria-hidden="true"
+          />
+        )}
+
+        {/* Warm daylight entering as the player blinks twice and wakes up */}
+        {glowOpacity > 0.01 && (
+          <div
+            className="pointer-events-none fixed inset-0 z-10"
+            style={{
+              opacity: glowOpacity,
+              background:
+                'radial-gradient(ellipse at center, rgba(255, 224, 148, 0.72) 0%, rgba(255, 184, 88, 0.24) 55%, rgba(18, 11, 6, 0) 85%)',
+            }}
+            aria-hidden="true"
+          />
+        )}
+
+        {/* Initial fade-in from title screen */}
+        {veilOpacity > 0.01 && (
+          <div
+            className="pointer-events-none fixed inset-0 z-30 bg-[#0b0603]"
+            style={{ opacity: veilOpacity }}
+            aria-hidden="true"
+          />
+        )}
+
+        <div />
+
+        {/* Unobtrusive pixel-art skip prompt */}
+        <div className="relative z-30 mb-6 flex justify-center px-4 sm:mb-8">
+          <span className="ps1-hud-text text-sm font-bold tracking-wide text-white/95 sm:text-base">
+            {isTouch ? 'Toque na tela para pular' : '[Espaço / E] Pular'}
+          </span>
+        </div>
+      </div>
+    );
+  }
 
   return (
     <div className="pointer-events-none fixed inset-0 z-10 flex flex-col justify-between p-4 sm:p-6">
@@ -393,9 +438,9 @@ export const GameHud: React.FC<GameHudProps> = ({
 
       {/* TOP BAR (Totally Transparent, White Text + Hard Black Shadow) */}
       <div className="flex items-start justify-between gap-6">
-        {/* Top-Left: Time Cycle, Day & Quick Delivery Status */}
-        <div className="ps1-hud-text flex max-w-xs flex-col gap-3 lg:max-w-sm">
-          <div className="flex flex-col gap-1.5">
+        {/* Top-Left: Time Cycle, Day & Active Contract Status */}
+        <div className="ps1-hud-text flex max-w-sm flex-col gap-2.5 lg:max-w-md">
+          <div className="flex flex-col gap-1">
             <div className="flex items-center gap-2 text-xl font-bold leading-normal">
               <PixelCelestialIcon hourFloat={hud.hourFloat} day={hud.day} />
               <span>
@@ -403,17 +448,21 @@ export const GameHud: React.FC<GameHudProps> = ({
               </span>
             </div>
             <div className="text-base leading-normal">
-              Dia {hud.day} · {hud.isMounted ? `Em Voo (${hud.altitude}m)` : 'A Pé'}
+              {formatDayDeliveriesHudLine(hud.day, hud.completedDeliveriesCount)}
             </div>
           </div>
-          <div className="flex flex-col gap-2">
-            <div className="text-lg font-bold leading-normal">
-              {deliveryHud.contractLine}
+          {activeContract && deliveryHud.contractLine && (
+            <div className="flex flex-col gap-1">
+              <div className="text-lg font-bold leading-normal">
+                {deliveryHud.contractLine}
+              </div>
+              {deliveryHud.stepLine && (
+                <div className="text-base leading-snug">
+                  {deliveryHud.stepLine}
+                </div>
+              )}
             </div>
-            <div className="text-base leading-relaxed">
-              {deliveryHud.stepLine}
-            </div>
-          </div>
+          )}
           {(hud.inCrossroadsFog || hud.onSafeShortcut || hud.nightEscalation > 0.1 || hud.weatherState !== 'clear') && (
             <div className="text-base leading-relaxed">
               {hud.onSafeShortcut
@@ -453,46 +502,14 @@ export const GameHud: React.FC<GameHudProps> = ({
           ) : null}
         </div>
 
-        {/* Top-Right: Logout / Account Button beside Pixel Gear Settings Button + Bark Coins */}
+        {/* Top-Right: Conquistas + Pause Button + Bark Coins (Login & Title Settings stay exclusive to Title Screen) */}
         <div className="pointer-events-auto flex flex-col items-end gap-1.5">
           <div className="flex items-center gap-2.5">
-            {account ? (
-              <button
-                type="button"
-                tabIndex={-1}
-                title={`Sair da conta (${account.displayName})`}
-                aria-label="Sair da conta"
-                onClick={(e) => {
-                  e.currentTarget.blur();
-                  onLogout();
-                }}
-                className="ps1-hud-btn flex cursor-pointer items-center gap-1.5 px-1.5 py-0.5 text-sm font-bold text-white hover:scale-105"
-              >
-                <PixelLogoutIcon />
-                <span>Sair</span>
-              </button>
-            ) : (
-              <button
-                type="button"
-                tabIndex={-1}
-                title="Entrar / Registar conta"
-                aria-label="Entrar na conta"
-                onClick={(e) => {
-                  e.currentTarget.blur();
-                  onOpenAuthModal();
-                }}
-                className="ps1-hud-btn flex cursor-pointer items-center gap-1.5 px-1.5 py-0.5 text-sm font-bold text-[#ffd966] hover:scale-105"
-              >
-                <PixelUserIcon />
-                <span>Entrar</span>
-              </button>
-            )}
-
             <button
               type="button"
               tabIndex={-1}
-              title={`Conquistas e Distintivos (${hud.achievements.unlockedIds.length}/12)`}
-              aria-label="Conquistas e Distintivos"
+              title={`Conquistas (${hud.achievements.unlockedIds.length}/12)`}
+              aria-label="Conquistas"
               onClick={(e) => {
                 e.currentTarget.blur();
                 onOpenAchievements();
@@ -509,15 +526,15 @@ export const GameHud: React.FC<GameHudProps> = ({
             <button
               type="button"
               tabIndex={-1}
-              title={isTouch ? 'Configurações' : 'Configurações [Esc / P]'}
-              aria-label="Configurações"
+              title={isTouch ? 'Pausar' : 'Pausar [Esc / P]'}
+              aria-label="Pausar"
               onClick={(e) => {
                 e.currentTarget.blur();
                 onTogglePause();
               }}
               className="ps1-hud-btn flex cursor-pointer items-center justify-center p-0.5 hover:scale-105"
             >
-              <PixelGearIcon />
+              <PixelPauseIcon />
             </button>
           </div>
 
@@ -612,7 +629,7 @@ export const GameHud: React.FC<GameHudProps> = ({
             </div>
             <div className="min-w-0">
               <div className="text-xs font-bold uppercase tracking-wider text-[#ffd966]">
-                Distintivo Desbloqueado
+                Conquista Desbloqueada
               </div>
               <div className="truncate text-sm font-bold text-white">
                 {hud.recentBadgeUnlock.title}

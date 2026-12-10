@@ -53,6 +53,7 @@ import {
   CAMERA_NEAR_PLANE,
   canSafelyDismount,
   computeMountedDragonflyPose,
+  createCabinDoorCollider,
   createStaticColliders,
   floorHeightAt,
   groundHeightAt,
@@ -63,6 +64,7 @@ import {
   resolveHorizontalCollision,
   sanitizeMountedTakeoffState,
   stepPlayerMovement,
+  syncCabinDoorCollider,
   WALK_SPEED,
   type PlayerBodyState,
 } from './physics';
@@ -184,6 +186,16 @@ import {
   type AchievementAccountState,
   type AchievementStats,
 } from './achievements';
+import {
+  createInactiveWakeCutsceneHud,
+  createInitialWakeCutsceneState,
+  evaluateWakeCutscenePose,
+  stepWakeCutscene,
+  WAKE_STAND_POS,
+  type WakeCutsceneHudState,
+  type WakeCutsceneState,
+} from './wakeCutscene';
+import { animateNightMonsterVisual } from './monsterBuilder';
 import { buildWorld } from './worldBuilder';
 
 const BEST_SCORE_KEY = 'vespera_best_score_v1';
@@ -278,9 +290,16 @@ export class VesperaEngine {
   private activeDragMonsterName: string | null = null;
   private droppedBoxTownId: TownId | null = null;
 
-  private colliders = [...createStaticColliders(), ...this.world.treeColliders];
+  private cabinDoorCollider = createCabinDoorCollider();
+  private colliders = [
+    ...createStaticColliders(),
+    ...this.world.treeColliders,
+    this.cabinDoorCollider,
+  ];
   private mode: GameMode = 'title';
   private outcome: GameOutcome = 'none';
+  private wakeCutscene: WakeCutsceneState = createInitialWakeCutsceneState();
+  private wakeCutsceneHud: WakeCutsceneHudState = createInactiveWakeCutsceneHud();
   private activeStation: ActiveStationModal = 'none';
   private activeBedId: string | null = null;
   private activeDialogue: ActiveDialogue | null = null;
@@ -460,6 +479,8 @@ export class VesperaEngine {
   private hitstopTimer = 0;
   private activePrompt: { label: string; hint: string; available: boolean } | null = null;
   private activeInteractable: InteractableInfo | null = null;
+  private cabinLampOn = true;
+  private cabinLampBrightness = 1;
   private highlightedShelfSlot: number | null = null;
   private activeShelfTarget: {
     kind: 'place' | 'take';
@@ -470,6 +491,7 @@ export class VesperaEngine {
   private readonly raycaster = new THREE.Raycaster();
   private readonly groundRaycaster = new THREE.Raycaster();
   private readonly _ndcCenter = new THREE.Vector2(0, 0);
+  private readonly _tapNdc = new THREE.Vector2();
   private readonly _v1 = new THREE.Vector3();
   private readonly _v2 = new THREE.Vector3();
   private readonly _forward = new THREE.Vector3();
@@ -712,17 +734,21 @@ export class VesperaEngine {
     this.tutorialReturnedToCabin = false;
     this.tutorialRewardGranted = false;
     this.gardenBeds = createInitialGardenBeds();
+    this.cabinLampOn = true;
+    this.cabinLampBrightness = 1;
+    this.world.cabinDecor.setDoorOpenImmediate(false);
+    syncCabinDoorCollider(this.cabinDoorCollider, 0);
     this.resetForNewDay(false, false);
+    this.placeBodyBesideBed();
     this.captureDayStartSnapshot();
+    this.startWakeCutscene();
     this.setMode('playing');
     this.audio.startAmbience();
     this.notifyProgressChanged(true);
-    this.showToast(
-      'Início da Tarde: colete ingredientes, cuide dos canteiros e descanse na cama ao anoitecer para aceitar pedidos.'
-    );
   }
 
   public startNextDay() {
+    this.cancelWakeCutscene();
     const gotTutorialReward = this.tutorialRewardGranted;
     this.tutorialRewardGranted = false;
     this.day += 1;
@@ -770,6 +796,7 @@ export class VesperaEngine {
   }
 
   public restartCurrentDay() {
+    this.cancelWakeCutscene();
     if (!this.dayStartSnapshot) {
       this.startNewGame();
       return;
@@ -1028,7 +1055,13 @@ export class VesperaEngine {
   }
 
   public toggleOverlay(overlay: 'list' | 'map' | 'backpack') {
-    if (this.mode !== 'playing' || this.activeStation !== 'none' || this.activeDialogue !== null) return;
+    if (
+      this.mode !== 'playing' ||
+      this.wakeCutscene.active ||
+      this.activeStation !== 'none' ||
+      this.activeDialogue !== null
+    )
+      return;
     if (overlay === 'backpack') {
       this.toggleBackpack3D();
       return;
@@ -1136,7 +1169,13 @@ export class VesperaEngine {
   }
 
   public toggleBackpack3D() {
-    if (this.mode !== 'playing' || this.activeStation !== 'none' || this.activeDialogue !== null) return;
+    if (
+      this.mode !== 'playing' ||
+      this.wakeCutscene.active ||
+      this.activeStation !== 'none' ||
+      this.activeDialogue !== null
+    )
+      return;
     if (this.backpackPhase === 'opening' || this.backpackPhase === 'open') {
       this.closeBackpack3D();
       return;
@@ -2343,6 +2382,7 @@ export class VesperaEngine {
     raw: SerializableGameProgress,
     options?: { enterGame?: boolean; toast?: string }
   ) {
+    this.cancelWakeCutscene();
     const snap = sanitizeSerializableProgress(raw);
     if (!snap) return;
 
@@ -2429,11 +2469,13 @@ export class VesperaEngine {
   }
 
   public returnToTitle() {
+    this.cancelWakeCutscene();
     this.notifyProgressChanged(true);
     this.setMode('title');
   }
 
   public togglePause() {
+    if (this.wakeCutscene.active) return;
     if (this.activeOverlay !== 'none') {
       this.closeOverlay();
       return;
@@ -2536,6 +2578,10 @@ export class VesperaEngine {
 
   public triggerPrimaryAction() {
     if (this.mode !== 'playing') return;
+    if (this.wakeCutscene.active) {
+      this.skipWakeCutscene();
+      return;
+    }
     if (this.isBeingDragged) {
       this.struggleJustPressed = true;
     } else {
@@ -2544,7 +2590,7 @@ export class VesperaEngine {
   }
 
   public triggerSecondaryLanternOrEmptyAction() {
-    if (this.mode !== 'playing') return;
+    if (this.mode !== 'playing' || this.wakeCutscene.active) return;
     if (
       !this.body.isMounted &&
       this.activeInteractable?.kind === 'cauldron' &&
@@ -2682,6 +2728,7 @@ export class VesperaEngine {
   public requestPointerLock() {
     if (
       this.mode !== 'playing' ||
+      this.wakeCutscene.active ||
       this.activeStation !== 'none' ||
       this.activeDialogue !== null ||
       this.activeOverlay !== 'none' ||
@@ -2768,6 +2815,14 @@ export class VesperaEngine {
       if (code === 'Enter' || code === 'Space') {
         e.preventDefault();
         this.startNewGame();
+      }
+      return;
+    }
+
+    if (this.mode === 'playing' && this.wakeCutscene.active) {
+      if (!e.repeat && (code === 'Space' || code === 'KeyE' || code === 'Enter' || code === 'Escape')) {
+        e.preventDefault();
+        this.skipWakeCutscene();
       }
       return;
     }
@@ -2928,6 +2983,11 @@ export class VesperaEngine {
     e.preventDefault();
     this.audio.startAmbience();
 
+    if (this.wakeCutscene.active) {
+      this.skipWakeCutscene();
+      return;
+    }
+
     const touch = e.changedTouches[0];
     if (!touch) return;
 
@@ -2997,6 +3057,12 @@ export class VesperaEngine {
           this.updateBackpackNdcFromClient(t.clientX, t.clientY);
           this.updateBackpackHover();
           this.handleBackpackClickSelection();
+        } else if (
+          this.backpackPhase === 'closed' &&
+          !this.lookTouchMoved &&
+          !this.wakeCutscene.active
+        ) {
+          this.tryDirectTapOnCabinProp(t.clientX, t.clientY);
         }
         this.activeLookTouchId = null;
         break;
@@ -3023,9 +3089,25 @@ export class VesperaEngine {
       return;
     }
     this.audio.startAmbience();
+    if (this.wakeCutscene.active) {
+      if (e.button === 0) {
+        e.preventDefault();
+        this.skipWakeCutscene();
+      }
+      return;
+    }
     if (e.button === 2) {
       e.preventDefault();
       this.toggleLanternMode();
+      return;
+    }
+    if (
+      e.button === 0 &&
+      (this.activeInteractable?.kind === 'lamp_cord' ||
+        this.activeInteractable?.kind === 'window_curtain' ||
+        this.activeInteractable?.kind === 'cabin_door')
+    ) {
+      this.handleInteract();
       return;
     }
     this.isDraggingLook = true;
@@ -3096,9 +3178,9 @@ export class VesperaEngine {
     this.ps1Uniforms.uLanternIntensity.value = this.playerLanternLight.intensity;
     this.ps1Uniforms.uLanternRadius.value = this.playerLanternLight.distance;
 
-    // Inside cabin: only the central cabin ceiling light illuminates the interior (no exterior lights)
+    // Inside cabin: central ceiling lamp + warm hearth, candles & window sky bounce lights illuminate PS1 Gouraud interior
     const activeLightPool = this.isCameraInsideCabin()
-      ? [this.world.cabinLight]
+      ? this.world.cabinLights
       : this.world.ambientLights;
 
     // Sort ambient world lights by squared distance to camera so all 3 towns' low streetlamps light up smoothly
@@ -3167,6 +3249,7 @@ export class VesperaEngine {
     this.renderer.render(this.scene, this.camera);
     if (
       this.mode === 'playing' &&
+      !this.wakeCutscene.active &&
       !this.body.isMounted &&
       this.backpackPhase !== 'opening' &&
       this.backpackPhase !== 'open' &&
@@ -3267,19 +3350,48 @@ export class VesperaEngine {
     }
 
     const insideCabin = this.isCameraInsideCabin();
+    const rainVal = this.mode === 'playing' ? this.weatherState.rainIntensity : 0;
+    const targetLampBrightness = this.cabinLampOn ? 1 : 0;
+    this.cabinLampBrightness +=
+      (targetLampBrightness - this.cabinLampBrightness) * (1 - Math.exp(-6.2 * dt));
+    if (Math.abs(targetLampBrightness - this.cabinLampBrightness) < 0.004) {
+      this.cabinLampBrightness = targetLampBrightness;
+    }
+
     const cabinLighting = computeCabinLightingProfile(
       insideCabin,
       this.sunLight.intensity,
       this.hemiLight.intensity,
-      this.mode === 'playing' ? this.weatherState.rainIntensity : 0
+      rainVal,
+      true
     );
     const cabinLampFlicker = 0.96 + Math.sin(this.elapsed * 7.5) * 0.04;
-    this.world.cabinLight.intensity = cabinLighting.cabinLampIntensity * cabinLampFlicker;
+    this.world.cabinLight.intensity =
+      cabinLighting.cabinLampIntensity * this.cabinLampBrightness * cabinLampFlicker +
+      (this.wakeCutscene.active ? this.wakeCutsceneHud.wakeLightBoost * 0.85 : 0);
     this.sunLight.intensity = cabinLighting.sunIntensity;
     this.hemiLight.intensity = cabinLighting.hemiIntensity;
     if (insideCabin) {
       this.fog.near = Math.max(this.fog.near, 7.5);
     }
+
+    const nearCabin =
+      insideCabin ||
+      Math.hypot(this.camera.position.x - CABIN_CENTER.x, this.camera.position.z - CABIN_CENTER.z) < 8.5;
+    this.world.cabinDecor.updateCabinAtmosphere({
+      dt,
+      elapsed: this.elapsed,
+      hourFloat: this.hourFloat,
+      rainIntensity: rainVal,
+      lightningFlash: flash,
+      isInCabin: nearCabin,
+      lampBrightness: this.cabinLampBrightness,
+      cauldronActive: this.cauldronIngredients.length > 0,
+    });
+    syncCabinDoorCollider(
+      this.cabinDoorCollider,
+      this.world.cabinDecor.getDoorOpenProgress()
+    );
 
     const starMat = this.world.starsPoints.material as THREE.PointsMaterial;
     starMat.opacity = atmo.starAlpha * Math.max(0.08, 1 - this.weatherState.rainIntensity * 0.92);
@@ -3410,7 +3522,199 @@ export class VesperaEngine {
     this.particleGeo.attributes.position.needsUpdate = true;
   }
 
+  private placeBodyBesideBed() {
+    this.body = {
+      x: WAKE_STAND_POS.x,
+      y: floorHeightAt(WAKE_STAND_POS.x, WAKE_STAND_POS.z),
+      z: WAKE_STAND_POS.z,
+      vx: 0,
+      vy: 0,
+      vz: 0,
+      yaw: WAKE_STAND_POS.yaw,
+      pitch: WAKE_STAND_POS.pitch,
+      grounded: true,
+      coyoteTimer: 0.1,
+      jumpBufferTimer: 0,
+      walkDistance: 0,
+      isMounted: false,
+    };
+    this.lastStepDist = 0;
+  }
+
+  private startWakeCutscene() {
+    this.wakeCutscene = {
+      active: true,
+      elapsed: 0,
+      phase: 'sleeping',
+      blinkCueCount: 0,
+      standFootstepPlayed: false,
+    };
+    this.keysHeld.clear();
+    this.jumpJustPressed = false;
+    this.interactJustPressed = false;
+    this.pendingYawDelta = 0;
+    this.pendingPitchDelta = 0;
+    this.resetTouchInputs();
+    this.isDraggingLook = false;
+    this.activePrompt = null;
+    this.toastMessage = null;
+    this.toastTimer = 0;
+    this.hudEmitTimer = 0;
+    if (document.pointerLockElement === this.renderer.domElement) {
+      document.exitPointerLock?.();
+    }
+
+    const initialPose = evaluateWakeCutscenePose(0);
+    this.camera.position.set(
+      initialPose.cameraPos.x,
+      initialPose.cameraPos.y,
+      initialPose.cameraPos.z
+    );
+    this.camera.rotation.set(
+      initialPose.cameraEuler.pitch,
+      initialPose.cameraEuler.yaw,
+      initialPose.cameraEuler.roll,
+      'YXZ'
+    );
+    this.camera.updateMatrixWorld();
+    this.wakeCutsceneHud = {
+      active: true,
+      phase: initialPose.phase,
+      eyelidOpen: initialPose.eyelidOpen,
+      wakeLightBoost: initialPose.wakeLightBoost,
+      fadeInAlpha: initialPose.fadeInAlpha,
+      breathingOffset: initialPose.breathingOffset,
+    };
+  }
+
+  private cancelWakeCutscene() {
+    this.wakeCutscene = createInitialWakeCutsceneState();
+    this.wakeCutsceneHud = createInactiveWakeCutsceneHud();
+  }
+
+  private finishWakeCutscene(skipped: boolean) {
+    this.cancelWakeCutscene();
+    this.placeBodyBesideBed();
+    this.camera.position.set(
+      this.body.x,
+      this.body.y + PLAYER_EYE_HEIGHT,
+      this.body.z
+    );
+    this.camera.rotation.set(this.body.pitch, this.body.yaw, 0, 'YXZ');
+    this.camera.updateMatrixWorld();
+
+    this.keysHeld.clear();
+    this.jumpJustPressed = false;
+    this.interactJustPressed = false;
+    this.usePotionJustPressed = false;
+    this.useOilFlaskJustPressed = false;
+    this.useSoundFlaskJustPressed = false;
+    this.useSweetJustPressed = false;
+    this.useSprintTonicJustPressed = false;
+    this.useHotTeaJustPressed = false;
+    this.pendingYawDelta = 0;
+    this.pendingPitchDelta = 0;
+    this.resetTouchInputs();
+    this.isDraggingLook = false;
+
+    if (skipped) {
+      this.audio.playFootstep('wood', 0.85);
+    }
+
+    this.showToast(
+      'Início da Tarde: colete ingredientes, cuide dos canteiros e descanse na cama ao anoitecer para aceitar pedidos.'
+    );
+    this.emitHud();
+  }
+
+  public skipWakeCutscene() {
+    if (this.mode !== 'playing' || !this.wakeCutscene.active) return;
+    this.finishWakeCutscene(true);
+  }
+
+  private stepWakeCutsceneFrame(dt: number) {
+    const step = stepWakeCutscene(this.wakeCutscene, dt);
+    if (step.finished) {
+      this.finishWakeCutscene(false);
+      return;
+    }
+
+    const pose = evaluateWakeCutscenePose(this.wakeCutscene.elapsed);
+    if (pose.blinkCountCompleted >= 1 && this.wakeCutscene.blinkCueCount === 0) {
+      this.wakeCutscene.blinkCueCount = 1;
+      this.audio.playWakeUpChime();
+    }
+    if (
+      pose.phase === 'standing' &&
+      pose.standProgress >= 0.45 &&
+      !this.wakeCutscene.standFootstepPlayed
+    ) {
+      this.wakeCutscene.standFootstepPlayed = true;
+      this.audio.playFootstep('wood', 0.85);
+    }
+
+    this.camera.position.set(pose.cameraPos.x, pose.cameraPos.y, pose.cameraPos.z);
+    this.camera.rotation.set(
+      pose.cameraEuler.pitch,
+      pose.cameraEuler.yaw,
+      pose.cameraEuler.roll,
+      'YXZ'
+    );
+    this.camera.updateMatrixWorld();
+
+    const atmo = computeAtmosphere(this.hourFloat);
+    const cabinProfile = getLanternLightProfile(
+      this.lanternMode,
+      this.lanternOil,
+      atmo.lanternWarmth,
+      true,
+      getLanternDrainMultiplier(this.upgrades),
+      this.upgrades.lanternLevel
+    );
+    this.playerLanternLight.position.set(WAKE_STAND_POS.x, 1.25, WAKE_STAND_POS.z);
+    this.playerLanternLight.distance = cabinProfile.radius;
+    this.playerLanternLight.intensity =
+      cabinProfile.intensity * (0.94 + Math.sin(this.elapsed * 7.5) * 0.04) +
+      pose.wakeLightBoost * 0.55;
+    this.playerLanternLight.color.setHex(0xffa64d);
+
+    this.camera.getWorldDirection(this._forward);
+    this._v1.set(0, 1, 0).applyQuaternion(this.camera.quaternion).normalize();
+    this.audio.updateListenerPose(
+      this.camera.position.x,
+      this.camera.position.y,
+      this.camera.position.z,
+      this._forward.x,
+      this._forward.y,
+      this._forward.z,
+      this._v1.x,
+      this._v1.y,
+      this._v1.z
+    );
+    this.audio.updateAmbience(dt, 0, false, true);
+    this.audio.silenceDragonflyFlightAudio();
+
+    this.wakeCutsceneHud = {
+      active: true,
+      phase: pose.phase,
+      eyelidOpen: pose.eyelidOpen,
+      wakeLightBoost: pose.wakeLightBoost,
+      fadeInAlpha: pose.fadeInAlpha,
+      breathingOffset: pose.breathingOffset,
+    };
+
+    this.hudEmitTimer += dt;
+    if (step.phaseChanged || this.hudEmitTimer >= 0.032) {
+      this.hudEmitTimer = 0;
+      this.emitHud();
+    }
+  }
+
   private stepGameplay(dt: number) {
+    if (this.wakeCutscene.active) {
+      this.stepWakeCutsceneFrame(dt);
+      return;
+    }
     if (
       this.activeStation !== 'none' ||
       this.activeDialogue !== null ||
@@ -3780,7 +4084,7 @@ export class VesperaEngine {
       (t) => Math.hypot(this.body.x - t.center.x, this.body.z - t.center.z) < 14.5
     );
     const nightFactor = Math.min(1, Math.max(nextAtmo.starAlpha, computeNightEscalation(this.hourFloat, 1)));
-    this.audio.updateAmbience(dt, nightFactor, !inCabin && !inTownSanctuary);
+    this.audio.updateAmbience(dt, nightFactor, !inCabin && !inTownSanctuary, inCabin);
 
     this.updateWeather(dt, isDragonflyFlightWindow(this.hourFloat), !inCabin);
 
@@ -4590,65 +4894,16 @@ export class VesperaEngine {
       dt
     );
 
-    let hoverY = 0;
-    if (m.sim.archetype === 'magpie_fairy') {
-      hoverY = 1.65 + Math.sin(m.phase * 5.2) * 0.25;
-      m.wingMeshes.forEach((w, wi) => {
-        w.rotation.z = Math.sin(m.phase * 22 + wi) * 0.45 * (wi === 0 ? -1 : 1);
-      });
-    } else if (m.sim.archetype === 'tall_big_eyes') {
-      if (m.sim.state === 'sinking') {
-        hoverY = -(1.1 - m.sim.timer) * 3.2;
-      }
-    } else if (m.sim.archetype === 'distant_silhouette') {
-      if (m.sim.state === 'sinking') {
-        hoverY = -(1.1 - m.sim.timer) * 2.8;
-      }
-    } else if (m.sim.archetype === 'peeking_gnome') {
-      if (m.sim.state === 'hiding') {
-        hoverY = -0.35;
-      }
-    } else if (m.sim.archetype === 'smooth_watcher') {
-      if (m.headGroup) {
-        m.headGroup.rotation.z = m.sim.headTilt ?? 0;
-      }
-    } else if (m.sim.archetype === 'spore_crawler') {
-      if (m.disguiseGroup) {
-        m.disguiseGroup.visible =
-          m.sim.state === 'telegraph' || m.sim.state === 'leaping' || m.sim.state === 'recover';
-      }
-      if (m.sim.state === 'leaping') {
-        hoverY = Math.sin(m.phase * 14) * 0.45 + 0.35;
-      }
-    } else if (m.sim.archetype === 'vine_hanged') {
-      hoverY = m.sim.hangHeight ?? 0.5;
-      m.group.rotation.z = Math.sin(this.elapsed * 2.2) * 0.06;
-    }
-
-    if (m.sim.state === 'dissolving') {
-      const ratio = Math.max(0.05, (m.sim.dissolveTimer ?? 0) / 1.6);
-      m.group.scale.setScalar(ratio);
-      hoverY -= (1 - ratio) * 1.6;
-    } else {
-      m.group.scale.setScalar(1);
-    }
-
-    if (m.sim.archetype !== 'vine_hanged') {
-      m.group.rotation.z = 0;
-    }
-    m.group.position.set(m.sim.x, floorHeightAt(m.sim.x, m.sim.z) + hoverY, m.sim.z);
-    m.group.rotation.y = m.sim.yaw;
-
-    if (m.sim.archetype === 'thorn_runner') {
-      m.coreMat.emissiveIntensity =
-        m.sim.state === 'telegraph' ? 4.2 + Math.sin(this.elapsed * 26) * 1.2 : m.sim.state === 'charging' ? 3.2 : 1.3;
-    } else if (m.sim.archetype === 'moss_statue' || m.sim.archetype === 'shadow_puller') {
-      m.coreMat.emissiveIntensity = m.sim.state === 'frozen' ? 0.55 : m.sim.state === 'pulling' ? 3.4 : 2.1;
-    } else if (m.sim.archetype === 'dew_tracker') {
-      m.coreMat.emissiveIntensity = m.sim.state === 'passing' ? 0.45 : 1.55;
-    } else if (m.sim.archetype === 'drowned_reflection') {
-      m.coreMat.emissiveIntensity = m.sim.state === 'pulling' ? 3.2 : 1.4;
-    }
+    const playerEyeY =
+      this.body.y + (this.body.isMounted ? PLAYER_MOUNT_EYE_HEIGHT : PLAYER_EYE_HEIGHT);
+    animateNightMonsterVisual(
+      m,
+      floorHeightAt(m.sim.x, m.sim.z),
+      this.body.x,
+      playerEyeY,
+      this.body.z,
+      this.elapsed
+    );
 
     const monsterLabel =
       m.sim.archetype === 'shadow_puller'
@@ -4905,7 +5160,8 @@ export class VesperaEngine {
       const candidate = this.world.interactables.find((it) => it.id === id);
       if (!candidate) continue;
       if (this.isInteractableSkipped(candidate)) continue;
-      if (hit.distance <= candidate.radius + 1.4) {
+      const hitReachBonus = candidate.kind === 'lamp_cord' ? 0.1 : 1.4;
+      if (hit.distance <= candidate.radius + hitReachBonus) {
         best = candidate;
         break;
       }
@@ -4958,7 +5214,8 @@ export class VesperaEngine {
         );
         const dist = this._v1.length();
         const horizDist = Math.hypot(this._v1.x, this._v1.z);
-        if (dist > item.radius + 0.5 || dist < 0.15) continue;
+        const maxConeDist = item.kind === 'lamp_cord' ? item.radius : item.radius + 0.5;
+        if (dist > maxConeDist || dist < 0.15) continue;
         this._v1.divideScalar(dist);
         const dot3d = this._forward.dot(this._v1);
         let effectiveDot = dot3d;
@@ -4972,7 +5229,8 @@ export class VesperaEngine {
             effectiveDot = Math.max(dot3d, dot2d * 0.94);
           }
         }
-        if (effectiveDot > 0.74 && effectiveDot > bestScore) {
+        const minDot = item.kind === 'lamp_cord' ? 0.84 : 0.74;
+        if (effectiveDot > minDot && effectiveDot > bestScore) {
           bestScore = effectiveDot;
           best = item;
         }
@@ -5263,6 +5521,37 @@ export class VesperaEngine {
             };
         return;
       }
+      if (best.kind === 'lamp_cord') {
+        this.activePrompt = {
+          label: best.label,
+          hint: this.cabinLampOn
+            ? '[E] Puxar Cordão (Apagar Luminária)'
+            : '[E] Puxar Cordão (Acender Luminária)',
+          available: true,
+        };
+        return;
+      }
+      if (best.kind === 'window_curtain') {
+        const ctrl = this.world.cabinDecor.windowControllers.get(best.id);
+        const isOpen = ctrl ? ctrl.isOpen : true;
+        this.activePrompt = {
+          label: best.label,
+          hint: isOpen ? '[E] Fechar Cortina' : '[E] Abrir Cortina',
+          available: true,
+        };
+        return;
+      }
+      if (best.kind === 'cabin_door') {
+        const isOpen = this.world.cabinDecor.isDoorOpen();
+        this.activePrompt = {
+          label: best.label,
+          hint: isOpen
+            ? '[E] Fechar Porta da Cabana'
+            : '[E] Abrir Porta da Cabana',
+          available: true,
+        };
+        return;
+      }
       this.activePrompt = {
         label: best.label,
         hint: best.hint,
@@ -5331,8 +5620,72 @@ export class VesperaEngine {
       if (!crit || crit.captured || crit.cooldown > 0) return true;
     }
     if (item.kind === 'dragonfly' && this.body.isMounted) return true;
+    if (item.kind === 'cabin_door' && this.body.isMounted) return true;
     if (item.kind === 'dropped_parcel' && !this.droppedBoxTownId) return true;
     return false;
+  }
+
+  private toggleCabinCentralLamp() {
+    this.cabinLampOn = !this.cabinLampOn;
+    this.world.cabinDecor.triggerLampPull();
+    this.audio.playLampCordPull(this.cabinLampOn);
+    this.showToast(
+      this.cabinLampOn
+        ? 'Luminária central acesa.'
+        : 'Luminária central apagada — velas e lareira iluminam a cabana.'
+    );
+    this.emitHud();
+  }
+
+  private toggleCabinCurtain(windowId: string) {
+    const isOpen = this.world.cabinDecor.toggleWindowCurtain(windowId);
+    if (isOpen === null) return;
+    this.audio.playCurtainSlide(isOpen);
+    this.showToast(isOpen ? 'Cortina da janela aberta.' : 'Cortina da janela fechada.');
+    this.emitHud();
+  }
+
+  private toggleCabinDoor() {
+    const isOpen = this.world.cabinDecor.toggleDoor();
+    syncCabinDoorCollider(
+      this.cabinDoorCollider,
+      this.world.cabinDecor.getDoorOpenProgress()
+    );
+    this.audio.playCabinDoorToggle(isOpen);
+    this.showToast(isOpen ? 'Porta da cabana aberta.' : 'Porta da cabana fechada.');
+    this.emitHud();
+  }
+
+  private tryDirectTapOnCabinProp(clientX: number, clientY: number) {
+    if (this.body.isMounted) return;
+    const insideCabin = this.isCameraInsideCabin();
+    const rect = this.renderer.domElement.getBoundingClientRect();
+    if (rect.width <= 0 || rect.height <= 0) return;
+    this._tapNdc.set(
+      ((clientX - rect.left) / rect.width) * 2 - 1,
+      -((clientY - rect.top) / rect.height) * 2 + 1
+    );
+    this.raycaster.setFromCamera(this._tapNdc, this.camera);
+    this.raycaster.far = 3.2;
+    const hits = this.raycaster.intersectObjects(this.world.interactableTargets, true);
+    for (const hit of hits) {
+      const id = hit.object.userData.interactableId as string | undefined;
+      if (!id) continue;
+      if (id === 'cabin_door' && hit.distance <= 3.1) {
+        this.toggleCabinDoor();
+        return;
+      }
+      if (!insideCabin) break;
+      if (id === 'cabin_lamp_cord' && hit.distance <= 2.35) {
+        this.toggleCabinCentralLamp();
+        return;
+      }
+      if (id.startsWith('window_curtain_') && hit.distance <= 3.1) {
+        this.toggleCabinCurtain(id);
+        return;
+      }
+      break;
+    }
   }
 
   private handleInteract() {
@@ -5475,6 +5828,18 @@ export class VesperaEngine {
           this.audio.playRaincoatToggle(false);
         }
         this.showToast(res.message);
+        break;
+      }
+      case 'lamp_cord': {
+        this.toggleCabinCentralLamp();
+        break;
+      }
+      case 'window_curtain': {
+        this.toggleCabinCurtain(item.id);
+        break;
+      }
+      case 'cabin_door': {
+        this.toggleCabinDoor();
         break;
       }
       case 'wild_plant': {
@@ -5932,6 +6297,7 @@ export class VesperaEngine {
       bestScore: Math.round(this.bestScore),
       achievements: this.exportAchievementsState(),
       recentBadgeUnlock: this.recentBadgeUnlock ? { ...this.recentBadgeUnlock } : null,
+      wakeCutscene: { ...this.wakeCutsceneHud },
     });
   }
 

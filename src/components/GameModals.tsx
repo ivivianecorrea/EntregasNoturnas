@@ -1,6 +1,5 @@
 import React from 'react';
 import { BADGE_DEFINITIONS } from '../game/achievements';
-import type { AuthAccountSummary } from '../game/cloudSave';
 import { DIFFICULTY_PROFILES } from '../game/difficulty';
 import { INPUT_MODE_LABELS } from '../game/inputMode';
 import type { HudSnapshot } from '../game/types';
@@ -8,10 +7,7 @@ import { PixelTrophyIcon } from './PixelBadgeIcon';
 
 interface GameModalsProps {
   hud: HudSnapshot;
-  account: AuthAccountSummary | null;
-  onOpenAuthModal: () => void;
   onOpenAchievements: () => void;
-  onLogout: () => void;
   onResume: () => void;
   onRestartDay: () => void;
   onNextDay: () => void;
@@ -24,10 +20,7 @@ interface GameModalsProps {
 
 export const GameModals: React.FC<GameModalsProps> = ({
   hud,
-  account,
-  onOpenAuthModal,
   onOpenAchievements,
-  onLogout,
   onResume,
   onRestartDay,
   onNextDay,
@@ -52,25 +45,8 @@ export const GameModals: React.FC<GameModalsProps> = ({
               id="pause-title"
               className="text-2xl font-bold uppercase tracking-wider text-white [text-shadow:2px_2px_0px_#000000]"
             >
-              Configurações
+              Pausa
             </h2>
-            {account ? (
-              <button
-                type="button"
-                onClick={onLogout}
-                className="ps1-wood-btn cursor-pointer px-3 py-1 text-xs font-bold text-[#ffd966] [text-shadow:2px_2px_0px_#000000]"
-              >
-                Sair ({account.displayName})
-              </button>
-            ) : (
-              <button
-                type="button"
-                onClick={onOpenAuthModal}
-                className="ps1-wood-btn cursor-pointer px-3 py-1 text-xs font-bold text-[#ffd966] [text-shadow:2px_2px_0px_#000000]"
-              >
-                Entrar / Registar
-              </button>
-            )}
           </div>
           <p className="mt-1 text-base text-white [text-shadow:2px_2px_0px_#000000]">
             Dia {hud.day} · {hud.clockText} ({hud.phase}) · {DIFFICULTY_PROFILES[hud.settings.difficulty].label}
@@ -131,7 +107,7 @@ export const GameModals: React.FC<GameModalsProps> = ({
                   size={18}
                   gold={hud.achievements.unlockedIds.length > 0}
                 />
-                <span>Conquistas & Distintivos</span>
+                <span>Conquistas</span>
               </span>
               <span>
                 [{hud.achievements.unlockedIds.length}/{BADGE_DEFINITIONS.length}]

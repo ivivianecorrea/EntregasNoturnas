@@ -107,6 +107,16 @@ export interface DeliveryHudStatus {
   stepLine: string;
 }
 
+export function formatDayDeliveriesHudLine(
+  day: number,
+  completedDeliveriesCount: number
+): string {
+  const safeDay = Math.max(1, Math.floor(day));
+  const count = Math.max(0, Math.floor(completedDeliveriesCount));
+  const label = count === 1 ? 'Pedido Entregue' : 'Pedidos Entregues';
+  return `Dia ${safeDay} · ${count} ${label}`;
+}
+
 export function getDeliveryHudStatus(
   hud: Pick<
     HudSnapshot,
@@ -165,10 +175,8 @@ export function getDeliveryHudStatus(
 
   return {
     state: 0,
-    contractLine: 'Contrato: Nenhum ativo',
-    stepLine: isNight
-      ? 'Selecione um pedido no mural.'
-      : 'Dia: colete e prepare suprimentos (pedidos ao anoitecer).',
+    contractLine: '',
+    stepLine: '',
   };
 }
 

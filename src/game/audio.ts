@@ -456,6 +456,12 @@ export class GameAudio {
   private rainHeavyFilter: BiquadFilterNode | null = null;
   private rainHeavyGain: GainNode | null = null;
 
+  // Cozy cabin hearth fire bed + subtle ember crackle timer
+  private hearthSource: AudioBufferSourceNode | null = null;
+  private hearthFilter: BiquadFilterNode | null = null;
+  private hearthGain: GainNode | null = null;
+  private hearthCrackleTimer = 0.8;
+
   private lastListenerPos = { x: 0, y: 0, z: 0 };
   private lastListenerFwd = { x: 0, y: 0, z: -1 };
   private nextWingBeatTime = 0;
@@ -483,6 +489,9 @@ export class GameAudio {
       }
       if (this.rainHeavyGain) {
         this.rainHeavyGain.gain.setTargetAtTime(0, now, 0.06);
+      }
+      if (this.hearthGain) {
+        this.hearthGain.gain.setTargetAtTime(0, now, 0.06);
       }
     }
   }
@@ -678,6 +687,29 @@ export class GameAudio {
       this.rainHeavyFilter = heavyFilter;
       this.rainHeavyGain = heavyGain;
     }
+
+    if (!this.hearthGain) {
+      const hearthSrc = ctx.createBufferSource();
+      hearthSrc.buffer = this.createPinkNoiseBuffer(ctx, 2.8);
+      hearthSrc.loop = true;
+
+      const hearthFilter = ctx.createBiquadFilter();
+      hearthFilter.type = 'lowpass';
+      hearthFilter.frequency.value = 340;
+      hearthFilter.Q.value = 0.8;
+
+      const hearthGain = ctx.createGain();
+      hearthGain.gain.value = 0;
+
+      hearthSrc.connect(hearthFilter);
+      hearthFilter.connect(hearthGain);
+      hearthGain.connect(ctx.destination);
+      hearthSrc.start();
+
+      this.hearthSource = hearthSrc;
+      this.hearthFilter = hearthFilter;
+      this.hearthGain = hearthGain;
+    }
   }
 
   public startAmbience() {
@@ -737,19 +769,31 @@ export class GameAudio {
     this.ensureFlightAndWingNodes(ctx);
   }
 
-  public updateAmbience(dt: number, nightFactor: number, outdoors: boolean) {
+  public updateAmbience(dt: number, nightFactor: number, outdoors: boolean, inCabin = false) {
     if (!this.ctx) return;
     const now = this.ctx.currentTime;
     const nf = Math.max(0, Math.min(1, nightFactor));
     const profile = computeNightAmbienceProfile(nf, outdoors);
 
     if (this.droneGain) {
-      const targetDrone = this.muted ? 0 : profile.droneGain;
+      const targetDrone = this.muted ? 0 : inCabin ? profile.droneGain * 0.55 : profile.droneGain;
       this.droneGain.gain.setTargetAtTime(targetDrone, now, 0.25);
     }
     if (this.windGain) {
       const targetWind = this.muted ? 0 : profile.windGain;
       this.windGain.gain.setTargetAtTime(targetWind, now, 0.35);
+    }
+    if (this.hearthGain) {
+      const targetHearth = !this.muted && inCabin ? 0.018 + nf * 0.008 : 0;
+      this.hearthGain.gain.setTargetAtTime(targetHearth, now, 0.28);
+    }
+
+    if (!this.muted && inCabin) {
+      this.hearthCrackleTimer -= dt;
+      if (this.hearthCrackleTimer <= 0) {
+        this.hearthCrackleTimer = 0.45 + Math.random() * 1.45;
+        this.playHearthCrackle();
+      }
     }
 
     if (!this.muted && nf > 0.2) {
@@ -983,7 +1027,7 @@ export class GameAudio {
 
     const now = ctx.currentTime;
     const r = clamp(rainIntensity, 0, 1);
-    const shelterMult = outdoors ? 1.0 : 0.24;
+    const shelterMult = outdoors ? 1.0 : 0.34;
 
     const lightTarget = (0.018 + Math.min(1, r * 1.4) * 0.048) * shelterMult;
     const heavyNorm = clamp((r - 0.32) / 0.68, 0, 1);
@@ -991,7 +1035,7 @@ export class GameAudio {
 
     if (this.rainLightFilter) {
       this.rainLightFilter.frequency.setTargetAtTime(
-        outdoors ? 1650 + r * 750 : 620,
+        outdoors ? 1650 + r * 750 : 520 + r * 140,
         now,
         0.2
       );
@@ -1001,7 +1045,7 @@ export class GameAudio {
     }
     if (this.rainHeavyFilter) {
       this.rainHeavyFilter.frequency.setTargetAtTime(
-        outdoors ? 540 + heavyNorm * 580 : 280,
+        outdoors ? 540 + heavyNorm * 580 : 250 + heavyNorm * 90,
         now,
         0.22
       );
@@ -1973,6 +2017,211 @@ export class GameAudio {
     });
   }
 
+  public playWakeUpChime() {
+    const notes: Array<{ freq: number; dur: number; delay: number }> = [
+      { freq: 392.0, dur: 0.14, delay: 0 },
+      { freq: 493.88, dur: 0.16, delay: 110 },
+      { freq: 587.33, dur: 0.24, delay: 230 },
+    ];
+    notes.forEach((n) => {
+      setTimeout(() => this.playTone(n.freq, n.dur, 'triangle', 0.036), n.delay);
+    });
+  }
+
+  private playHearthCrackle() {
+    const ctx = this.ensureContext();
+    if (!ctx || this.muted) return;
+    const now = ctx.currentTime;
+    const dur = 0.03 + Math.random() * 0.035;
+    const out = this.createStereoPannerOrPass(ctx, -0.35 + (Math.random() - 0.5) * 0.3);
+
+    const src = ctx.createBufferSource();
+    src.buffer = this.createPinkNoiseBuffer(ctx, 0.12);
+
+    const bp = ctx.createBiquadFilter();
+    bp.type = 'bandpass';
+    bp.frequency.setValueAtTime(1400 + Math.random() * 1900, now);
+    bp.Q.value = 3.4;
+
+    const gain = ctx.createGain();
+    gain.gain.setValueAtTime(0.0005, now);
+    gain.gain.linearRampToValueAtTime(0.012 + Math.random() * 0.012, now + 0.004);
+    gain.gain.exponentialRampToValueAtTime(0.0005, now + dur);
+
+    src.connect(bp);
+    bp.connect(gain);
+    gain.connect(out);
+    src.start(now);
+    src.stop(now + dur + 0.02);
+    this.scheduleDisconnect(out, 140);
+  }
+
+  public playLampCordPull(turnedOn: boolean) {
+    const ctx = this.ensureContext();
+    if (!ctx || this.muted) return;
+    const now = ctx.currentTime;
+
+    // 1. Subtle linen cord slide/rustle
+    const cordSrc = ctx.createBufferSource();
+    cordSrc.buffer = this.createPinkNoiseBuffer(ctx, 0.14);
+    const cordBp = ctx.createBiquadFilter();
+    cordBp.type = 'bandpass';
+    cordBp.frequency.setValueAtTime(1350, now);
+    cordBp.frequency.exponentialRampToValueAtTime(860, now + 0.075);
+    cordBp.Q.value = 1.8;
+
+    const cordGain = ctx.createGain();
+    cordGain.gain.setValueAtTime(0.0006, now);
+    cordGain.gain.linearRampToValueAtTime(0.032, now + 0.014);
+    cordGain.gain.exponentialRampToValueAtTime(0.0006, now + 0.085);
+
+    cordSrc.connect(cordBp);
+    cordBp.connect(cordGain);
+    cordGain.connect(ctx.destination);
+    cordSrc.start(now);
+    cordSrc.stop(now + 0.095);
+    this.scheduleDisconnect(cordGain, 150);
+
+    // 2. Crisp wood & brass chain click
+    const clickTime = now + 0.048;
+    const clickOsc = ctx.createOscillator();
+    clickOsc.type = 'triangle';
+    clickOsc.frequency.setValueAtTime(turnedOn ? 690 : 540, clickTime);
+    clickOsc.frequency.exponentialRampToValueAtTime(turnedOn ? 270 : 195, clickTime + 0.042);
+
+    const clickGain = ctx.createGain();
+    clickGain.gain.setValueAtTime(0.0008, clickTime);
+    clickGain.gain.linearRampToValueAtTime(0.068, clickTime + 0.003);
+    clickGain.gain.exponentialRampToValueAtTime(0.0006, clickTime + 0.052);
+
+    clickOsc.connect(clickGain);
+    clickGain.connect(ctx.destination);
+    clickOsc.start(clickTime);
+    clickOsc.stop(clickTime + 0.06);
+
+    // 3. Soft warm brass/wood overtone confirming state
+    const chimeTime = now + 0.065;
+    const chimeOsc = ctx.createOscillator();
+    chimeOsc.type = 'sine';
+    chimeOsc.frequency.setValueAtTime(turnedOn ? 587.33 : 392.0, chimeTime);
+    chimeOsc.frequency.exponentialRampToValueAtTime(turnedOn ? 783.99 : 311.13, chimeTime + 0.09);
+
+    const chimeGain = ctx.createGain();
+    chimeGain.gain.setValueAtTime(0.0006, chimeTime);
+    chimeGain.gain.linearRampToValueAtTime(0.026, chimeTime + 0.012);
+    chimeGain.gain.exponentialRampToValueAtTime(0.0006, chimeTime + 0.11);
+
+    chimeOsc.connect(chimeGain);
+    chimeGain.connect(ctx.destination);
+    chimeOsc.start(chimeTime);
+    chimeOsc.stop(chimeTime + 0.12);
+  }
+
+  public playCurtainSlide(opened: boolean) {
+    const ctx = this.ensureContext();
+    if (!ctx || this.muted) return;
+    const now = ctx.currentTime;
+    const dur = 0.22;
+
+    const src = ctx.createBufferSource();
+    src.buffer = this.createPinkNoiseBuffer(ctx, 0.28);
+
+    const bp = ctx.createBiquadFilter();
+    bp.type = 'bandpass';
+    bp.frequency.setValueAtTime(opened ? 740 : 1220, now);
+    bp.frequency.exponentialRampToValueAtTime(opened ? 1320 : 620, now + dur);
+    bp.Q.value = 1.25;
+
+    const gain = ctx.createGain();
+    gain.gain.setValueAtTime(0.0006, now);
+    gain.gain.linearRampToValueAtTime(0.048, now + 0.035);
+    gain.gain.exponentialRampToValueAtTime(0.0006, now + dur);
+
+    src.connect(bp);
+    bp.connect(gain);
+    gain.connect(ctx.destination);
+    src.start(now);
+    src.stop(now + dur + 0.02);
+    this.scheduleDisconnect(gain, 280);
+
+    // Subtle wooden curtain-ring clacks
+    [0.02, 0.085].forEach((offset, i) => {
+      const osc = ctx.createOscillator();
+      osc.type = 'triangle';
+      const t = now + offset;
+      osc.frequency.setValueAtTime(420 + i * 70, t);
+      osc.frequency.exponentialRampToValueAtTime(230, t + 0.032);
+      const g = ctx.createGain();
+      g.gain.setValueAtTime(0.0006, t);
+      g.gain.linearRampToValueAtTime(0.022, t + 0.004);
+      g.gain.exponentialRampToValueAtTime(0.0006, t + 0.036);
+      osc.connect(g);
+      g.connect(ctx.destination);
+      osc.start(t);
+      osc.stop(t + 0.042);
+    });
+  }
+
+  public playCabinDoorToggle(opening: boolean) {
+    const ctx = this.ensureContext();
+    if (!ctx || this.muted) return;
+    const now = ctx.currentTime;
+
+    // 1. Brass latch click
+    const latchOsc = ctx.createOscillator();
+    latchOsc.type = 'triangle';
+    const latchT = opening ? now : now + 0.16;
+    latchOsc.frequency.setValueAtTime(opening ? 520 : 410, latchT);
+    latchOsc.frequency.exponentialRampToValueAtTime(opening ? 310 : 590, latchT + 0.042);
+    const latchGain = ctx.createGain();
+    latchGain.gain.setValueAtTime(0.0006, latchT);
+    latchGain.gain.linearRampToValueAtTime(0.052, latchT + 0.004);
+    latchGain.gain.exponentialRampToValueAtTime(0.0006, latchT + 0.048);
+    latchOsc.connect(latchGain);
+    latchGain.connect(ctx.destination);
+    latchOsc.start(latchT);
+    latchOsc.stop(latchT + 0.055);
+
+    // 2. Soft rustic oak timber creak & air sweep
+    const woodDur = opening ? 0.24 : 0.19;
+    const woodSrc = ctx.createBufferSource();
+    woodSrc.buffer = this.createPinkNoiseBuffer(ctx, woodDur + 0.06);
+    const woodBp = ctx.createBiquadFilter();
+    woodBp.type = 'bandpass';
+    woodBp.frequency.setValueAtTime(opening ? 210 : 280, now);
+    woodBp.frequency.exponentialRampToValueAtTime(opening ? 340 : 140, now + woodDur);
+    woodBp.Q.value = 1.9;
+
+    const woodGain = ctx.createGain();
+    woodGain.gain.setValueAtTime(0.0006, now);
+    woodGain.gain.linearRampToValueAtTime(0.045, now + 0.04);
+    woodGain.gain.exponentialRampToValueAtTime(0.0006, now + woodDur);
+
+    woodSrc.connect(woodBp);
+    woodBp.connect(woodGain);
+    woodGain.connect(ctx.destination);
+    woodSrc.start(now);
+    woodSrc.stop(now + woodDur + 0.02);
+    this.scheduleDisconnect(woodGain, 320);
+
+    // 3. Snug wood thud when shutting
+    if (!opening) {
+      const thudT = now + 0.145;
+      const thudOsc = ctx.createOscillator();
+      thudOsc.type = 'sine';
+      thudOsc.frequency.setValueAtTime(102, thudT);
+      thudOsc.frequency.exponentialRampToValueAtTime(48, thudT + 0.085);
+      const thudGain = ctx.createGain();
+      thudGain.gain.setValueAtTime(0.0008, thudT);
+      thudGain.gain.linearRampToValueAtTime(0.065, thudT + 0.008);
+      thudGain.gain.exponentialRampToValueAtTime(0.0006, thudT + 0.095);
+      thudOsc.connect(thudGain);
+      thudGain.connect(ctx.destination);
+      thudOsc.start(thudT);
+      thudOsc.stop(thudT + 0.105);
+    }
+  }
+
   private stopAndDisconnect(node: { stop?: () => void; disconnect: () => void } | null) {
     if (!node) return;
     if (node.stop) {
@@ -2043,6 +2292,13 @@ export class GameAudio {
     this.rainHeavyFilter = null;
     this.stopAndDisconnect(this.rainHeavyGain);
     this.rainHeavyGain = null;
+
+    this.stopAndDisconnect(this.hearthSource);
+    this.hearthSource = null;
+    this.stopAndDisconnect(this.hearthFilter);
+    this.hearthFilter = null;
+    this.stopAndDisconnect(this.hearthGain);
+    this.hearthGain = null;
 
     if (this.ctx) {
       void this.ctx.close().catch(() => {});

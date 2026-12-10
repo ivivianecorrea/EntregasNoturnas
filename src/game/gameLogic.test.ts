@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { animateNightMonsterVisual, type NightMonsterVisual } from './monsterBuilder';
 import {
   abandonActiveOrder,
   canStartHealPotion,
@@ -14,6 +15,7 @@ import {
   createOrdersPreservingActiveContract,
   evaluateCauldronMix,
   findFirstEmptyShelfSlot,
+  formatDayDeliveriesHudLine,
   getDeliveryHudStatus,
   getFirstDeliveryTutorialStep,
   getPackedBoxLabel,
@@ -56,6 +58,7 @@ import {
   computeAtmosphere,
   computeBedTransition,
   computeCabinLightingProfile,
+  computeCabinWindowAppearance,
   computeCelestialSkyPositions,
   formatClock,
   getTimePhase,
@@ -64,6 +67,13 @@ import {
   REST_TO_DUSK_HOUR,
   START_HOUR,
 } from './timeCycle';
+import {
+  createCabinDoorAndKeychainPhysics,
+  createCabinLampPullPhysics,
+  impulseCabinLampPull,
+  stepCabinDoorAndKeychainPhysics,
+  stepCabinLampPullPhysics,
+} from './cabinDecorBuilder';
 import {
   checkForcedLandingZone,
   computeNightEscalation,
@@ -92,6 +102,7 @@ import {
   CAMERA_NEAR_PLANE,
   canSafelyDismount,
   computeMountedDragonflyPose,
+  createCabinDoorCollider,
   createInitialDeliveries,
   createStaticColliders,
   DRAGONFLY_MAX_FLY_HEIGHT,
@@ -103,10 +114,13 @@ import {
   groundHeightAt,
   PIER_CENTER,
   PLAYER_MOUNT_EYE_HEIGHT,
+  PLAYER_RADIUS,
+  resolveHorizontalCollision,
   SAFE_DISMOUNT_ALTITUDE,
   sanitizeMountedTakeoffState,
   STAMINA_RECOVERY_THRESHOLD,
   stepPlayerMovement,
+  syncCabinDoorCollider,
   WALK_SPEED,
   type PlayerBodyState,
   WORLD_RADIUS,
@@ -197,6 +211,16 @@ import {
   resolveLunarPhaseForDay,
   resolveSunToneForElevation,
 } from './celestialArt';
+import {
+  createInitialWakeCutsceneState,
+  evaluateWakeCutscenePose,
+  getWakeCutscenePhase,
+  stepWakeCutscene,
+  WAKE_BLINK_END,
+  WAKE_CUTSCENE_TOTAL_DURATION,
+  WAKE_SLEEP_DURATION,
+  WAKE_STAND_POS,
+} from './wakeCutscene';
 
 test('time cycle transitions across all 4 phases (Tarde, Anoitecer, Noite, Madrugada)', () => {
   assert.equal(getTimePhase(13.5), 'Tarde');
@@ -1657,7 +1681,8 @@ test('HUD delivery tracker transitions cleanly through states 0 -> 1 -> 2 -> 3 -
     packedBoxes: createEmptyPackedBoxes(),
   });
   assert.equal(s0.state, 0);
-  assert.equal(s0.stepLine, 'Selecione um pedido no mural.');
+  assert.equal(s0.contractLine, '');
+  assert.equal(s0.stepLine, '');
 
   // Estado 1: Contrato aceito, antes de fazer a poção (com progresso de coleta)
   const s1Partial = getDeliveryHudStatus({
@@ -1725,7 +1750,8 @@ test('HUD delivery tracker transitions cleanly through states 0 -> 1 -> 2 -> 3 -
     packedBoxes: createEmptyPackedBoxes(),
   });
   assert.equal(resetS0.state, 0);
-  assert.equal(resetS0.stepLine, 'Selecione um pedido no mural.');
+  assert.equal(resetS0.contractLine, '');
+  assert.equal(resetS0.stepLine, '');
 });
 
 test('positional dragonfly wing-buzz and flight wind audio scale dynamically with distance, mount state, speed, and bank', () => {
@@ -2050,7 +2076,8 @@ test('bed sleep transitions Day->Night and Night->NextDay, daytime blocks new or
     hourFloat: START_HOUR,
   });
   assert.equal(dayHudEmpty.state, 0);
-  assert.match(dayHudEmpty.stepLine, /Dia:/);
+  assert.equal(dayHudEmpty.contractLine, '');
+  assert.equal(dayHudEmpty.stepLine, '');
 
   const pickAnotherAtNight = selectOrderContract(
     nextDayState.deliveries[0].id,
@@ -2457,10 +2484,20 @@ test('central cabin light exclusively lights cabin interior at night while allow
     nightAtmo.hemiIntensity,
     0
   );
-  assert.ok(insideNight.cabinLampIntensity > 3.0);
+  assert.ok(insideNight.cabinLampIntensity >= 2.2 && insideNight.cabinLampIntensity <= 3.0);
   assert.equal(insideNight.sunIntensity, 0);
   assert.equal(insideNight.hemiIntensity, 0);
   assert.equal(insideNight.allowExteriorWorldLights, false);
+
+  const insideNightLampOff = computeCabinLightingProfile(
+    true,
+    nightAtmo.sunIntensity,
+    nightAtmo.hemiIntensity,
+    0,
+    false
+  );
+  assert.equal(insideNightLampOff.cabinLampIntensity, 0);
+  assert.equal(insideNightLampOff.allowExteriorWorldLights, false);
 
   const dayAtmo = computeAtmosphere(13.5);
   const insideDay = computeCabinLightingProfile(
@@ -2469,7 +2506,7 @@ test('central cabin light exclusively lights cabin interior at night while allow
     dayAtmo.hemiIntensity,
     0
   );
-  assert.ok(insideDay.cabinLampIntensity > 3.0);
+  assert.ok(insideDay.cabinLampIntensity >= 2.2 && insideDay.cabinLampIntensity <= 3.0);
   assert.ok(insideDay.sunIntensity > 0);
   assert.ok(insideDay.hemiIntensity > 0);
   assert.equal(insideDay.allowExteriorWorldLights, false);
@@ -3729,7 +3766,248 @@ test('pixel-art Sun and Moon adapt horizon tones, cycle 8 lunar phases, and anim
   assert.ok(fullBrightPixels > crescentBrightPixels * 2);
 });
 
+test('cabin wake-up cutscene flows through sleeping on side, 2 first-person blinks, standing beside bed, and clean completion', () => {
+  assert.ok(WAKE_CUTSCENE_TOTAL_DURATION >= 3.0 && WAKE_CUTSCENE_TOTAL_DURATION <= 5.0);
+  assert.equal(getWakeCutscenePhase(0.2), 'sleeping');
+  assert.equal(getWakeCutscenePhase(WAKE_SLEEP_DURATION + 0.1), 'blinking');
+  assert.equal(getWakeCutscenePhase(WAKE_BLINK_END + 0.1), 'standing');
+  assert.equal(getWakeCutscenePhase(WAKE_CUTSCENE_TOTAL_DURATION), 'inactive');
 
+  // Stage 1: First-person lying on side on pillow with closed eyes and subtle breathing sway
+  const sleepA = evaluateWakeCutscenePose(0.25);
+  const sleepB = evaluateWakeCutscenePose(0.95);
+  assert.equal(sleepA.phase, 'sleeping');
+  assert.equal(sleepA.eyelidOpen, 0);
+  assert.ok(sleepA.cameraPos.y < 1.0 && sleepA.cameraPos.y > 0.78);
+  assert.ok(Math.abs(sleepA.cameraEuler.roll) > 1.0, 'Expected tilted side-lying camera roll');
+  assert.notEqual(sleepA.breathingOffset, sleepB.breathingOffset);
 
+  // Stage 2: First-person blinks twice (open -> close -> open -> close -> open) while still lying on side
+  const firstOpen = evaluateWakeCutscenePose(1.6);
+  const firstBlinkClosed = evaluateWakeCutscenePose(1.8);
+  const secondOpen = evaluateWakeCutscenePose(2.1);
+  const secondBlinkClosed = evaluateWakeCutscenePose(2.28);
+  const fullyAwake = evaluateWakeCutscenePose(2.8);
+  assert.ok(firstOpen.eyelidOpen > 0.5);
+  assert.equal(firstBlinkClosed.eyelidOpen, 0);
+  assert.ok(secondOpen.eyelidOpen > 0.7);
+  assert.equal(secondBlinkClosed.eyelidOpen, 0);
+  assert.equal(fullyAwake.eyelidOpen, 1);
+  assert.equal(fullyAwake.blinkCountCompleted, 2);
+  assert.ok(fullyAwake.wakeLightBoost > 0.25);
+  assert.ok(Math.abs(fullyAwake.cameraEuler.roll) > 1.0, 'Expected player still lying on side when opening eyes');
 
+  // Stage 3: Rises smoothly from side-lying to upright standing beside the bed
+  const standingEnd = evaluateWakeCutscenePose(WAKE_CUTSCENE_TOTAL_DURATION);
+  assert.equal(standingEnd.standProgress, 1);
+  assert.ok(Math.abs(standingEnd.cameraPos.x - WAKE_STAND_POS.x) < 0.001);
+  assert.ok(Math.abs(standingEnd.cameraPos.y - 1.68) < 0.001);
+  assert.ok(Math.abs(standingEnd.cameraPos.z - WAKE_STAND_POS.z) < 0.001);
+  assert.ok(Math.abs(standingEnd.cameraEuler.roll) < 0.001);
+  assert.ok(Math.abs(standingEnd.cameraEuler.yaw - WAKE_STAND_POS.yaw) < 0.001);
+  assert.ok(Math.abs(standingEnd.cameraEuler.pitch - WAKE_STAND_POS.pitch) < 0.001);
+
+  // Standing spot must be completely free of bed/wall/furniture colliders
+  const colliders = createStaticColliders();
+  const resolved = resolveHorizontalCollision(
+    WAKE_STAND_POS.x,
+    groundHeightAt(WAKE_STAND_POS.x, WAKE_STAND_POS.z),
+    WAKE_STAND_POS.z,
+    PLAYER_RADIUS,
+    colliders
+  );
+  assert.ok(Math.abs(resolved.x - WAKE_STAND_POS.x) < 0.001);
+  assert.ok(Math.abs(resolved.z - WAKE_STAND_POS.z) < 0.001);
+
+  // State stepper transitions cleanly and deactivates at total duration
+  const state = createInitialWakeCutsceneState();
+  state.active = true;
+  state.phase = 'sleeping';
+  const r1 = stepWakeCutscene(state, 1.5);
+  assert.equal(r1.finished, false);
+  assert.equal(state.phase, 'blinking');
+  const r2 = stepWakeCutscene(state, 1.6);
+  assert.equal(r2.finished, false);
+  assert.equal(state.phase, 'standing');
+  const r3 = stepWakeCutscene(state, 2.0);
+  assert.equal(r3.finished, true);
+  assert.equal(state.active, false);
+  assert.equal(state.phase, 'inactive');
+});
+
+test('animateNightMonsterVisual tracks player gaze on red-eyed shadow_puller and drives archetype animations', () => {
+  const mkMockVisual = (archetype: NightMonsterVisual['sim']['archetype']): NightMonsterVisual => {
+    const coreMat = new THREE.MeshLambertMaterial({ color: 0xff2238 });
+    const haloMat = new THREE.MeshBasicMaterial({ color: 0xff2238, transparent: true });
+    const disguiseGroup = new THREE.Group();
+    disguiseGroup.add(new THREE.Group());
+    return {
+      sim: createMonsterSimState(`test-${archetype}`, archetype, 0, 10),
+      group: new THREE.Group(),
+      coreMesh: new THREE.Mesh(),
+      coreMat,
+      haloMesh: new THREE.Mesh(),
+      haloMat,
+      torsoGroup: new THREE.Group(),
+      headGroup: new THREE.Group(),
+      eyeTrackGroup: new THREE.Group(),
+      jawGroup: new THREE.Group(),
+      leftArm: new THREE.Group(),
+      rightArm: new THREE.Group(),
+      disguiseGroup,
+      wingMeshes: [],
+      phase: 1.25,
+      eyeOffsetY: 2.4,
+    };
+  };
+
+  // 1. Vulto Preto de Olhos Vermelhos (shadow_puller) tracks player above/to the right & pulses while frozen
+  const shadow = mkMockVisual('shadow_puller');
+  shadow.sim.state = 'frozen';
+  shadow.sim.yaw = Math.PI; // facing away/angled relative to player
+  animateNightMonsterVisual(shadow, 0, 4, 6.4, 14, 1.0);
+  assert.ok(shadow.eyeTrackGroup && Math.abs(shadow.eyeTrackGroup.rotation.y) > 0.1, 'Expected horizontal eye tracking toward player');
+  assert.ok(shadow.eyeTrackGroup && shadow.eyeTrackGroup.rotation.x < -0.1, 'Expected upward pitch eye tracking toward elevated player');
+  assert.ok(shadow.coreMat.emissiveIntensity > 1.0, 'Expected glowing crimson eye intensity even when frozen');
+
+  // 2. Spore crawler reveals chitinous spider legs & tilts cap on telegraph/leap
+  const spore = mkMockVisual('spore_crawler');
+  spore.sim.state = 'idle';
+  animateNightMonsterVisual(spore, 0, 0, 1.7, 0, 2.0);
+  assert.equal(spore.disguiseGroup?.visible, false);
+  spore.sim.state = 'telegraph';
+  animateNightMonsterVisual(spore, 0, 0, 1.7, 0, 2.2);
+  assert.equal(spore.disguiseGroup?.visible, true);
+  assert.ok((spore.headGroup?.rotation.x ?? 0) < -0.2);
+
+  // 3. Moss statue stays dead still when frozen, twitches in stalking
+  const statue = mkMockVisual('moss_statue');
+  statue.sim.state = 'frozen';
+  animateNightMonsterVisual(statue, 0, 0, 1.7, 0, 1.0);
+  assert.equal(statue.coreMat.emissiveIntensity, 0.45);
+  assert.equal(statue.torsoGroup?.rotation.z, 0);
+  statue.sim.state = 'stalking';
+  animateNightMonsterVisual(statue, 0, 0, 1.7, 0, 1.5);
+  assert.ok(statue.coreMat.emissiveIntensity > 1.5);
+});
+
+test('formatDayDeliveriesHudLine formats day and singular/plural delivered order count cleanly', () => {
+  assert.equal(formatDayDeliveriesHudLine(1, 0), 'Dia 1 · 0 Pedidos Entregues');
+  assert.equal(formatDayDeliveriesHudLine(1, 1), 'Dia 1 · 1 Pedido Entregue');
+  assert.equal(formatDayDeliveriesHudLine(2, 3), 'Dia 2 · 3 Pedidos Entregues');
+  assert.equal(formatDayDeliveriesHudLine(0, -4), 'Dia 1 · 0 Pedidos Entregues');
+});
+
+test('computeCabinWindowAppearance reflects time of day, storm rain, and open/closed curtains', () => {
+  const afternoonOpen = computeCabinWindowAppearance(14.5, 0, true, 0);
+  const afternoonClosed = computeCabinWindowAppearance(14.5, 0, false, 0);
+  const nightOpen = computeCabinWindowAppearance(23.0, 0, true, 0);
+  const stormFlash = computeCabinWindowAppearance(23.0, 0.9, true, 0.85);
+
+  assert.ok(afternoonOpen.glassEmissiveIntensity > nightOpen.glassEmissiveIntensity);
+  assert.ok(afternoonOpen.bounceIntensity > afternoonClosed.bounceIntensity * 3);
+  assert.ok(stormFlash.glassEmissiveIntensity > nightOpen.glassEmissiveIntensity);
+});
+
+test('cabin central lamp pull cord applies downward tug, damped swing, and gentle idle breeze', () => {
+  const phys = createCabinLampPullPhysics();
+  impulseCabinLampPull(phys, 1);
+  assert.ok(phys.cordPullOffset < -0.05);
+  assert.ok(Math.abs(phys.cordVelZ) > 0.5);
+  assert.ok(Math.abs(phys.lampVelZ) > 0.1);
+
+  for (let i = 0; i < 40; i++) {
+    stepCabinLampPullPhysics(phys, 0.016, i * 0.016);
+  }
+  const swingMid = Math.hypot(phys.cordAngleZ, phys.cordAngleX);
+  assert.ok(swingMid > 0.005);
+
+  for (let i = 40; i < 280; i++) {
+    stepCabinLampPullPhysics(phys, 0.016, i * 0.016);
+  }
+  assert.ok(Math.abs(phys.cordPullOffset) < 0.01, 'Pull offset rebounds smoothly');
+  assert.ok(Math.abs(phys.lampAngleZ) < 0.05, 'Lamp swing settles into soft ambient breeze');
+});
+
+test('cabin door collider blocks doorway when closed and clears passage when opened', () => {
+  const doorCollider = createCabinDoorCollider();
+  const colliders = [...createStaticColliders(), doorCollider];
+
+  // Closed door (openProgress = 0): blocks walking out through z = 3.45
+  syncCabinDoorCollider(doorCollider, 0);
+  const closedBody: PlayerBodyState = {
+    x: 0,
+    y: groundHeightAt(0, 2.2),
+    z: 2.2,
+    vx: 0,
+    vy: 0,
+    vz: 0,
+    yaw: Math.PI,
+    pitch: 0,
+    grounded: true,
+    coyoteTimer: 0.1,
+    jumpBufferTimer: 0,
+    walkDistance: 0,
+    isMounted: false,
+  };
+  for (let i = 0; i < 45; i++) {
+    stepPlayerMovement(
+      closedBody,
+      { forward: 1, strafe: 0, sprint: false, jumpJustPressed: false, jumpHeld: false, ascend: 0 },
+      1 / 60,
+      colliders,
+      100
+    );
+  }
+  assert.ok(
+    closedBody.z < 3.25,
+    `Expected closed cabin door to block exit, got z=${closedBody.z}`
+  );
+
+  // Open door (openProgress >= 0.65): allows walking freely onto porch
+  syncCabinDoorCollider(doorCollider, 1);
+  for (let i = 0; i < 45; i++) {
+    stepPlayerMovement(
+      closedBody,
+      { forward: 1, strafe: 0, sprint: false, jumpJustPressed: false, jumpHeld: false, ascend: 0 },
+      1 / 60,
+      colliders,
+      100
+    );
+  }
+  assert.ok(
+    closedBody.z > 4.0,
+    `Expected open cabin door to allow exit onto porch, got z=${closedBody.z}`
+  );
+});
+
+test('cabin door animation swings smoothly and excites dragonfly+mushroom keychain pendulum', () => {
+  const phys = createCabinDoorAndKeychainPhysics(false);
+  assert.equal(phys.openProgress, 0);
+  assert.equal(phys.isOpen, false);
+
+  phys.isOpen = true;
+  let peakSwing = 0;
+  for (let i = 0; i < 40; i++) {
+    stepCabinDoorAndKeychainPhysics(phys, 0.016, i * 0.016);
+    peakSwing = Math.max(peakSwing, Math.hypot(phys.keychainAngleX, phys.keychainAngleZ));
+  }
+  assert.ok(phys.openProgress > 0.85, `Expected door to open smoothly, got ${phys.openProgress}`);
+  assert.ok(peakSwing > 0.03, `Expected door motion to swing keychain, got peakSwing=${peakSwing}`);
+
+  for (let i = 40; i < 280; i++) {
+    stepCabinDoorAndKeychainPhysics(phys, 0.016, i * 0.016);
+  }
+  assert.ok(phys.openProgress > 0.995);
+  assert.ok(
+    Math.hypot(phys.keychainAngleX, phys.keychainAngleZ) < 0.08,
+    'Expected keychain pendulum to damp into gentle ambient sway'
+  );
+
+  phys.isOpen = false;
+  for (let i = 280; i < 400; i++) {
+    stepCabinDoorAndKeychainPhysics(phys, 0.016, i * 0.016);
+  }
+  assert.ok(phys.openProgress < 0.01, `Expected door to close cleanly, got ${phys.openProgress}`);
+});
 
