@@ -56,6 +56,49 @@ const ALL_INGREDIENTS: IngredientId[] = [
   'seiva_salgueiro',
 ];
 
+export const BACKPACK_GROUND_CLEARANCE = 0.04;
+export const BACKPACK_BASE_HALF_WIDTH = 0.31;
+export const BACKPACK_BASE_BACK_EXTENT = 0.245;
+export const BACKPACK_BASE_FRONT_EXTENT = 0.27;
+
+/**
+ * Computes world-space XZ sample offsets covering the center, corners, and edges
+ * of the backpack's base footprint rotated by `yaw` (Three.js Y-up rotation).
+ */
+export function getBackpackBaseSampleOffsets(yaw: number): Array<{ dx: number; dz: number }> {
+  const sinY = Math.sin(yaw);
+  const cosY = Math.cos(yaw);
+  const localPoints: Array<[number, number]> = [
+    [0, 0],
+    [-BACKPACK_BASE_HALF_WIDTH, -BACKPACK_BASE_BACK_EXTENT],
+    [BACKPACK_BASE_HALF_WIDTH, -BACKPACK_BASE_BACK_EXTENT],
+    [-BACKPACK_BASE_HALF_WIDTH, BACKPACK_BASE_FRONT_EXTENT],
+    [BACKPACK_BASE_HALF_WIDTH, BACKPACK_BASE_FRONT_EXTENT],
+    [0, -BACKPACK_BASE_BACK_EXTENT],
+    [0, BACKPACK_BASE_FRONT_EXTENT],
+    [-BACKPACK_BASE_HALF_WIDTH, 0],
+    [BACKPACK_BASE_HALF_WIDTH, 0],
+  ];
+  return localPoints.map(([lx, lz]) => ({
+    dx: lx * cosY + lz * sinY,
+    dz: -lx * sinY + lz * cosY,
+  }));
+}
+
+/**
+ * Picks the highest valid ground Y detected beneath the backpack's base footprint
+ * so the horizontally level backpack never clips into slopes or floor thresholds.
+ */
+export function resolveBackpackSurfaceY(sampledYs: readonly number[], fallbackY: number): number {
+  let maxY = Number.NEGATIVE_INFINITY;
+  for (const y of sampledYs) {
+    if (Number.isFinite(y) && y > maxY) {
+      maxY = y;
+    }
+  }
+  return Number.isFinite(maxY) ? maxY : fallbackY;
+}
+
 function smoothstep(edge0: number, edge1: number, x: number): number {
   const t = Math.max(0, Math.min(1, (x - edge0) / Math.max(0.0001, edge1 - edge0)));
   return t * t * (3 - 2 * t);
@@ -201,7 +244,10 @@ export function createBackpack3DRig(uniforms: Ps1Uniforms): Backpack3DRig {
   const brassMat = trackMat({ color: 0xffffff, map: brassTex, emissive: 0x3b2a10, emissiveIntensity: 0.4 });
 
   // 2. Rustic Open-Cavity Leather/Canvas Backpack Body (0.62m wide x 0.44m deep)
+  // Bottom of bottomBase sits at packBody y=0 (box center 0.02 = half height 0.04/2),
+  // raised by BACKPACK_GROUND_CLEARANCE above groundY so the cavity never clips into floors/slopes.
   const packBody = new THREE.Group();
+  packBody.position.y = BACKPACK_GROUND_CLEARANCE;
   root.add(packBody);
 
   const bottomBase = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(0.62, 0.04, 0.44)), leatherMat);
@@ -575,6 +621,8 @@ export function createBackpack3DRig(uniforms: Ps1Uniforms): Backpack3DRig {
         slot.slotGroup.scale.setScalar(sc);
       }
     }
+
+    root.updateMatrixWorld(true);
   };
 
   const getEntryByObject = (obj: THREE.Object3D): BackpackItemEntry | null => {

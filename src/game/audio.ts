@@ -1,3 +1,16 @@
+import { CABIN_CENTER, PIER_CENTER, TOWN_B } from './physics';
+import { bridgeDeckHeightAt, distanceToAnyRoad } from './routes';
+import { TOWN_METADATA } from './townCatalog';
+
+export type FootstepSurface = 'wood' | 'grass' | 'stone';
+
+export interface NightAmbienceProfile {
+  droneGain: number;
+  windGain: number;
+  cricketBedGain: number;
+  nightEventRate: number;
+}
+
 export interface DragonflyFlightAudioInput {
   active: boolean;
   mounted: boolean;
@@ -28,6 +41,54 @@ export interface DragonflyFlightAudioParams {
 }
 
 const clamp = (v: number, min: number, max: number) => Math.max(min, Math.min(max, v));
+
+export function detectFootstepSurface(x: number, z: number): FootstepSurface {
+  // Cabin interior floor (7.2m x 7.2m) & front porch deck (7.4m x 1.8m at z=4.4)
+  if (Math.abs(x - CABIN_CENTER.x) <= 3.65 && z >= CABIN_CENTER.z - 3.65 && z <= CABIN_CENTER.z + 5.3) {
+    return 'wood';
+  }
+  // Wooden pier deck (3.4m x 6.2m at PIER_CENTER)
+  if (Math.abs(x - PIER_CENTER.x) <= 1.75 && Math.abs(z - PIER_CENTER.z) <= 3.15) {
+    return 'wood';
+  }
+  // Narrow wooden bridges over forest ravines
+  if (bridgeDeckHeightAt(x, z) > -Infinity) {
+    return 'wood';
+  }
+  // Canal wooden plank bridges inside Ponte do Espelho d'Água
+  if (Math.abs(x - TOWN_B.x) <= 2.35) {
+    for (const bz of [-10.2, 0, 10.2]) {
+      if (Math.abs(z - (TOWN_B.z + bz)) <= 3.25) {
+        return 'wood';
+      }
+    }
+  }
+  // Paved town plazas/streets or cobblestone roads
+  for (const t of TOWN_METADATA) {
+    if (Math.abs(x - t.center.x) <= 13.0 && Math.abs(z - t.center.z) <= 13.0) {
+      return 'stone';
+    }
+  }
+  if (distanceToAnyRoad(x, z) <= 1.65) {
+    return 'stone';
+  }
+  return 'grass';
+}
+
+export function computeNightAmbienceProfile(
+  nightFactor: number,
+  outdoors: boolean
+): NightAmbienceProfile {
+  const nf = clamp(nightFactor, 0, 1);
+  const outdoorScale = outdoors ? 1.0 : 0.28;
+  const cricketFade = clamp((nf - 0.14) / 0.5, 0, 1);
+  return {
+    droneGain: 0.012 + nf * 0.018,
+    windGain: (0.012 + nf * 0.036) * (outdoors ? 1.0 : 0.3),
+    cricketBedGain: cricketFade * 0.016 * outdoorScale,
+    nightEventRate: nf > 0.18 ? (0.45 + nf * 0.85) * (outdoors ? 1.0 : 0.4) : 0,
+  };
+}
 
 export function computeDragonflyFlightAudioParams(
   input: DragonflyFlightAudioInput
@@ -203,7 +264,13 @@ export class GameAudio {
   private windGain: GainNode | null = null;
   private windSource: AudioBufferSourceNode | null = null;
   private windLfo: OscillatorNode | null = null;
+  private cricketOsc: OscillatorNode | null = null;
+  private cricketLfo: OscillatorNode | null = null;
+  private cricketLfoGain: GainNode | null = null;
+  private cricketGain: GainNode | null = null;
   private creakTimer = 4.5;
+  private nightAmbientTimer = 2.2;
+  private stepParity = 0;
 
   // Positional dragonfly wing-buzz audio nodes
   private wingOsc: OscillatorNode | null = null;
@@ -247,6 +314,9 @@ export class GameAudio {
       this.windGain.gain.setTargetAtTime(muted ? 0 : 0.015, now, 0.12);
     }
     if (muted && this.ctx) {
+      if (this.cricketGain) {
+        this.cricketGain.gain.setTargetAtTime(0, now, 0.08);
+      }
       if (this.wingGain) {
         this.wingGain.gain.setTargetAtTime(0, now, 0.05);
       }
@@ -538,6 +608,44 @@ export class GameAudio {
       this.windLfo = lfo;
     }
 
+    if (!this.cricketOsc) {
+      // Distant low-poly nocturnal cricket shimmer bed (amplitude-modulated soft triangle tone)
+      const osc = ctx.createOscillator();
+      osc.type = 'triangle';
+      osc.frequency.value = 3380;
+
+      const filter = ctx.createBiquadFilter();
+      filter.type = 'bandpass';
+      filter.frequency.value = 3400;
+      filter.Q.value = 3.2;
+
+      const modGain = ctx.createGain();
+      modGain.gain.value = 0.5;
+
+      const lfo = ctx.createOscillator();
+      lfo.type = 'square';
+      lfo.frequency.value = 11.5;
+      const lfoGain = ctx.createGain();
+      lfoGain.gain.value = 0.45;
+      lfo.connect(lfoGain);
+      lfoGain.connect(modGain.gain);
+
+      const cricketGain = ctx.createGain();
+      cricketGain.gain.value = 0;
+
+      osc.connect(filter);
+      filter.connect(modGain);
+      modGain.connect(cricketGain);
+      cricketGain.connect(ctx.destination);
+
+      osc.start();
+      lfo.start();
+      this.cricketOsc = osc;
+      this.cricketLfo = lfo;
+      this.cricketLfoGain = lfoGain;
+      this.cricketGain = cricketGain;
+    }
+
     this.ensureFlightAndWingNodes(ctx);
   }
 
@@ -545,21 +653,49 @@ export class GameAudio {
     if (!this.ctx) return;
     const now = this.ctx.currentTime;
     const nf = Math.max(0, Math.min(1, nightFactor));
+    const profile = computeNightAmbienceProfile(nf, outdoors);
+
     if (this.droneGain) {
-      const targetDrone = this.muted ? 0 : 0.012 + nf * 0.018;
+      const targetDrone = this.muted ? 0 : profile.droneGain;
       this.droneGain.gain.setTargetAtTime(targetDrone, now, 0.25);
     }
     if (this.windGain) {
-      const outdoorScale = outdoors ? 1.0 : 0.3;
-      const targetWind = this.muted ? 0 : (0.012 + nf * 0.036) * outdoorScale;
+      const targetWind = this.muted ? 0 : profile.windGain;
       this.windGain.gain.setTargetAtTime(targetWind, now, 0.35);
     }
+    if (this.cricketGain) {
+      const targetCricket = this.muted ? 0 : profile.cricketBedGain;
+      this.cricketGain.gain.setTargetAtTime(targetCricket, now, 0.4);
+    }
 
-    if (!this.muted && outdoors && nf > 0.2) {
-      this.creakTimer -= dt;
-      if (this.creakTimer <= 0) {
-        this.creakTimer = 5.5 + Math.random() * 8.5;
-        this.playBranchCreak();
+    if (!this.muted && nf > 0.2) {
+      if (outdoors) {
+        this.creakTimer -= dt;
+        if (this.creakTimer <= 0) {
+          this.creakTimer = 5.5 + Math.random() * 8.5;
+          this.playBranchCreak();
+        }
+      }
+
+      this.nightAmbientTimer -= dt * Math.max(0.25, profile.nightEventRate);
+      if (this.nightAmbientTimer <= 0) {
+        this.nightAmbientTimer = outdoors ? 2.4 + Math.random() * 3.8 : 4.2 + Math.random() * 5.0;
+        const roll = Math.random();
+        if (outdoors) {
+          if (roll < 0.44) {
+            this.playNightCricketChirp();
+          } else if (roll < 0.72 && nf > 0.32) {
+            this.playNightOwlHoot();
+          } else {
+            this.playNightLeafRustle();
+          }
+        } else {
+          if (roll < 0.55) {
+            this.playNightCricketChirp(0.32);
+          } else {
+            this.playCabinWoodCreak();
+          }
+        }
       }
     }
   }
@@ -1058,6 +1194,169 @@ export class GameAudio {
     this.playThunder3D(kind, strikeX, strikeY, strikeZ, outdoors);
   }
 
+  private connectWithRandomPan(ctx: AudioContext, source: AudioNode, panSpan = 1.6) {
+    if (typeof ctx.createStereoPanner === 'function') {
+      const panner = ctx.createStereoPanner();
+      panner.pan.setValueAtTime((Math.random() - 0.5) * panSpan, ctx.currentTime);
+      source.connect(panner);
+      panner.connect(ctx.destination);
+      return panner;
+    }
+    source.connect(ctx.destination);
+    return null;
+  }
+
+  public playNightCricketChirp(volumeScale = 1.0) {
+    const ctx = this.ensureContext();
+    if (!ctx || this.muted) return;
+    const now = ctx.currentTime;
+    const baseFreq = 3050 + Math.random() * 580;
+    const pulses = 3 + Math.floor(Math.random() * 2);
+    const out = this.createStereoPannerOrPass(ctx, (Math.random() - 0.5) * 1.65);
+
+    for (let i = 0; i < pulses; i++) {
+      const start = now + i * 0.056;
+      const osc = ctx.createOscillator();
+      osc.type = 'triangle';
+      osc.frequency.setValueAtTime(baseFreq, start);
+      osc.frequency.exponentialRampToValueAtTime(baseFreq * 0.94, start + 0.032);
+
+      const bp = ctx.createBiquadFilter();
+      bp.type = 'bandpass';
+      bp.frequency.setValueAtTime(baseFreq, start);
+      bp.Q.value = 3.6;
+
+      const gain = ctx.createGain();
+      gain.gain.setValueAtTime(0.0004, start);
+      gain.gain.linearRampToValueAtTime(0.016 * volumeScale, start + 0.006);
+      gain.gain.exponentialRampToValueAtTime(0.0004, start + 0.034);
+
+      osc.connect(bp);
+      bp.connect(gain);
+      gain.connect(out);
+      osc.start(start);
+      osc.stop(start + 0.038);
+    }
+
+    this.scheduleDisconnect(out, 450);
+  }
+
+  public playNightOwlHoot() {
+    const ctx = this.ensureContext();
+    if (!ctx || this.muted) return;
+    const now = ctx.currentTime;
+    const out = this.createStereoPannerOrPass(ctx, (Math.random() - 0.5) * 1.7);
+    const basePitch = 415 + Math.random() * 65;
+
+    // Two-part low-poly nocturnal hoot: "hoo... hoo-hooo"
+    const notes: Array<{ offset: number; dur: number; freq: number; endFreq: number; peak: number }> = [
+      { offset: 0, dur: 0.34, freq: basePitch, endFreq: basePitch * 0.91, peak: 0.022 },
+      { offset: 0.56, dur: 0.18, freq: basePitch * 1.03, endFreq: basePitch * 0.97, peak: 0.019 },
+      { offset: 0.8, dur: 0.48, freq: basePitch * 0.96, endFreq: basePitch * 0.82, peak: 0.024 },
+    ];
+
+    for (const n of notes) {
+      const start = now + n.offset;
+      const osc = ctx.createOscillator();
+      osc.type = 'triangle';
+      osc.frequency.setValueAtTime(n.freq, start);
+      osc.frequency.exponentialRampToValueAtTime(n.endFreq, start + n.dur);
+
+      const lp = ctx.createBiquadFilter();
+      lp.type = 'lowpass';
+      lp.frequency.setValueAtTime(720, start);
+      lp.Q.value = 1.2;
+
+      const gain = ctx.createGain();
+      gain.gain.setValueAtTime(0.0005, start);
+      gain.gain.linearRampToValueAtTime(n.peak, start + 0.06);
+      gain.gain.exponentialRampToValueAtTime(0.0005, start + n.dur);
+
+      osc.connect(lp);
+      lp.connect(gain);
+      gain.connect(out);
+      osc.start(start);
+      osc.stop(start + n.dur + 0.03);
+    }
+
+    this.scheduleDisconnect(out, 1550);
+  }
+
+  public playNightLeafRustle() {
+    const ctx = this.ensureContext();
+    if (!ctx || this.muted) return;
+    const now = ctx.currentTime;
+    const dur = 0.24 + Math.random() * 0.16;
+    const out = this.createStereoPannerOrPass(ctx, (Math.random() - 0.5) * 1.7);
+
+    const src = ctx.createBufferSource();
+    src.buffer = this.createPinkNoiseBuffer(ctx, dur + 0.08);
+
+    const bp = ctx.createBiquadFilter();
+    bp.type = 'bandpass';
+    bp.frequency.setValueAtTime(1180 + Math.random() * 420, now);
+    bp.frequency.exponentialRampToValueAtTime(580, now + dur);
+    bp.Q.value = 1.45;
+
+    const gain = ctx.createGain();
+    gain.gain.setValueAtTime(0.0005, now);
+    gain.gain.linearRampToValueAtTime(0.022 + Math.random() * 0.012, now + dur * 0.3);
+    gain.gain.exponentialRampToValueAtTime(0.0005, now + dur);
+
+    src.connect(bp);
+    bp.connect(gain);
+    gain.connect(out);
+    src.start(now);
+    src.stop(now + dur + 0.03);
+
+    this.scheduleDisconnect(out, Math.round((dur + 0.2) * 1000));
+  }
+
+  public playCabinWoodCreak() {
+    const ctx = this.ensureContext();
+    if (!ctx || this.muted) return;
+    const now = ctx.currentTime;
+    const dur = 0.26 + Math.random() * 0.18;
+    const out = this.createStereoPannerOrPass(ctx, (Math.random() - 0.5) * 1.2);
+
+    const osc = ctx.createOscillator();
+    osc.type = 'triangle';
+    const startFreq = 115 + Math.random() * 45;
+    osc.frequency.setValueAtTime(startFreq, now);
+    osc.frequency.linearRampToValueAtTime(startFreq * 0.78, now + dur);
+
+    const bp = ctx.createBiquadFilter();
+    bp.type = 'bandpass';
+    bp.frequency.setValueAtTime(280, now);
+    bp.Q.value = 3.8;
+
+    const gain = ctx.createGain();
+    gain.gain.setValueAtTime(0.0005, now);
+    gain.gain.linearRampToValueAtTime(0.018, now + dur * 0.25);
+    gain.gain.exponentialRampToValueAtTime(0.0005, now + dur);
+
+    osc.connect(bp);
+    bp.connect(gain);
+    gain.connect(out);
+    osc.start(now);
+    osc.stop(now + dur + 0.03);
+
+    this.scheduleDisconnect(out, Math.round((dur + 0.2) * 1000));
+  }
+
+  private createStereoPannerOrPass(ctx: AudioContext, pan: number): AudioNode {
+    if (typeof ctx.createStereoPanner === 'function') {
+      const panner = ctx.createStereoPanner();
+      panner.pan.setValueAtTime(clamp(pan, -1, 1), ctx.currentTime);
+      panner.connect(ctx.destination);
+      return panner;
+    }
+    const g = ctx.createGain();
+    g.gain.value = 1;
+    g.connect(ctx.destination);
+    return g;
+  }
+
   private playBranchCreak() {
     const ctx = this.ensureContext();
     if (!ctx || this.muted) return;
@@ -1082,21 +1381,15 @@ export class GameAudio {
     gain.gain.linearRampToValueAtTime(0.022 + Math.random() * 0.014, now + dur * 0.22);
     gain.gain.exponentialRampToValueAtTime(0.0005, now + dur);
 
-    if (typeof ctx.createStereoPanner === 'function') {
-      const panner = ctx.createStereoPanner();
-      panner.pan.setValueAtTime((Math.random() - 0.5) * 1.7, now);
-      osc.connect(filter);
-      filter.connect(gain);
-      gain.connect(panner);
-      panner.connect(ctx.destination);
-    } else {
-      osc.connect(filter);
-      filter.connect(gain);
-      gain.connect(ctx.destination);
-    }
+    const panned = this.connectWithRandomPan(ctx, gain, 1.7);
+    osc.connect(filter);
+    filter.connect(gain);
 
     osc.start(now);
     osc.stop(now + dur + 0.02);
+    if (panned) {
+      this.scheduleDisconnect(panned, Math.round((dur + 0.15) * 1000));
+    }
   }
 
   public playTone(freq: number, duration: number, type: OscillatorType = 'triangle', volume = 0.08) {
@@ -1116,8 +1409,129 @@ export class GameAudio {
     osc.stop(now + duration);
   }
 
-  public playFootstep() {
-    this.playTone(95, 0.07, 'sine', 0.045);
+  public playFootstep(surface: FootstepSurface = 'grass', intensity = 1.0) {
+    const ctx = this.ensureContext();
+    if (!ctx || this.muted) return;
+    const now = ctx.currentTime;
+    const scale = clamp(intensity, 0.55, 1.5);
+    const parity = this.stepParity;
+    this.stepParity = (this.stepParity + 1) & 1;
+    const pitchVar = (parity === 0 ? 1.04 : 0.96) * (0.95 + Math.random() * 0.1);
+    const out = this.createStereoPannerOrPass(ctx, parity === 0 ? -0.1 : 0.1);
+
+    if (surface === 'wood') {
+      // Hollow cabin/bridge wooden plank knock + warm board resonance
+      const bodyOsc = ctx.createOscillator();
+      bodyOsc.type = 'triangle';
+      bodyOsc.frequency.setValueAtTime(142 * pitchVar, now);
+      bodyOsc.frequency.exponentialRampToValueAtTime(66 * pitchVar, now + 0.075);
+
+      const plankBp = ctx.createBiquadFilter();
+      plankBp.type = 'bandpass';
+      plankBp.frequency.setValueAtTime(320 * pitchVar, now);
+      plankBp.Q.value = 2.1;
+
+      const bodyGain = ctx.createGain();
+      bodyGain.gain.setValueAtTime(0.068 * scale, now);
+      bodyGain.gain.exponentialRampToValueAtTime(0.0008, now + 0.085);
+
+      bodyOsc.connect(plankBp);
+      plankBp.connect(bodyGain);
+      bodyGain.connect(out);
+      bodyOsc.start(now);
+      bodyOsc.stop(now + 0.095);
+
+      // Dry wooden heel tap transient
+      const tapSrc = ctx.createBufferSource();
+      tapSrc.buffer = this.createPinkNoiseBuffer(ctx, 0.08);
+      const tapBp = ctx.createBiquadFilter();
+      tapBp.type = 'bandpass';
+      tapBp.frequency.setValueAtTime(880 * pitchVar, now);
+      tapBp.Q.value = 2.6;
+      const tapGain = ctx.createGain();
+      tapGain.gain.setValueAtTime(0.044 * scale, now);
+      tapGain.gain.exponentialRampToValueAtTime(0.0008, now + 0.036);
+
+      tapSrc.connect(tapBp);
+      tapBp.connect(tapGain);
+      tapGain.connect(out);
+      tapSrc.start(now);
+      tapSrc.stop(now + 0.045);
+
+      this.scheduleDisconnect(out, 180);
+      return;
+    }
+
+    if (surface === 'stone') {
+      // Crisp cobblestone tap + tight low click
+      const clickOsc = ctx.createOscillator();
+      clickOsc.type = 'triangle';
+      clickOsc.frequency.setValueAtTime(165 * pitchVar, now);
+      clickOsc.frequency.exponentialRampToValueAtTime(78, now + 0.045);
+
+      const clickGain = ctx.createGain();
+      clickGain.gain.setValueAtTime(0.045 * scale, now);
+      clickGain.gain.exponentialRampToValueAtTime(0.0008, now + 0.05);
+
+      clickOsc.connect(clickGain);
+      clickGain.connect(out);
+      clickOsc.start(now);
+      clickOsc.stop(now + 0.055);
+
+      const gritSrc = ctx.createBufferSource();
+      gritSrc.buffer = this.createPinkNoiseBuffer(ctx, 0.06);
+      const gritBp = ctx.createBiquadFilter();
+      gritBp.type = 'bandpass';
+      gritBp.frequency.setValueAtTime(1450 * pitchVar, now);
+      gritBp.Q.value = 2.4;
+      const gritGain = ctx.createGain();
+      gritGain.gain.setValueAtTime(0.036 * scale, now);
+      gritGain.gain.exponentialRampToValueAtTime(0.0008, now + 0.032);
+
+      gritSrc.connect(gritBp);
+      gritBp.connect(gritGain);
+      gritGain.connect(out);
+      gritSrc.start(now);
+      gritSrc.stop(now + 0.04);
+
+      this.scheduleDisconnect(out, 160);
+      return;
+    }
+
+    // Forest grass / moss: soft brushing foliage rustle + muted soil thud
+    const brushSrc = ctx.createBufferSource();
+    brushSrc.buffer = this.createPinkNoiseBuffer(ctx, 0.12);
+    const brushBp = ctx.createBiquadFilter();
+    brushBp.type = 'bandpass';
+    brushBp.frequency.setValueAtTime(1680 * pitchVar, now);
+    brushBp.frequency.exponentialRampToValueAtTime(820 * pitchVar, now + 0.08);
+    brushBp.Q.value = 1.05;
+
+    const brushGain = ctx.createGain();
+    brushGain.gain.setValueAtTime(0.0008, now);
+    brushGain.gain.linearRampToValueAtTime(0.046 * scale, now + 0.012);
+    brushGain.gain.exponentialRampToValueAtTime(0.0008, now + 0.085);
+
+    brushSrc.connect(brushBp);
+    brushBp.connect(brushGain);
+    brushGain.connect(out);
+    brushSrc.start(now);
+    brushSrc.stop(now + 0.095);
+
+    const earthOsc = ctx.createOscillator();
+    earthOsc.type = 'sine';
+    earthOsc.frequency.setValueAtTime(84 * pitchVar, now);
+    earthOsc.frequency.exponentialRampToValueAtTime(44, now + 0.055);
+    const earthGain = ctx.createGain();
+    earthGain.gain.setValueAtTime(0.032 * scale, now);
+    earthGain.gain.exponentialRampToValueAtTime(0.0008, now + 0.06);
+
+    earthOsc.connect(earthGain);
+    earthGain.connect(out);
+    earthOsc.start(now);
+    earthOsc.stop(now + 0.068);
+
+    this.scheduleDisconnect(out, 180);
   }
 
   public playJump() {
@@ -1393,6 +1807,15 @@ export class GameAudio {
     this.windLfo = null;
     this.stopAndDisconnect(this.windGain);
     this.windGain = null;
+
+    this.stopAndDisconnect(this.cricketOsc);
+    this.cricketOsc = null;
+    this.stopAndDisconnect(this.cricketLfo);
+    this.cricketLfo = null;
+    this.stopAndDisconnect(this.cricketLfoGain);
+    this.cricketLfoGain = null;
+    this.stopAndDisconnect(this.cricketGain);
+    this.cricketGain = null;
 
     this.stopAndDisconnect(this.wingOsc);
     this.wingOsc = null;

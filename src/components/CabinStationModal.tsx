@@ -364,7 +364,7 @@ export const CabinStationModal: React.FC<CabinStationModalProps> = ({
                       {count > 0 ? '> ' : ''}Muda de {INGREDIENT_NAMES[pid]}
                     </div>
                     <div className="text-base text-white">
-                      2 noites após regar com o Regador
+                      2 dias se regar (3 dias sem regar)
                     </div>
                   </div>
                   <span className="text-lg font-bold text-white">x{count}</span>

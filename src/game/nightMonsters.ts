@@ -66,24 +66,82 @@ export function isInCrossroadsFog(x: number, z: number): boolean {
   );
 }
 
-const SCRAMBLE_GLYPHS = ['#', '?', '*', '%', '0', '3', '!', '&'];
+const SCRAMBLE_GLYPHS = ['#', '?', '*', '%', '0', '3', '!', '&', '~', '+'];
 
-export function scrambleSignText(realText: string, tick: number): string {
+export function scrambleSignText(realText: string, tick: number, revealProgress = 0): string {
+  const reveal = Math.max(0, Math.min(1, revealProgress));
+  if (reveal >= 0.99) return realText;
+
   let out = '';
   for (let i = 0; i < realText.length; i++) {
     const ch = realText[i];
-    if (ch === ' ' || ch === '\n' || ch === '<' || ch === '>' || ch === '-') {
+    if (ch === ' ' || ch === '\n' || ch === '<' || ch === '>' || ch === '-' || ch === '^' || ch === 'v' || ch === ':') {
+      out += ch;
+      continue;
+    }
+    // Deterministic per-character unlock threshold so letters solidify progressively under lantern light
+    const charThreshold = 0.06 + (((i * 37 + ch.charCodeAt(0) * 13) % 90) / 100);
+    if (reveal >= charThreshold) {
       out += ch;
       continue;
     }
     const hash = (i * 17 + tick * 7 + ch.charCodeAt(0)) % 11;
-    if (hash < 6) {
-      out += SCRAMBLE_GLYPHS[(i + tick + ch.charCodeAt(0)) % SCRAMBLE_GLYPHS.length];
+    if (reveal <= 0.02 || hash < 8) {
+      out += SCRAMBLE_GLYPHS[(i * 3 + tick + ch.charCodeAt(0)) % SCRAMBLE_GLYPHS.length];
     } else {
       out += ch;
     }
   }
   return out;
+}
+
+export function computeSignLanternRevealTarget(
+  distToSign: number,
+  lanternState: 'strong' | 'low' | 'off' | 'ember',
+  lanternRadius: number
+): { targetReveal: number; revealSpeed: number } {
+  if (lanternState === 'off') {
+    return { targetReveal: 0, revealSpeed: 3.2 };
+  }
+  if (lanternState === 'ember') {
+    if (distToSign > 2.6) return { targetReveal: 0, revealSpeed: 2.4 };
+    const t = Math.max(0, Math.min(1, 1 - distToSign / 2.6));
+    return { targetReveal: Number((t * 0.35).toFixed(3)), revealSpeed: 0.5 };
+  }
+  if (lanternState === 'low') {
+    const maxDist = Math.max(4.5, Math.min(7.8, lanternRadius * 0.58));
+    const fullDist = 3.6;
+    if (distToSign >= maxDist) return { targetReveal: 0, revealSpeed: 2.2 };
+    if (distToSign <= fullDist) return { targetReveal: 1, revealSpeed: 0.9 };
+    const t = 1 - (distToSign - fullDist) / (maxDist - fullDist);
+    return { targetReveal: Number(t.toFixed(3)), revealSpeed: 0.9 };
+  }
+  // 'strong' lantern reveals faster and from further away
+  const maxDist = Math.max(7.5, Math.min(13.0, lanternRadius * 0.52));
+  const fullDist = 6.0;
+  if (distToSign >= maxDist) return { targetReveal: 0, revealSpeed: 2.4 };
+  if (distToSign <= fullDist) return { targetReveal: 1, revealSpeed: 2.2 };
+  const t = 1 - (distToSign - fullDist) / (maxDist - fullDist);
+  return { targetReveal: Number(t.toFixed(3)), revealSpeed: 2.2 };
+}
+
+export function stepSignRevealProgress(
+  currentReveal: number,
+  targetReveal: number,
+  dt: number,
+  revealSpeed: number
+): number {
+  const cur = Math.max(0, Math.min(1, currentReveal));
+  const tgt = Math.max(0, Math.min(1, targetReveal));
+  const clampedDt = Math.max(0, Math.min(0.25, dt));
+  if (tgt > cur) {
+    return Math.min(tgt, cur + revealSpeed * clampedDt);
+  }
+  if (tgt < cur) {
+    const scrambleSpeed = Math.max(2.0, revealSpeed);
+    return Math.max(tgt, cur - scrambleSpeed * clampedDt);
+  }
+  return cur;
 }
 
 /**

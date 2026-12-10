@@ -1,5 +1,6 @@
-import React, { useEffect, useMemo, useRef } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { TOWN_A, TOWN_B, TOWN_C } from '../game/alchemy';
+import { FAUNA_HABITAT_ZONES, FAUNA_SPECIES_META } from '../game/faunaBuilder';
 import {
   CABIN_POS,
   NARROW_BRIDGES,
@@ -23,23 +24,6 @@ const TOWN_DISPLAY_NAMES: Record<TownId, string> = {
   mirror_bridge: "Ponte do Espelho d'Água",
   willow_root: 'Raiz Oca do Salgueiro',
 };
-
-// Fixed, road-free, label-free habitat coordinates (strictly 1 icon per species/habitat zone)
-const HABITAT_ZONES: Array<{
-  species: FaunaSpecies;
-  habitatName: string;
-  wx: number;
-  wz: number;
-}> = [
-  { species: 'frog', habitatName: 'Lago e Riachos', wx: 40, wz: 22 },
-  { species: 'rabbit', habitatName: 'Clareira Noroeste', wx: -118, wz: 14 },
-  { species: 'fox', habitatName: 'Mata Oeste', wx: -262, wz: 95 },
-  { species: 'deer', habitatName: 'Campos Leste', wx: 242, wz: 34 },
-  { species: 'squirrel', habitatName: 'Pinhal Nordeste', wx: 122, wz: 210 },
-  { species: 'owl', habitatName: 'Copas Centrais', wx: -132, wz: 246 },
-  { species: 'boar', habitatName: 'Mata Profunda Sul', wx: -148, wz: 386 },
-  { species: 'beetle', habitatName: 'Bosque Musgoso Sudeste', wx: 156, wz: 374 },
-];
 
 function toMapCoords(wx: number, wz: number): { px: number; py: number } {
   return {
@@ -450,30 +434,42 @@ export const TornPaperMap: React.FC<TornPaperMapProps> = ({
   const playerPy = Math.max(44, Math.min(CANVAS_H - 28, pl.py));
   const playerAngleDeg = (-hud.playerYaw * 180) / Math.PI;
 
-  // Strictly 1 representative icon per habitat zone (no per-animal repetition)
+  const [hoveredZoneId, setHoveredZoneId] = useState<string | null>(null);
+
+  // Strictly 1 representative icon per habitat zone, synchronized 1:1 with world fauna spawns
   const habitatIcons = useMemo(() => {
-    const bySpecies = new Map<FaunaSpecies, FaunaMapMarker[]>();
+    const byZone = new Map<string, FaunaMapMarker[]>();
     for (const m of hud.faunaMarkers) {
-      const list = bySpecies.get(m.species);
+      if (!m.zoneId) continue;
+      const list = byZone.get(m.zoneId);
       if (list) list.push(m);
-      else bySpecies.set(m.species, [m]);
+      else byZone.set(m.zoneId, [m]);
     }
-    return HABITAT_ZONES.map((zone) => {
-      const markers = bySpecies.get(zone.species) ?? [];
-      const anyActive = markers.some((m) => m.active);
-      const sample = markers[0];
+    return FAUNA_HABITAT_ZONES.map((zone) => {
+      const markers = (byZone.get(zone.id) ?? []).filter((m) => m.species === zone.species);
+      const activeCount = markers.filter((m) => m.active).length;
+      const totalCount = markers.length;
+      const anyActive = totalCount === 0 || activeCount > 0;
+      const meta = FAUNA_SPECIES_META[zone.species];
       const pt = toMapCoords(zone.wx, zone.wz);
       return {
+        id: zone.id,
         species: zone.species,
         habitatName: zone.habitatName,
-        label: sample?.label ?? zone.species,
-        dropLabel: sample?.dropLabel ?? '',
+        label: meta.label,
+        dropLabel: meta.dropLabel,
+        activeCount,
+        totalCount,
         active: anyActive,
         px: pt.px,
         py: pt.py,
       };
     });
   }, [hud.faunaMarkers]);
+
+  const hoveredHabitat = hoveredZoneId
+    ? habitatIcons.find((h) => h.id === hoveredZoneId) ?? null
+    : null;
 
   // Town labels positioned cleanly below each town marker, completely clear of all roads
   const townLabels = [
@@ -605,24 +601,56 @@ export const TornPaperMap: React.FC<TornPaperMapProps> = ({
               );
             })}
 
-            {/* Strictly 1 Clean Pixel Icon per Habitat Zone (off the roads) */}
+            {/* Strictly 1 Clean Pixel Icon per Habitat Zone (synced with world spawns) */}
             {habitatIcons.map((hab) => (
               <div
-                key={hab.species}
+                key={hab.id}
+                role="button"
+                tabIndex={0}
+                aria-label={hab.label}
                 style={{
                   left: `${(hab.px / CANVAS_W) * 100}%`,
                   top: `${(hab.py / CANVAS_H) * 100}%`,
                 }}
-                title={`${hab.label} (${hab.habitatName})${hab.dropLabel ? ` · ${hab.dropLabel}` : ''}${
-                  !hab.active ? ' · Recolhido à noite' : ''
-                }`}
-                className={`pointer-events-auto absolute -translate-x-1/2 -translate-y-1/2 cursor-help transition-opacity duration-200 ${
-                  hab.active ? 'opacity-100' : 'opacity-45'
+                onMouseEnter={() => setHoveredZoneId(hab.id)}
+                onMouseLeave={() =>
+                  setHoveredZoneId((prev) => (prev === hab.id ? null : prev))
+                }
+                onFocus={() => setHoveredZoneId(hab.id)}
+                onBlur={() =>
+                  setHoveredZoneId((prev) => (prev === hab.id ? null : prev))
+                }
+                className={`pointer-events-auto absolute -translate-x-1/2 -translate-y-1/2 cursor-pointer p-1.5 transition-transform duration-150 hover:scale-125 focus:scale-125 focus:outline-none ${
+                  hab.active ? 'opacity-100' : 'opacity-50'
                 }`}
               >
                 <PixelFaunaMapIcon species={hab.species} />
               </div>
             ))}
+
+            {/* Floating Hover Tooltip showing the Animal Name & Live Zone Availability */}
+            {hoveredHabitat && (
+              <div
+                role="tooltip"
+                style={{
+                  left: `${Math.max(14, Math.min(86, (hoveredHabitat.px / CANVAS_W) * 100))}%`,
+                  top: `${(hoveredHabitat.py / CANVAS_H) * 100}%`,
+                }}
+                className={`pointer-events-none absolute z-20 -translate-x-1/2 whitespace-nowrap border-2 border-[#2b180a] bg-[#f7ebd0] px-2 py-1 text-center text-[#1f1208] shadow-[2px_2px_0px_#2b180a] ${
+                  hoveredHabitat.py < 82 ? 'translate-y-4' : '-translate-y-[calc(100%+12px)]'
+                }`}
+              >
+                <div className="text-xs font-bold leading-tight">{hoveredHabitat.label}</div>
+                <div className="text-[10px] font-bold leading-tight text-[#5c3a1d]">
+                  {hoveredHabitat.habitatName} ·{' '}
+                  {hoveredHabitat.totalCount > 0
+                    ? hoveredHabitat.activeCount > 0
+                      ? `${hoveredHabitat.activeCount}/${hoveredHabitat.totalCount} animais`
+                      : 'Reaparecendo em breve'
+                    : hoveredHabitat.dropLabel}
+                </div>
+              </div>
+            )}
 
             {/* High-Contrast Player / Dragonfly Marker (bright cyan-blue with crisp white halo so it never blends into Cabin) */}
             <div

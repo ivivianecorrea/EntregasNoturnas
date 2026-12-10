@@ -42,6 +42,7 @@ export type FaunaSpecies =
 
 export interface FaunaMapMarker {
   id: string;
+  zoneId?: string;
   species: FaunaSpecies;
   label: string;
   dropLabel: string;
@@ -80,6 +81,16 @@ export type PotionId =
   | 'elixir_orvalho'
   | 'tonico_nevoa'
   | 'essencia_cinzas';
+
+export type RecipeId =
+  | PotionId
+  | 'oleo_solar'
+  | 'oleo_brasa'
+  | 'oleo_cristalino'
+  | 'oleo_cinzas'
+  | 'cura_campestre'
+  | 'frasco_suspiro'
+  | 'tonico_agilidade';
 
 export type OrderTag = 'frasco frágil' | 'entrega urgente' | 'receita pura' | 'selo noturno';
 

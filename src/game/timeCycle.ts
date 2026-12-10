@@ -236,3 +236,76 @@ export function advanceGameHour(hourFloat: number, dtSeconds: number, rate = GAM
     wrappedDay,
   };
 }
+
+export interface CelestialSkyPositions {
+  sunPos: { x: number; y: number; z: number };
+  moonPos: { x: number; y: number; z: number };
+  sunVisible: boolean;
+  moonVisible: boolean;
+  sunlightFactor: number;
+}
+
+export function computeCelestialSkyPositions(
+  hourFloat: number,
+  orbitRadius = 122
+): CelestialSkyPositions {
+  const h = normalizeHour(hourFloat);
+  const sunAngle = ((h - 6) / 24) * Math.PI * 2;
+  const moonAngle = sunAngle + Math.PI;
+  const orbitalTilt = 0.36;
+  const cosTilt = Math.cos(orbitalTilt);
+  const sinTilt = Math.sin(orbitalTilt);
+
+  const sunPos = {
+    x: Math.cos(sunAngle) * orbitRadius,
+    y: Math.sin(sunAngle) * cosTilt * orbitRadius,
+    z: -Math.sin(sunAngle) * sinTilt * orbitRadius,
+  };
+  const moonPos = {
+    x: Math.cos(moonAngle) * orbitRadius,
+    y: Math.sin(moonAngle) * cosTilt * orbitRadius,
+    z: -Math.sin(moonAngle) * sinTilt * orbitRadius,
+  };
+
+  const sunlightFactor = Math.max(0, Math.min(1, (Math.sin(sunAngle) + 0.05) / 0.35));
+
+  return {
+    sunPos,
+    moonPos,
+    sunVisible: sunPos.y > -10,
+    moonVisible: moonPos.y > -10,
+    sunlightFactor,
+  };
+}
+
+export interface CabinLightingProfile {
+  cabinLampIntensity: number;
+  sunIntensity: number;
+  hemiIntensity: number;
+  allowExteriorWorldLights: boolean;
+}
+
+export function computeCabinLightingProfile(
+  isInsideCabin: boolean,
+  atmoSunIntensity: number,
+  atmoHemiIntensity: number,
+  stormIntensity = 0
+): CabinLightingProfile {
+  if (!isInsideCabin) {
+    return {
+      cabinLampIntensity: 2.6,
+      sunIntensity: atmoSunIntensity,
+      hemiIntensity: atmoHemiIntensity,
+      allowExteriorWorldLights: true,
+    };
+  }
+
+  const hasDaySunlight = atmoSunIntensity > 0.25 && stormIntensity < 0.85;
+  return {
+    cabinLampIntensity: 3.6,
+    sunIntensity: hasDaySunlight ? atmoSunIntensity * 0.42 : 0,
+    hemiIntensity: hasDaySunlight ? atmoHemiIntensity * 0.35 : 0,
+    allowExteriorWorldLights: false,
+  };
+}
+

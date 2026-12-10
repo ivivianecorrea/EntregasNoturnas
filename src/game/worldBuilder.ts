@@ -24,12 +24,13 @@ import {
 } from './physics';
 import type { Ps1MaterialSet } from './ps1Materials';
 import {
-  drawPixelSprite,
-  HEAL_TONIC_SPRITE,
+  drawMuralItemSprite,
   INGREDIENT_SPRITES,
-  POTION_SPRITES,
+  RECIPE_RESULT_SPRITES,
 } from './ingredientSprites';
+import { getRecipePosterEntries } from './alchemy';
 import { createPotionModelKit } from './potionModels';
+import { GARDEN_DRY_GROWTH_DAYS, GARDEN_WATERED_GROWTH_DAYS } from './garden';
 import {
   distanceToAnyRoad,
   MIRROR_PUDDLES,
@@ -42,15 +43,19 @@ import {
 import { buildThreeTowns } from './townBuilder';
 import {
   buildForestFauna,
+  FAUNA_HABITAT_ZONES,
+  getWaterProximity,
   type ForestCritterRig,
   type ForestObstacleCircle,
 } from './faunaBuilder';
 import type {
   AabbCollider,
   GardenBedStatus,
+  IngredientId,
   InteractableInfo,
   PlantIngredientId,
   PotionId,
+  RecipeId,
   TownId,
 } from './types';
 
@@ -71,8 +76,9 @@ export interface CrossroadsSignpost {
   z: number;
   lines: string[];
   inFogZone: boolean;
+  revealProgress: number;
   interactable: InteractableInfo;
-  refreshSign: (fogActive: boolean, tick: number) => void;
+  refreshSign: (fogActive: boolean, tick: number, revealProgress?: number) => void;
 }
 
 export interface PlantBedVisual {
@@ -92,6 +98,7 @@ export interface WorldRefs {
   root: THREE.Group;
   interactables: InteractableInfo[];
   interactableTargets: THREE.Object3D[];
+  groundSurfaceTargets: THREE.Object3D[];
   plantBeds: Map<string, PlantBedVisual>;
   wildPlants: Map<string, WildPlantNode>;
   wateringCanProp: THREE.Group;
@@ -129,6 +136,10 @@ export interface WorldRefs {
     glowHex?: number
   ) => void;
   syncPackingCrate: (potionId: PotionId | null, sealedVisual: boolean) => void;
+  updateRecipePoster: (
+    discoveredIngredients: ReadonlySet<IngredientId>,
+    discoveredRecipes: ReadonlySet<RecipeId>
+  ) => void;
   oilLevelMesh: THREE.Mesh;
   syncPotionShelf: (shelfSlots: (PotionId | null)[], highlightedSlot?: number | null) => void;
   getNearestFreeShelfSlotForHit: (
@@ -137,6 +148,11 @@ export interface WorldRefs {
     preferredTier?: number
   ) => number | null;
   starsPoints: THREE.Points;
+  sunGroup: THREE.Group;
+  moonGroup: THREE.Group;
+  sunHaloMesh: THREE.Mesh;
+  moonHaloMesh: THREE.Mesh;
+  cabinLight: THREE.PointLight;
   firefliesPoints: THREE.Points;
   firefliesUniforms: {
     uTime: { value: number };
@@ -162,6 +178,7 @@ export function buildWorld(mats: Ps1MaterialSet): WorldRefs {
   const textures: THREE.Texture[] = [];
   const interactables: InteractableInfo[] = [];
   const interactableTargets: THREE.Object3D[] = [];
+  const groundSurfaceTargets: THREE.Object3D[] = [];
   const plantBeds = new Map<string, PlantBedVisual>();
   const wildPlants = new Map<string, WildPlantNode>();
   const ambientLights: THREE.PointLight[] = [];
@@ -195,6 +212,7 @@ export function buildWorld(mats: Ps1MaterialSet): WorldRefs {
   const terrainMesh = new THREE.Mesh(terrainGeo, mats.terrainMat);
   terrainMesh.receiveShadow = true;
   root.add(terrainMesh);
+  groundSurfaceTargets.push(terrainMesh);
 
   // 2. Long winding cobblestone paths & narrow bridges over ravines
   const isOverBridgeSpan = (mx: number, mz: number): boolean => {
@@ -221,6 +239,7 @@ export function buildWorld(mats: Ps1MaterialSet): WorldRefs {
       seg.rotation.y = Math.atan2(x2 - x1, z2 - z1);
       seg.receiveShadow = true;
       root.add(seg);
+      groundSurfaceTargets.push(seg);
     }
   };
 
@@ -256,6 +275,7 @@ export function buildWorld(mats: Ps1MaterialSet): WorldRefs {
     );
     deck.position.set(0, b.deckY - 0.11, 0);
     bg.add(deck);
+    groundSurfaceTargets.push(deck);
 
     // Support pilings & cross-timbers strictly underneath deck
     for (const pz of [-6.2, 0, 6.2]) {
@@ -297,6 +317,7 @@ export function buildWorld(mats: Ps1MaterialSet): WorldRefs {
     rim.rotation.x = -Math.PI / 2;
     rim.position.set(puddle.x, py + 0.05, puddle.z);
     root.add(rim);
+    groundSurfaceTargets.push(pMesh, rim);
   }
 
   // 3. Alchemist Cabin at (0, 0) with Porch & Open Doorway
@@ -308,12 +329,14 @@ export function buildWorld(mats: Ps1MaterialSet): WorldRefs {
   foundation.position.set(0, 0.04, 0);
   foundation.receiveShadow = true;
   cabinGroup.add(foundation);
+  groundSurfaceTargets.push(foundation);
 
   // Front Porch Deck extending out to z = +5.2
   const porchDeck = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(7.4, 0.16, 1.8)), mats.cabinFloorMat);
   porchDeck.position.set(0, 0.1, 4.4);
   porchDeck.receiveShadow = true;
   cabinGroup.add(porchDeck);
+  groundSurfaceTargets.push(porchDeck);
 
   for (const px of [-3.3, -1.45, 1.45, 3.3]) {
     const post = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(0.18, 2.9, 0.18)), mats.barkMat);
@@ -329,6 +352,7 @@ export function buildWorld(mats: Ps1MaterialSet): WorldRefs {
   floor.position.set(0, 0.16, 0);
   floor.receiveShadow = true;
   cabinGroup.add(floor);
+  groundSurfaceTargets.push(floor);
 
   const wallHeight = 3.2;
   const wallY = 0.2 + wallHeight / 2;
@@ -410,8 +434,36 @@ export function buildWorld(mats: Ps1MaterialSet): WorldRefs {
   porchLanternBody.position.set(1.55, 2.55, 5.15);
   cabinGroup.add(porchLanternBody);
 
-  const cabinLight = new THREE.PointLight(0xffb45c, 2.8, 17, 1.5);
-  cabinLight.position.set(0, 2.6, 0.6);
+  // Central Hanging Cabin Light Fixture in the exact middle of the cabin (0, 2.84, 0)
+  const centerLampGroup = new THREE.Group();
+  const ceilingPlate = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(0.36, 0.14, 0.36)), mats.barkMat);
+  ceilingPlate.position.set(0, 5.02, 0);
+  const suspensionRod = new THREE.Mesh(trackGeo(new THREE.CylinderGeometry(0.032, 0.032, 1.9, 5)), mats.barkMat);
+  suspensionRod.position.set(0, 4.05, 0);
+  const lampHood = new THREE.Mesh(trackGeo(new THREE.CylinderGeometry(0.14, 0.36, 0.18, 6)), mats.brassMat);
+  lampHood.position.set(0, 3.06, 0);
+  const lampCoreMat = trackMat(
+    new THREE.MeshBasicMaterial({
+      color: 0xffdf9a,
+      fog: false,
+    })
+  );
+  const lampCore = new THREE.Mesh(trackGeo(new THREE.OctahedronGeometry(0.16, 0)), lampCoreMat);
+  lampCore.position.set(0, 2.84, 0);
+  const strutGeo = trackGeo(new THREE.CylinderGeometry(0.018, 0.018, 0.34, 4));
+  for (let i = 0; i < 4; i++) {
+    const a = (i / 4) * Math.PI * 2 + Math.PI / 4;
+    const strut = new THREE.Mesh(strutGeo, mats.brassMat);
+    strut.position.set(Math.cos(a) * 0.21, 2.84, Math.sin(a) * 0.21);
+    centerLampGroup.add(strut);
+  }
+  const lampBase = new THREE.Mesh(trackGeo(new THREE.CylinderGeometry(0.22, 0.08, 0.12, 6)), mats.brassMat);
+  lampBase.position.set(0, 2.66, 0);
+  centerLampGroup.add(ceilingPlate, suspensionRod, lampHood, lampCore, lampBase);
+  cabinGroup.add(centerLampGroup);
+
+  const cabinLight = new THREE.PointLight(0xffb45c, 3.6, 8.4, 1.35);
+  cabinLight.position.set(0, 2.84, 0);
   cabinGroup.add(cabinLight);
   ambientLights.push(cabinLight);
 
@@ -470,30 +522,21 @@ export function buildWorld(mats: Ps1MaterialSet): WorldRefs {
   // Shared potion & empty flask kit for cabin stations
   const potionKit = createPotionModelKit(mats.uniforms);
 
-  // Interior Prop B: Cartaz de Receitas na Parede (pixelado rústico acima do caldeirão)
+  // Interior Prop B: Mural de Receitas na Parede (pixelado rústico acima do caldeirão, com descoberta progressiva)
+  const posterW = 184;
+  const posterH = 204;
   const posterCanvas = document.createElement('canvas');
-  posterCanvas.width = 160;
-  posterCanvas.height = 112;
+  posterCanvas.width = posterW;
+  posterCanvas.height = posterH;
   const pCtx = posterCanvas.getContext('2d')!;
   pCtx.imageSmoothingEnabled = false;
-  // Wood frame & warm aged parchment
-  pCtx.fillStyle = '#4f321e';
-  pCtx.fillRect(0, 0, 160, 112);
-  pCtx.fillStyle = '#e5d4af';
-  pCtx.fillRect(4, 4, 152, 104);
-  pCtx.strokeStyle = '#9d8258';
-  pCtx.lineWidth = 2;
-  pCtx.strokeRect(6, 6, 148, 100);
-  // Corner tacks
-  pCtx.fillStyle = '#6b221a';
-  pCtx.fillRect(8, 8, 3, 3);
-  pCtx.fillRect(149, 8, 3, 3);
-  // Header
-  pCtx.fillStyle = '#3c2516';
-  pCtx.font = 'bold 8px monospace';
-  pCtx.fillText('RECEITAS DO CALDEIRAO', 16, 16);
-  pCtx.fillStyle = '#8b6f47';
-  pCtx.fillRect(12, 19, 136, 1);
+
+  const posterTex = new THREE.CanvasTexture(posterCanvas);
+  posterTex.minFilter = THREE.NearestFilter;
+  posterTex.magFilter = THREE.NearestFilter;
+  posterTex.generateMipmaps = false;
+  posterTex.colorSpace = THREE.SRGBColorSpace;
+  textures.push(posterTex);
 
   const drawPlus = (px: number, py: number) => {
     pCtx.fillStyle = '#472c1b';
@@ -507,67 +550,63 @@ export function buildWorld(mats: Ps1MaterialSet): WorldRefs {
     pCtx.fillRect(ax + 6, ay + 1, 2, 4);
   };
 
-  const posterRows: Array<{
-    ingA: keyof typeof INGREDIENT_SPRITES;
-    ingB: keyof typeof INGREDIENT_SPRITES;
-    resSprite: typeof POTION_SPRITES.elixir_orvalho;
-    label: string;
-  }> = [
-    {
-      ingA: 'flor_orvalho',
-      ingB: 'cogumelo_vidro',
-      resSprite: POTION_SPRITES.elixir_orvalho,
-      label: 'ORVALHO',
-    },
-    {
-      ingA: 'cogumelo_vidro',
-      ingB: 'folha_cinza',
-      resSprite: POTION_SPRITES.tonico_nevoa,
-      label: 'NEVOA',
-    },
-    {
-      ingA: 'flor_orvalho',
-      ingB: 'folha_cinza',
-      resSprite: POTION_SPRITES.essencia_cinzas,
-      label: 'CINZAS',
-    },
-    {
-      ingA: 'oleo_luminoso',
-      ingB: 'resina',
-      resSprite: INGREDIENT_SPRITES.oleo_luminoso,
-      label: 'OLEO',
-    },
-    {
-      ingA: 'resina',
-      ingB: 'flor_orvalho',
-      resSprite: HEAL_TONIC_SPRITE,
-      label: 'CURA [Q]',
-    },
-  ];
-  posterRows.forEach((row, idx) => {
-    const ry = 22 + idx * 17;
-    drawPixelSprite(pCtx, INGREDIENT_SPRITES[row.ingA], 10, ry, 1);
-    drawPlus(29, ry + 5);
-    drawPixelSprite(pCtx, INGREDIENT_SPRITES[row.ingB], 38, ry, 1);
-    drawArrow(57, ry + 5);
-    drawPixelSprite(pCtx, row.resSprite, 69, ry, 1);
-    pCtx.fillStyle = '#332014';
-    pCtx.font = 'bold 8px monospace';
-    pCtx.fillText(row.label, 90, ry + 11);
-  });
+  const updateRecipePoster = (
+    discoveredIngredients: ReadonlySet<IngredientId>,
+    discoveredRecipes: ReadonlySet<RecipeId>
+  ) => {
+    pCtx.imageSmoothingEnabled = false;
+    // Wood frame & warm aged parchment
+    pCtx.fillStyle = '#4f321e';
+    pCtx.fillRect(0, 0, posterW, posterH);
+    pCtx.fillStyle = '#e5d4af';
+    pCtx.fillRect(4, 4, posterW - 8, posterH - 8);
+    pCtx.strokeStyle = '#9d8258';
+    pCtx.lineWidth = 2;
+    pCtx.strokeRect(6, 6, posterW - 12, posterH - 12);
+    // Corner tacks
+    pCtx.fillStyle = '#6b221a';
+    pCtx.fillRect(8, 8, 3, 3);
+    pCtx.fillRect(posterW - 11, 8, 3, 3);
+    pCtx.fillRect(8, posterH - 11, 3, 3);
+    pCtx.fillRect(posterW - 11, posterH - 11, 3, 3);
 
-  const posterTex = new THREE.CanvasTexture(posterCanvas);
-  posterTex.minFilter = THREE.NearestFilter;
-  posterTex.magFilter = THREE.NearestFilter;
-  posterTex.generateMipmaps = false;
-  posterTex.colorSpace = THREE.SRGBColorSpace;
-  textures.push(posterTex);
+    const entries = getRecipePosterEntries(discoveredIngredients, discoveredRecipes);
+    const knownCount = entries.filter((e) => e.recipeDiscovered).length;
+
+    // Header
+    pCtx.fillStyle = '#3c2516';
+    pCtx.font = 'bold 8px monospace';
+    pCtx.fillText(`RECEITAS (${knownCount}/${entries.length})`, 16, 17);
+    pCtx.fillStyle = '#8b6f47';
+    pCtx.fillRect(12, 21, posterW - 24, 1);
+
+    entries.forEach((row, idx) => {
+      const ry = 25 + idx * 17;
+      if (idx > 0) {
+        pCtx.fillStyle = '#d3be93';
+        pCtx.fillRect(12, ry - 1, posterW - 24, 1);
+      }
+      drawMuralItemSprite(pCtx, INGREDIENT_SPRITES[row.ingA], 10, ry, row.ingADiscovered, 1);
+      drawPlus(29, ry + 5);
+      drawMuralItemSprite(pCtx, INGREDIENT_SPRITES[row.ingB], 38, ry, row.ingBDiscovered, 1);
+      drawArrow(57, ry + 5);
+      drawMuralItemSprite(pCtx, RECIPE_RESULT_SPRITES[row.id], 68, ry, row.recipeDiscovered, 1);
+      pCtx.fillStyle = row.recipeDiscovered ? '#2c190e' : '#5e4931';
+      pCtx.font = 'bold 8px monospace';
+      pCtx.fillText(row.label, 89, ry + 11);
+    });
+
+    posterTex.needsUpdate = true;
+  };
+
+  // Start completely undiscovered (? and black item silhouettes)
+  updateRecipePoster(new Set<IngredientId>(), new Set<RecipeId>());
 
   const posterMesh = new THREE.Mesh(
-    trackGeo(new THREE.BoxGeometry(1.66, 1.16, 0.06)),
+    trackGeo(new THREE.BoxGeometry(1.76, 1.95, 0.06)),
     mats.makeMat({ map: posterTex }, { affineScale: 0.35 })
   );
-  posterMesh.position.set(-2.22, 2.08, -3.26);
+  posterMesh.position.set(-2.2, 2.22, -3.26);
   cabinGroup.add(posterMesh);
 
   // Interior Prop B2: Caldeirão 3D (Alchemy Cauldron Workbench + Splash/Steam Particles)
@@ -1314,7 +1353,12 @@ export function buildWorld(mats: Ps1MaterialSet): WorldRefs {
       const isSprout = status.stage === 'planted_dry' || status.stage === 'growing';
       sproutGroup.visible = isSprout;
       if (isSprout) {
-        const growthScale = status.stage === 'growing' && status.nightsRemaining <= 1 ? 1.45 : 0.75;
+        const totalDays = status.watered ? GARDEN_WATERED_GROWTH_DAYS : GARDEN_DRY_GROWTH_DAYS;
+        const progress = Math.max(
+          0,
+          Math.min(1, (totalDays - status.nightsRemaining) / Math.max(1, totalDays))
+        );
+        const growthScale = 0.72 + progress * 0.85;
         sproutGroup.scale.set(1, growthScale, 1);
       }
       (['flor_orvalho', 'cogumelo_vidro', 'folha_cinza'] as PlantIngredientId[]).forEach((sp) => {
@@ -1400,6 +1444,7 @@ export function buildWorld(mats: Ps1MaterialSet): WorldRefs {
   pond.rotation.x = -Math.PI / 2;
   pond.position.set(PIER_CENTER.x, pierY + 0.05, PIER_CENTER.z + 6.5);
   root.add(pond);
+  groundSurfaceTargets.push(pond);
 
   const pierGroup = new THREE.Group();
   pierGroup.position.set(PIER_CENTER.x, pierY, PIER_CENTER.z);
@@ -1408,6 +1453,7 @@ export function buildWorld(mats: Ps1MaterialSet): WorldRefs {
   deck.position.set(0, 0.42, 0);
   deck.receiveShadow = true;
   pierGroup.add(deck);
+  groundSurfaceTargets.push(deck);
 
   const pilingGeo = trackGeo(new THREE.CylinderGeometry(0.14, 0.16, 1.1, 6));
   for (const px of [-1.4, 1.4]) {
@@ -1418,7 +1464,7 @@ export function buildWorld(mats: Ps1MaterialSet): WorldRefs {
     }
   }
 
-  const pierLight = new THREE.PointLight(0xff9b42, 2.0, 16, 1.7);
+  const pierLight = new THREE.PointLight(0xff9b42, 2.0, 10.5, 1.7);
   pierLight.position.set(1.35, 2.0, -1.8);
   pierGroup.add(pierLight);
   ambientLights.push(pierLight);
@@ -1697,6 +1743,31 @@ export function buildWorld(mats: Ps1MaterialSet): WorldRefs {
     }
   }
 
+  // Ensure forested habitat zones (notably squirrel pinewoods and owl canopies) have real trees for perching/climbing
+  for (const hz of FAUNA_HABITAT_ZONES) {
+    if (hz.species === 'frog') continue;
+    const treeGoal = hz.species === 'squirrel' || hz.species === 'owl' ? 16 : 9;
+    for (let i = 0; i < treeGoal; i++) {
+      const ang = (i / treeGoal) * Math.PI * 2 + rand() * 0.4;
+      const dist = 5.5 + rand() * (hz.radius - 6);
+      const tx = hz.wx + Math.cos(ang) * dist;
+      const tz = hz.wz + Math.sin(ang) * dist;
+      if (!isClearOfLandmarks(tx, tz, 5.8)) continue;
+      const water = getWaterProximity(tx, tz);
+      if (water.insideWater || water.edgeDist < 2.8) continue;
+      const tooClose =
+        treeCoords.some((t) => Math.hypot(t.x - tx, t.z - tz) < 4.2) ||
+        twistedCoords.some((t) => Math.hypot(t.x - tx, t.z - tz) < 4.8);
+      if (tooClose) continue;
+      const preferTwisted = hz.species === 'owl' ? rand() < 0.55 : rand() < 0.25;
+      if (preferTwisted) {
+        twistedCoords.push({ x: tx, z: tz, s: 0.9 + rand() * 0.45, rot: rand() * Math.PI * 2 });
+      } else {
+        treeCoords.push({ x: tx, z: tz, s: 0.88 + rand() * 0.5 });
+      }
+    }
+  }
+
   // Octagonal tree trunks + Crossed Alpha-Test Foliage Planes (authentic PS1 cutout trees, zero soft alpha)
   const buildCrossedFoliageGeo = (w: number, h: number, yCenter: number) =>
     trackGeo(buildCrossedFoliageGeoAt(w, h, new THREE.Vector3(0, yCenter, 0)));
@@ -1852,7 +1923,8 @@ export function buildWorld(mats: Ps1MaterialSet): WorldRefs {
     trackMat,
     hitProxyMat,
     tagInteractable,
-    textures
+    textures,
+    groundSurfaceTargets
   );
 
   // 9. Dense Canopy Branch Arches (Forced Dragonfly Landing Zones — grounded & pivot-connected)
@@ -1919,6 +1991,20 @@ export function buildWorld(mats: Ps1MaterialSet): WorldRefs {
   }
 
   const signposts: CrossroadsSignpost[] = [];
+  const mixHex = (a: number, b: number, t: number): string => {
+    const k = Math.max(0, Math.min(1, t));
+    const ar = (a >> 16) & 0xff;
+    const ag = (a >> 8) & 0xff;
+    const ab = a & 0xff;
+    const br = (b >> 16) & 0xff;
+    const bg = (b >> 8) & 0xff;
+    const bb = b & 0xff;
+    const r = Math.round(ar + (br - ar) * k);
+    const g = Math.round(ag + (bg - ag) * k);
+    const bl = Math.round(ab + (bb - ab) * k);
+    return `rgb(${r}, ${g}, ${bl})`;
+  };
+
   for (const cfg of ROUTE_CROSSROADS) {
     const sy = groundHeightAt(cfg.x, cfg.z);
     const sg = new THREE.Group();
@@ -1929,10 +2015,19 @@ export function buildWorld(mats: Ps1MaterialSet): WorldRefs {
     post.position.y = 1.15;
     sg.add(post);
 
+    // Solid wooden backing board (no face texture stretching on sides/edges)
+    const signBacking = new THREE.Mesh(
+      trackGeo(new THREE.BoxGeometry(1.72, 1.0, 0.1)),
+      mats.cabinWallMat
+    );
+    signBacking.position.y = 1.88;
+    sg.add(signBacking);
+
     const signCanvas = document.createElement('canvas');
-    signCanvas.width = 144;
-    signCanvas.height = 84;
+    signCanvas.width = 256;
+    signCanvas.height = 144;
     const sCtx = signCanvas.getContext('2d')!;
+    sCtx.imageSmoothingEnabled = false;
     const signTex = new THREE.CanvasTexture(signCanvas);
     signTex.minFilter = THREE.NearestFilter;
     signTex.magFilter = THREE.NearestFilter;
@@ -1940,20 +2035,27 @@ export function buildWorld(mats: Ps1MaterialSet): WorldRefs {
     signTex.colorSpace = THREE.SRGBColorSpace;
     textures.push(signTex);
 
-    const signBoard = new THREE.Mesh(
-      trackGeo(new THREE.BoxGeometry(1.65, 0.96, 0.1)),
-      mats.makeMat(
-        {
-          map: signTex,
-          emissive: 0x383229,
-          emissiveMap: signTex,
-          emissiveIntensity: 0.45,
-        },
-        { affineScale: 0.35 }
-      )
+    const signFaceMat = mats.makeMat(
+      {
+        map: signTex,
+        emissive: 0x3c3428,
+        emissiveMap: signTex,
+        emissiveIntensity: 0.42,
+        polygonOffset: true,
+        polygonOffsetFactor: -1,
+        polygonOffsetUnits: -1,
+      },
+      { affineScale: 0.25 }
     );
-    signBoard.position.y = 1.88;
-    sg.add(signBoard);
+
+    // Single non-overlapping face plane cleanly offset 6mm in front of backing wood (zero z-fighting)
+    const signFaceGeo = trackGeo(new THREE.PlaneGeometry(1.60, 0.90));
+    const signFrontPlane = new THREE.Mesh(signFaceGeo, signFaceMat);
+    signFrontPlane.position.set(0, 1.88, 0.056);
+    const signBackPlane = new THREE.Mesh(signFaceGeo, signFaceMat);
+    signBackPlane.position.set(0, 1.88, -0.056);
+    signBackPlane.rotation.y = Math.PI;
+    sg.add(signFrontPlane, signBackPlane);
 
     const signProxy = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(2.0, 2.2, 1.0)), hitProxyMat);
     signProxy.position.y = 1.4;
@@ -1976,30 +2078,68 @@ export function buildWorld(mats: Ps1MaterialSet): WorldRefs {
     interactables.push(info);
 
     let lastRenderedKey = '';
-    const refreshSign = (fogActive: boolean, tick: number) => {
-      const displayLines = fogActive
-        ? cfg.lines.map((l, idx) => scrambleSignText(l, tick + idx))
-        : cfg.lines;
-      const key = `${fogActive ? '1' : '0'}:${displayLines.join('|')}`;
+    const refreshSign = (fogActive: boolean, tick: number, revealProgress = 0) => {
+      const reveal = fogActive ? Math.max(0, Math.min(1, revealProgress)) : 1;
+      const quantReveal = Math.round(reveal * 20);
+      const effectiveTick = reveal >= 0.99 ? 0 : tick;
+      const displayLines =
+        reveal >= 0.99
+          ? cfg.lines
+          : cfg.lines.map((l, idx) => scrambleSignText(l, effectiveTick + idx, reveal));
+      const key = `${quantReveal}:${displayLines.join('|')}`;
       if (key === lastRenderedKey) return;
       lastRenderedKey = key;
 
-      sCtx.fillStyle = fogActive ? '#343045' : '#4f3824';
-      sCtx.fillRect(0, 0, 144, 84);
-      sCtx.strokeStyle = fogActive ? '#7f89c4' : '#2b1c10';
-      sCtx.lineWidth = 4;
-      sCtx.strokeRect(2, 2, 140, 80);
+      const t = reveal;
+      // High-contrast dark oak plaque when unscrambled vs eerie mist-slate when scrambled
+      sCtx.fillStyle = mixHex(0x222034, 0x2c1b0e, t);
+      sCtx.fillRect(0, 0, 256, 144);
 
-      sCtx.fillStyle = fogActive ? '#b3c4ff' : '#f0dfc0';
-      sCtx.font = 'bold 10px monospace';
+      // Pixelated runic noise speckles while scrambled (fades completely to 0 when revealed)
+      if (t < 0.96) {
+        const noiseCount = Math.round((1 - t) * 58);
+        sCtx.fillStyle = mixHex(0x495484, 0x6b4b2a, t);
+        for (let n = 0; n < noiseCount; n++) {
+          const rx = ((n * 53 + effectiveTick * 19 + cfg.x * 7) & 63) * 4;
+          const ry = ((n * 37 + effectiveTick * 11 + cfg.z * 5) & 31) * 4 + 8;
+          sCtx.fillRect(rx, ry, 4, 2);
+        }
+      }
+
+      // Outer & inner high-contrast pixel frame
+      sCtx.strokeStyle = mixHex(0x5f6b9e, 0xd6aa5c, t);
+      sCtx.lineWidth = 4;
+      sCtx.strokeRect(4, 4, 248, 136);
+      sCtx.strokeStyle = mixHex(0x3a4268, 0x6b4725, t);
+      sCtx.lineWidth = 2;
+      sCtx.strokeRect(10, 10, 236, 124);
+
+      // High-contrast crisp centered lettering
+      sCtx.font = 'bold 15px monospace';
+      sCtx.textAlign = 'center';
+      sCtx.textBaseline = 'middle';
+      const shadowColor = mixHex(0x10101e, 0x120904, t);
+      const textColor = mixHex(0xa8beff, 0xfff6dc, t);
       displayLines.forEach((line, idx) => {
-        sCtx.fillText(line.slice(0, 20), 8, 22 + idx * 22);
+        const txt = line.trim();
+        const yPos = 38 + idx * 34;
+        sCtx.fillStyle = shadowColor;
+        sCtx.fillText(txt, 129, yPos + 2, 228);
+        sCtx.fillStyle = textColor;
+        sCtx.fillText(txt, 128, yPos, 228);
       });
+
+      signFaceMat.emissiveIntensity = 0.36 + t * 0.44;
       signTex.needsUpdate = true;
-      info.label = fogActive ? 'Placa na Névoa (Embaralhada)' : 'Placa de Direção';
-      info.hint = displayLines.join(' · ');
+      if (reveal >= 0.85) {
+        info.label = 'Placa de Direção';
+        info.hint = cfg.lines.join(' · ');
+      } else {
+        info.label = 'Placa na Névoa (Aproxime com o Lampião)';
+        info.hint = displayLines.join(' · ');
+      }
     };
-    refreshSign(isInCrossroadsFog(cfg.x, cfg.z), 0);
+    refreshSign(isInCrossroadsFog(cfg.x, cfg.z), 0, 0);
 
     signposts.push({
       id: cfg.id,
@@ -2007,6 +2147,7 @@ export function buildWorld(mats: Ps1MaterialSet): WorldRefs {
       z: cfg.z,
       lines: cfg.lines,
       inFogZone: isInCrossroadsFog(cfg.x, cfg.z),
+      revealProgress: 0,
       interactable: info,
       refreshSign,
     });
@@ -2390,6 +2531,138 @@ export function buildWorld(mats: Ps1MaterialSet): WorldRefs {
   const starsPoints = new THREE.Points(starGeo, starMat);
   root.add(starsPoints);
 
+  // 12A. Pixelated Low-Poly PS1 Sun & Moon
+  const makeCelestialPixelTex = (
+    size: number,
+    draw: (ctx: CanvasRenderingContext2D, s: number) => void
+  ): THREE.CanvasTexture => {
+    const canvas = document.createElement('canvas');
+    canvas.width = size;
+    canvas.height = size;
+    const ctx = canvas.getContext('2d')!;
+    ctx.imageSmoothingEnabled = false;
+    ctx.clearRect(0, 0, size, size);
+    draw(ctx, size);
+    const tex = new THREE.CanvasTexture(canvas);
+    tex.minFilter = THREE.NearestFilter;
+    tex.magFilter = THREE.NearestFilter;
+    tex.generateMipmaps = false;
+    tex.colorSpace = THREE.SRGBColorSpace;
+    tex.needsUpdate = true;
+    return tex;
+  };
+
+  const sunTex = makeCelestialPixelTex(32, (ctx, s) => {
+    for (let y = 0; y < s; y++) {
+      for (let x = 0; x < s; x++) {
+        const dx = (x - 15.5) / 15.5;
+        const dy = (y - 15.5) / 15.5;
+        const r = Math.hypot(dx, dy);
+        const flare = ((x * 7 + y * 13) % 11) > 7 ? 0.1 : 0;
+        if (r + flare < 0.48) ctx.fillStyle = '#fff9c4';
+        else if (r + flare < 0.78) ctx.fillStyle = '#ffd059';
+        else ctx.fillStyle = '#f28c28';
+        ctx.fillRect(x, y, 1, 1);
+      }
+    }
+  });
+  const sunHaloTex = makeCelestialPixelTex(32, (ctx, s) => {
+    for (let y = 0; y < s; y++) {
+      for (let x = 0; x < s; x++) {
+        const dx = x - 15.5;
+        const dy = y - 15.5;
+        const r = Math.hypot(dx, dy) / 15.5;
+        const angle = Math.atan2(dy, dx);
+        const rayBoost = Math.pow(Math.max(0, Math.cos(angle * 4)), 4) * 0.28;
+        const dither = (x + y) % 2 === 0;
+        if (r < 0.56 + rayBoost && (r < 0.48 || dither)) {
+          ctx.fillStyle = r < 0.62 ? '#ffe580' : '#ffb347';
+          ctx.fillRect(x, y, 1, 1);
+        }
+      }
+    }
+  });
+
+  const moonTex = makeCelestialPixelTex(32, (ctx, s) => {
+    for (let y = 0; y < s; y++) {
+      for (let x = 0; x < s; x++) {
+        const cx1 = Math.hypot(x - 10, y - 11);
+        const cx2 = Math.hypot(x - 21, y - 18);
+        const cx3 = Math.hypot(x - 15, y - 24);
+        const grain = ((x * 11 + y * 19) % 17) / 17;
+        if (cx1 < 4.5 || cx2 < 5.2 || cx3 < 3.4) {
+          ctx.fillStyle = grain > 0.45 ? '#7588b5' : '#61729e';
+        } else if (grain > 0.68) {
+          ctx.fillStyle = '#f2f7ff';
+        } else if (grain > 0.3) {
+          ctx.fillStyle = '#cbd9f5';
+        } else {
+          ctx.fillStyle = '#a4b7de';
+        }
+        ctx.fillRect(x, y, 1, 1);
+      }
+    }
+  });
+  const moonHaloTex = makeCelestialPixelTex(32, (ctx, s) => {
+    for (let y = 0; y < s; y++) {
+      for (let x = 0; x < s; x++) {
+        const r = Math.hypot(x - 15.5, y - 15.5) / 15.5;
+        const dither = (x + y) % 2 === 0 && (x % 2 === 0 || y % 2 === 0);
+        if (r < 0.72 && r > 0.42 && dither) {
+          ctx.fillStyle = '#9bb8f5';
+          ctx.fillRect(x, y, 1, 1);
+        }
+      }
+    }
+  });
+  textures.push(sunTex, sunHaloTex, moonTex, moonHaloTex);
+
+  const sunGroup = new THREE.Group();
+  const sunBodyMat = trackMat(
+    new THREE.MeshBasicMaterial({
+      map: sunTex,
+      fog: false,
+      dithering: false,
+    })
+  );
+  const sunHaloMat = trackMat(
+    new THREE.MeshBasicMaterial({
+      map: sunHaloTex,
+      alphaTest: 0.5,
+      side: THREE.DoubleSide,
+      depthWrite: false,
+      fog: false,
+      dithering: false,
+    })
+  );
+  const sunBody = new THREE.Mesh(trackGeo(new THREE.DodecahedronGeometry(7.2, 0)), sunBodyMat);
+  const sunHaloMesh = new THREE.Mesh(trackGeo(new THREE.CircleGeometry(14.5, 8)), sunHaloMat);
+  sunGroup.add(sunBody, sunHaloMesh);
+  root.add(sunGroup);
+
+  const moonGroup = new THREE.Group();
+  const moonBodyMat = trackMat(
+    new THREE.MeshBasicMaterial({
+      map: moonTex,
+      fog: false,
+      dithering: false,
+    })
+  );
+  const moonHaloMat = trackMat(
+    new THREE.MeshBasicMaterial({
+      map: moonHaloTex,
+      alphaTest: 0.5,
+      side: THREE.DoubleSide,
+      depthWrite: false,
+      fog: false,
+      dithering: false,
+    })
+  );
+  const moonBody = new THREE.Mesh(trackGeo(new THREE.DodecahedronGeometry(6.2, 0)), moonBodyMat);
+  const moonHaloMesh = new THREE.Mesh(trackGeo(new THREE.CircleGeometry(11.2, 8)), moonHaloMat);
+  moonGroup.add(moonBody, moonHaloMesh);
+  root.add(moonGroup);
+
   // 12B. Pixelated Forest Fireflies (yellow-green & bluish particles floating slowly among trees & clearings, zero scene lighting)
   const fireflyCoords: Array<{ x: number; y: number; z: number; isBlue: boolean; phase: number }> = [];
   for (const townId of ['mushroom_skylight', 'mirror_bridge', 'willow_root'] as TownId[]) {
@@ -2502,6 +2775,7 @@ export function buildWorld(mats: Ps1MaterialSet): WorldRefs {
     root,
     interactables,
     interactableTargets,
+    groundSurfaceTargets,
     plantBeds,
     wildPlants,
     wateringCanProp,
@@ -2530,10 +2804,16 @@ export function buildWorld(mats: Ps1MaterialSet): WorldRefs {
     spawnCauldronSplash,
     updateCauldronParticles,
     syncPackingCrate,
+    updateRecipePoster,
     oilLevelMesh,
     syncPotionShelf,
     getNearestFreeShelfSlotForHit,
     starsPoints,
+    sunGroup,
+    moonGroup,
+    sunHaloMesh,
+    moonHaloMesh,
+    cabinLight,
     firefliesPoints,
     firefliesUniforms,
     ambientLights,

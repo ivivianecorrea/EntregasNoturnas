@@ -21,7 +21,8 @@ export function buildThreeTowns(
   trackMat: <T extends THREE.Material>(m: T) => T,
   hitProxyMat: THREE.Material,
   tagInteractable: (obj: THREE.Object3D, id: string) => void,
-  textures: THREE.Texture[]
+  textures: THREE.Texture[],
+  groundSurfaceTargets?: THREE.Object3D[]
 ): TownAnimatedRefs {
   const deliveryVisuals = new Map<string, { beacon: THREE.Mesh; parcel: THREE.Object3D }>();
   const npcGroups: Array<{ group: THREE.Group; baseY: number; phase: number }> = [];
@@ -339,6 +340,7 @@ export function buildThreeTowns(
     plazaDisc.rotation.x = -Math.PI / 2;
     plazaDisc.position.set(0, 0.04, 0);
     townGroup.add(nsStreet, ewStreet, plazaDisc);
+    groundSurfaceTargets?.push(nsStreet, ewStreet, plazaDisc);
 
     // Narrow outer perimeter alleys (becos/vielas) framing all 4 blocks + wooden plaza benches
     for (const side of [-11.8, 11.8]) {
@@ -349,6 +351,7 @@ export function buildThreeTowns(
       alleyEW.rotation.x = -Math.PI / 2;
       alleyEW.position.set(0, 0.028, side);
       townGroup.add(alleyNS, alleyEW);
+      groundSurfaceTargets?.push(alleyNS, alleyEW);
     }
     for (const bxBench of [-3.3, 3.3]) {
       const benchSeat = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(0.75, 0.12, 1.55)), mats.cabinWallMat);
@@ -401,6 +404,7 @@ export function buildThreeTowns(
       canal.rotation.x = -Math.PI / 2;
       canal.position.set(0, 0.055, 0);
       townGroup.add(canal);
+      groundSurfaceTargets?.push(canal);
 
       for (const bz of [-10.2, 0, 10.2]) {
         const bridgeDeck = new THREE.Mesh(
@@ -409,6 +413,7 @@ export function buildThreeTowns(
         );
         bridgeDeck.position.set(0, 0.12, bz);
         townGroup.add(bridgeDeck);
+        groundSurfaceTargets?.push(bridgeDeck);
       }
 
       // Low canal & street lamps

@@ -10,6 +10,7 @@ import type {
   PlantSeedInventory,
   PotionId,
   PotionInventory,
+  RecipeId,
   TownId,
 } from './types';
 
@@ -171,7 +172,207 @@ export function getDeliveryHudStatus(
   };
 }
 
+export interface FirstDeliveryTutorialStep {
+  stepNumber: number;
+  totalSteps: number;
+  id:
+    | 'wait_night'
+    | 'pick_order'
+    | 'gather_ingredients'
+    | 'brew_ingredients'
+    | 'bottle_potion'
+    | 'pack_potion'
+    | 'mount_dragonfly'
+    | 'deliver_order';
+  heading: string;
+  instruction: string;
+  tip: string;
+}
+
+export function getFirstDeliveryTutorialStep(
+  hud: Pick<
+    HudSnapshot,
+    | 'completedDeliveriesCount'
+    | 'deliveries'
+    | 'activeContractOrderId'
+    | 'hourFloat'
+    | 'ingredients'
+    | 'craftedPotions'
+    | 'shelfPotions'
+    | 'packedBoxes'
+    | 'cauldronIngredients'
+    | 'packingBenchPotionId'
+    | 'equippedIngredientId'
+    | 'equippedPotionId'
+    | 'holdingEmptyFlask'
+    | 'isCarryingBox'
+    | 'isMounted'
+  >
+): FirstDeliveryTutorialStep | null {
+  if (hud.completedDeliveriesCount > 0 || hud.deliveries.some((d) => d.delivered)) {
+    return null;
+  }
+
+  const TOTAL_STEPS = 7;
+  const isNight = isNightPeriod(hud.hourFloat);
+  const activeContract = hud.activeContractOrderId
+    ? hud.deliveries.find((d) => d.id === hud.activeContractOrderId && !d.delivered) ?? null
+    : null;
+
+  if (!activeContract) {
+    if (!isNight) {
+      const totalPlants =
+        (hud.ingredients.flor_orvalho ?? 0) +
+        (hud.ingredients.cogumelo_vidro ?? 0) +
+        (hud.ingredients.folha_cinza ?? 0);
+      return {
+        stepNumber: 1,
+        totalSteps: TOTAL_STEPS,
+        id: 'wait_night',
+        heading: 'Preparar o Dia',
+        instruction:
+          totalPlants < 2
+            ? 'Colete ao menos 2 ervas ou cogumelos [E] ao redor da cabana e depois durma na Cama [E] para anoitecer.'
+            : 'Você já tem ingredientes! Entre na cabana e durma na Cama [E] para iniciar o Anoitecer.',
+        tip: 'Os pedidos da cidade só ficam disponíveis à noite.',
+      };
+    }
+
+    return {
+      stepNumber: 2,
+      totalSteps: TOTAL_STEPS,
+      id: 'pick_order',
+      heading: 'Aceitar o 1º Pedido',
+      instruction:
+        'Olhe para o Mural de Pedidos na parede dos fundos e aperte [E] para aceitar 1 encomenda.',
+      tip: 'Escolha qualquer cidade para começar sua primeira entrega.',
+    };
+  }
+
+  if ((hud.packedBoxes[activeContract.townId] ?? 0) > 0) {
+    if (hud.isMounted) {
+      return {
+        stepNumber: 7,
+        totalSteps: TOTAL_STEPS,
+        id: 'deliver_order',
+        heading: 'Entregar na Cidade',
+        instruction: `Voe até ${activeContract.townName} seguindo o feixe de luz (ou [3] Mapa). Pouse perto do destinatário [E] e entregue a caixa [E]!`,
+        tip: 'Use [F] Lampião para afastar sombras na névoa.',
+      };
+    }
+    return {
+      stepNumber: 6,
+      totalSteps: TOTAL_STEPS,
+      id: 'mount_dragonfly',
+      heading: 'Montar na Libélula',
+      instruction: hud.isCarryingBox
+        ? 'Saia da cabana até o píer e aperte [E] na Libélula Gigante para decolar!'
+        : 'Aperte [5] para segurar a caixa, saia até o píer e aperte [E] na Libélula Gigante.',
+      tip: 'No ar: [Espaço] subir · [WASD] voar · [Ctrl] descer.',
+    };
+  }
+
+  if (hud.packingBenchPotionId === activeContract.potionId) {
+    return {
+      stepNumber: 5,
+      totalSteps: TOTAL_STEPS,
+      id: 'pack_potion',
+      heading: 'Lacrar a Encomenda',
+      instruction: `Aperte [E] novamente na Bancada de Embalagem para lacrar a caixa com ${activeContract.potionName}.`,
+      tip: 'A caixa lacrada vai direto para suas mãos [5].',
+    };
+  }
+
+  if ((hud.craftedPotions[activeContract.potionId] ?? 0) > 0) {
+    return {
+      stepNumber: 5,
+      totalSteps: TOTAL_STEPS,
+      id: 'pack_potion',
+      heading: 'Embalar na Bancada',
+      instruction:
+        hud.equippedPotionId === activeContract.potionId
+          ? 'Leve a poção em mãos até a Bancada de Embalagem (à direita do mural) e aperte [E] para colocar na caixa.'
+          : `Abra a Mochila [1], clique em ${activeContract.potionName} e leve até a Bancada de Embalagem [E].`,
+      tip: 'Poções soltas precisam ser embaladas antes da entrega.',
+    };
+  }
+
+  if ((hud.shelfPotions[activeContract.potionId] ?? 0) > 0) {
+    return {
+      stepNumber: 5,
+      totalSteps: TOTAL_STEPS,
+      id: 'pack_potion',
+      heading: 'Embalar na Bancada',
+      instruction: `Pegue ${activeContract.potionName} na Estante [E] e coloque na Bancada de Embalagem [E].`,
+      tip: 'Depois aperte [E] mais uma vez na bancada para lacrar.',
+    };
+  }
+
+  const cauldronEval = evaluateCauldronMix(hud.cauldronIngredients);
+  if (cauldronEval.state === 'spoiled') {
+    return {
+      stepNumber: 3,
+      totalSteps: TOTAL_STEPS,
+      id: 'brew_ingredients',
+      heading: 'Limpar o Caldeirão',
+      instruction:
+        'A mistura estragou! Olhe para o Caldeirão e aperte [F] ou [E] para esvaziar e tentar de novo.',
+      tip: 'Misture apenas os 2 ingredientes da receita pedida.',
+    };
+  }
+
+  if (
+    cauldronEval.state === 'ready' &&
+    cauldronEval.craftResult?.potionId === activeContract.potionId
+  ) {
+    return {
+      stepNumber: 4,
+      totalSteps: TOTAL_STEPS,
+      id: 'bottle_potion',
+      heading: 'Engarrafar Poção',
+      instruction: hud.holdingEmptyFlask
+        ? `Olhe para o Caldeirão e aperte [E] com o Frasco Vazio para engarrafar ${activeContract.potionName}!`
+        : 'Pegue um Frasco Vazio no Cesto ao lado do caldeirão [E] e aperte [E] no Caldeirão.',
+      tip: 'O Cesto de Frascos Vazios fica na mesa à esquerda do caldeirão.',
+    };
+  }
+
+  const [reqA, reqB] = POTION_RECIPES[activeContract.potionId];
+  const hasAInCauldron = hud.cauldronIngredients.includes(reqA);
+  const hasBInCauldron = hud.cauldronIngredients.includes(reqB);
+  const missing: PlantIngredientId[] = [];
+  if (!hasAInCauldron && (hud.ingredients[reqA] ?? 0) <= 0) missing.push(reqA);
+  if (!hasBInCauldron && (hud.ingredients[reqB] ?? 0) <= 0) missing.push(reqB);
+
+  if (missing.length > 0) {
+    return {
+      stepNumber: 3,
+      totalSteps: TOTAL_STEPS,
+      id: 'gather_ingredients',
+      heading: 'Colher Ingredientes',
+      instruction: `Colete ${missing.map((id) => INGREDIENT_NAMES[id]).join(' e ')} ao redor da cabana [E] para fazer ${activeContract.potionName}.`,
+      tip: `Receita: ${INGREDIENT_NAMES[reqA]} + ${INGREDIENT_NAMES[reqB]}.`,
+    };
+  }
+
+  const nextNeeded = !hasAInCauldron ? reqA : reqB;
+  const holdingRequired =
+    hud.equippedIngredientId === reqA || hud.equippedIngredientId === reqB;
+  return {
+    stepNumber: 3,
+    totalSteps: TOTAL_STEPS,
+    id: 'brew_ingredients',
+    heading: 'Preparar no Caldeirão',
+    instruction:
+      holdingRequired && hud.equippedIngredientId
+        ? `Olhe para o Caldeirão e aperte [E] para jogar ${INGREDIENT_NAMES[hud.equippedIngredientId]} na mistura.`
+        : `Abra a Mochila [1], clique em ${INGREDIENT_NAMES[nextNeeded]} e aperte [E] no Caldeirão.`,
+    tip: `Falta colocar: ${[!hasAInCauldron ? INGREDIENT_NAMES[reqA] : null, !hasBInCauldron ? INGREDIENT_NAMES[reqB] : null].filter(Boolean).join(' + ')}.`,
+  };
+}
+
 export interface CraftResult {
+  recipeId?: RecipeId;
   kind: 'order_potion' | 'lantern_oil' | 'field_tonic';
   title: string;
   description: string;
@@ -179,6 +380,121 @@ export interface CraftResult {
   oilGain?: number;
   oilFlaskGain?: number;
   healthPotionGain?: number;
+  healthGain?: number;
+  soundFlaskGain?: number;
+  fairySweetGain?: number;
+  sprintTonicGain?: number;
+}
+
+export interface CauldronRecipeBookEntry {
+  id: RecipeId;
+  ingA: IngredientId;
+  ingB: IngredientId;
+  posterLabel: string;
+  name: string;
+}
+
+export const CAULDRON_RECIPE_BOOK: CauldronRecipeBookEntry[] = [
+  {
+    id: 'elixir_orvalho',
+    ingA: 'flor_orvalho',
+    ingB: 'cogumelo_vidro',
+    posterLabel: 'ORVALHO',
+    name: 'Elixir de Orvalho',
+  },
+  {
+    id: 'tonico_nevoa',
+    ingA: 'cogumelo_vidro',
+    ingB: 'folha_cinza',
+    posterLabel: 'NEVOA',
+    name: 'Tônico de Névoa',
+  },
+  {
+    id: 'essencia_cinzas',
+    ingA: 'flor_orvalho',
+    ingB: 'folha_cinza',
+    posterLabel: 'CINZAS',
+    name: 'Essência de Cinzas',
+  },
+  {
+    id: 'oleo_solar',
+    ingA: 'oleo_luminoso',
+    ingB: 'resina',
+    posterLabel: 'OLEO SOLAR',
+    name: 'Óleo Solar',
+  },
+  {
+    id: 'oleo_brasa',
+    ingA: 'oleo_luminoso',
+    ingB: 'flor_orvalho',
+    posterLabel: 'OLEO BRASA',
+    name: 'Óleo de Brasa',
+  },
+  {
+    id: 'oleo_cristalino',
+    ingA: 'oleo_luminoso',
+    ingB: 'cogumelo_vidro',
+    posterLabel: 'DOCE LUZ [T]',
+    name: 'Óleo Cristalino',
+  },
+  {
+    id: 'oleo_cinzas',
+    ingA: 'oleo_luminoso',
+    ingB: 'folha_cinza',
+    posterLabel: 'OLEO VELOZ',
+    name: 'Óleo de Penas',
+  },
+  {
+    id: 'cura_campestre',
+    ingA: 'resina',
+    ingB: 'flor_orvalho',
+    posterLabel: 'CURA [Q]',
+    name: 'Poção de Cura',
+  },
+  {
+    id: 'frasco_suspiro',
+    ingA: 'resina',
+    ingB: 'cogumelo_vidro',
+    posterLabel: 'SOM [G]',
+    name: 'Frasco de Suspiro',
+  },
+  {
+    id: 'tonico_agilidade',
+    ingA: 'resina',
+    ingB: 'folha_cinza',
+    posterLabel: 'VELOZ [V]',
+    name: 'Tônico Veloz',
+  },
+];
+
+export interface RecipePosterEntry {
+  id: RecipeId;
+  ingA: IngredientId;
+  ingB: IngredientId;
+  ingADiscovered: boolean;
+  ingBDiscovered: boolean;
+  recipeDiscovered: boolean;
+  label: string;
+  name: string;
+}
+
+export function getRecipePosterEntries(
+  discoveredIngredients: ReadonlySet<IngredientId>,
+  discoveredRecipes: ReadonlySet<RecipeId>
+): RecipePosterEntry[] {
+  return CAULDRON_RECIPE_BOOK.map((entry) => {
+    const recipeDiscovered = discoveredRecipes.has(entry.id);
+    return {
+      id: entry.id,
+      ingA: entry.ingA,
+      ingB: entry.ingB,
+      ingADiscovered: discoveredIngredients.has(entry.ingA),
+      ingBDiscovered: discoveredIngredients.has(entry.ingB),
+      recipeDiscovered,
+      label: recipeDiscovered ? entry.posterLabel : '???',
+      name: recipeDiscovered ? entry.name : '???',
+    };
+  });
 }
 
 export function createEmptyIngredients(): IngredientInventory {
@@ -638,6 +954,7 @@ export function previewCraft(a: IngredientId, b: IngredientId): CraftResult {
 
   if (pair === 'cogumelo_vidro+flor_orvalho') {
     return {
+      recipeId: 'elixir_orvalho',
       kind: 'order_potion',
       potionId: 'elixir_orvalho',
       title: 'Elixir de Orvalho (Solto)',
@@ -646,6 +963,7 @@ export function previewCraft(a: IngredientId, b: IngredientId): CraftResult {
   }
   if (pair === 'cogumelo_vidro+folha_cinza') {
     return {
+      recipeId: 'tonico_nevoa',
       kind: 'order_potion',
       potionId: 'tonico_nevoa',
       title: 'Tônico de Névoa (Solto)',
@@ -654,6 +972,7 @@ export function previewCraft(a: IngredientId, b: IngredientId): CraftResult {
   }
   if (pair === 'flor_orvalho+folha_cinza') {
     return {
+      recipeId: 'essencia_cinzas',
       kind: 'order_potion',
       potionId: 'essencia_cinzas',
       title: 'Essência de Cinzas (Solta)',
@@ -662,6 +981,7 @@ export function previewCraft(a: IngredientId, b: IngredientId): CraftResult {
   }
   if (has('esporo_dourado') && hasPlant) {
     return {
+      recipeId: 'elixir_orvalho',
       kind: 'order_potion',
       potionId: 'elixir_orvalho',
       title: 'Elixir de Orvalho (Raro)',
@@ -670,6 +990,7 @@ export function previewCraft(a: IngredientId, b: IngredientId): CraftResult {
   }
   if (has('lagrima_espelho') && hasPlant) {
     return {
+      recipeId: 'tonico_nevoa',
       kind: 'order_potion',
       potionId: 'tonico_nevoa',
       title: 'Tônico de Névoa (Raro)',
@@ -678,6 +999,7 @@ export function previewCraft(a: IngredientId, b: IngredientId): CraftResult {
   }
   if (has('seiva_salgueiro') && hasPlant) {
     return {
+      recipeId: 'essencia_cinzas',
       kind: 'order_potion',
       potionId: 'essencia_cinzas',
       title: 'Essência de Cinzas (Rara)',
@@ -686,11 +1008,75 @@ export function previewCraft(a: IngredientId, b: IngredientId): CraftResult {
   }
   if (pair === 'oleo_luminoso+resina') {
     return {
+      recipeId: 'oleo_solar',
       kind: 'lantern_oil',
       oilGain: 30,
       oilFlaskGain: 2,
-      title: 'Frascos de Óleo Solar',
+      title: 'Óleo Solar',
       description: '+2 frascos de óleo [R] e +30% no lampião',
+    };
+  }
+  if (pair === 'flor_orvalho+oleo_luminoso') {
+    return {
+      recipeId: 'oleo_brasa',
+      kind: 'lantern_oil',
+      oilGain: 35,
+      oilFlaskGain: 1,
+      healthGain: 15,
+      title: 'Óleo de Brasa',
+      description: '+1 frasco de óleo [R], +35% no lampião e +15 de vida',
+    };
+  }
+  if (pair === 'cogumelo_vidro+oleo_luminoso') {
+    return {
+      recipeId: 'oleo_cristalino',
+      kind: 'lantern_oil',
+      oilGain: 20,
+      oilFlaskGain: 1,
+      fairySweetGain: 1,
+      title: 'Óleo Cristalino',
+      description: '+1 frasco de óleo [R], +20% óleo e +1 Doce de Fada [T]',
+    };
+  }
+  if (pair === 'folha_cinza+oleo_luminoso') {
+    return {
+      recipeId: 'oleo_cinzas',
+      kind: 'lantern_oil',
+      oilGain: 20,
+      oilFlaskGain: 1,
+      sprintTonicGain: 1,
+      title: 'Óleo de Penas',
+      description: '+1 frasco de óleo [R], +20% óleo e +1 Tônico de Corrida [V]',
+    };
+  }
+  if (pair === 'flor_orvalho+resina') {
+    return {
+      recipeId: 'cura_campestre',
+      kind: 'field_tonic',
+      healthPotionGain: 1,
+      healthGain: 15,
+      title: 'Poção de Cura',
+      description: '+1 frasco de cura [Q] e +15 de vida imediata',
+    };
+  }
+  if (pair === 'cogumelo_vidro+resina') {
+    return {
+      recipeId: 'frasco_suspiro',
+      kind: 'field_tonic',
+      healthPotionGain: 1,
+      soundFlaskGain: 1,
+      title: 'Frasco de Suspiro',
+      description: '+1 frasco de cura [Q] e +1 Frasco de Som [G]',
+    };
+  }
+  if (pair === 'folha_cinza+resina') {
+    return {
+      recipeId: 'tonico_agilidade',
+      kind: 'field_tonic',
+      healthPotionGain: 1,
+      sprintTonicGain: 1,
+      title: 'Tônico Veloz',
+      description: '+1 frasco de cura [Q] e +1 Tônico de Corrida [V]',
     };
   }
   if (has('esporo_dourado') || has('lagrima_espelho') || has('seiva_salgueiro')) {
@@ -704,6 +1090,7 @@ export function previewCraft(a: IngredientId, b: IngredientId): CraftResult {
   }
   if (a === 'oleo_luminoso' || b === 'oleo_luminoso') {
     return {
+      recipeId: 'oleo_solar',
       kind: 'lantern_oil',
       oilGain: 20,
       oilFlaskGain: 1,
@@ -713,6 +1100,7 @@ export function previewCraft(a: IngredientId, b: IngredientId): CraftResult {
   }
   if (a === 'resina' || b === 'resina') {
     return {
+      recipeId: 'cura_campestre',
       kind: 'field_tonic',
       healthPotionGain: 1,
       title: 'Poção de Viagem',

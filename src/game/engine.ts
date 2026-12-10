@@ -23,7 +23,7 @@ import {
   stepHealingPotionAnim,
   takePotionFromShelfSlot,
 } from './alchemy';
-import { GameAudio } from './audio';
+import { detectFootstepSurface, GameAudio } from './audio';
 import { updateForestFaunaAnimations } from './faunaBuilder';
 import {
   advanceGardenBedNight,
@@ -35,6 +35,7 @@ import {
 } from './garden';
 import {
   computeNightEscalation,
+  computeSignLanternRevealTarget,
   generateRouteEncounterPlan,
   getLanternLightProfile,
   getMonsterSpeedMultiplier,
@@ -42,6 +43,7 @@ import {
   isInCrossroadsFog,
   nextLanternMode,
   stepMonsterAI,
+  stepSignRevealProgress,
   type RouteEncounterPlan,
   type RouteEncounterSlot,
 } from './nightMonsters';
@@ -60,6 +62,7 @@ import {
   resolveHorizontalCollision,
   sanitizeMountedTakeoffState,
   stepPlayerMovement,
+  WALK_SPEED,
   type PlayerBodyState,
 } from './physics';
 import {
@@ -81,6 +84,8 @@ import {
   advanceGameHour,
   computeAtmosphere,
   computeBedTransition,
+  computeCabinLightingProfile,
+  computeCelestialSkyPositions,
   formatClock,
   isDragonflyFlightWindow,
   isNightPeriod,
@@ -124,11 +129,14 @@ import type {
   PlantIngredientId,
   PlantSeedInventory,
   PotionId,
+  RecipeId,
   ShopId,
   TownId,
 } from './types';
 import {
   createBackpack3DRig,
+  getBackpackBaseSampleOffsets,
+  resolveBackpackSurfaceY,
   type BackpackItemEntry,
 } from './backpack3d';
 import { createViewmodelRig } from './viewmodel';
@@ -248,7 +256,6 @@ export class VesperaEngine {
   private lanternMode: LanternMode = 'strong';
   private oilFlasks = 2;
   private emberAnnounced = false;
-  private lastSignTick = -1;
   private potionsCarried = 1;
   private maxPotions = 4;
   private maxIngredients = 18;
@@ -286,6 +293,8 @@ export class VesperaEngine {
   private backpackEmpty = true;
   private backpackMouseNdc = new THREE.Vector2(0, 0);
   private cauldronIngredients: IngredientId[] = [];
+  private discoveredIngredients = new Set<IngredientId>();
+  private discoveredRecipes = new Set<RecipeId>();
   private packingBenchPotionId: PotionId | null = null;
   private packingSealedFlashTimer = 0;
   private cabinOilCharges = MAX_CABIN_OIL_CHARGES;
@@ -315,6 +324,8 @@ export class VesperaEngine {
     packedBoxes: PackedBoxInventory;
     gardenBeds: GardenBedStatus[];
     cauldronIngredients: IngredientId[];
+    discoveredIngredients: IngredientId[];
+    discoveredRecipes: RecipeId[];
     packingBenchPotionId: PotionId | null;
     cabinOilCharges: number;
     carryingPurchasedOilBarrel: boolean;
@@ -376,11 +387,14 @@ export class VesperaEngine {
   } | null = null;
 
   private readonly raycaster = new THREE.Raycaster();
+  private readonly groundRaycaster = new THREE.Raycaster();
   private readonly _ndcCenter = new THREE.Vector2(0, 0);
   private readonly _v1 = new THREE.Vector3();
   private readonly _v2 = new THREE.Vector3();
   private readonly _forward = new THREE.Vector3();
   private readonly _sunDir = new THREE.Vector3();
+  private readonly _groundRayOrigin = new THREE.Vector3();
+  private readonly _downDir = new THREE.Vector3(0, -1, 0);
 
   constructor(container: HTMLElement, onHudUpdate: (snapshot: HudSnapshot) => void, autostart = false) {
     this.container = container;
@@ -567,6 +581,8 @@ export class VesperaEngine {
     this.shelfSlots = createEmptyShelfSlots();
     this.packedBoxes = createEmptyPackedBoxes();
     this.cauldronIngredients = [];
+    this.discoveredIngredients = new Set<IngredientId>();
+    this.discoveredRecipes = new Set<RecipeId>();
     this.packingBenchPotionId = null;
     this.packingSealedFlashTimer = 0;
     this.cabinOilCharges = MAX_CABIN_OIL_CHARGES;
@@ -630,6 +646,8 @@ export class VesperaEngine {
     this.packedBoxes = { ...snap.packedBoxes };
     this.gardenBeds = snap.gardenBeds.map((b) => ({ ...b }));
     this.cauldronIngredients = [...snap.cauldronIngredients];
+    this.discoveredIngredients = new Set<IngredientId>(snap.discoveredIngredients);
+    this.discoveredRecipes = new Set<RecipeId>(snap.discoveredRecipes);
     this.packingBenchPotionId = snap.packingBenchPotionId;
     this.packingSealedFlashTimer = 0;
     this.cabinOilCharges = snap.cabinOilCharges;
@@ -661,6 +679,8 @@ export class VesperaEngine {
       packedBoxes: { ...this.packedBoxes },
       gardenBeds: this.gardenBeds.map((b) => ({ ...b })),
       cauldronIngredients: [...this.cauldronIngredients],
+      discoveredIngredients: [...this.discoveredIngredients],
+      discoveredRecipes: [...this.discoveredRecipes],
       packingBenchPotionId: this.packingBenchPotionId,
       cabinOilCharges: this.cabinOilCharges,
       carryingPurchasedOilBarrel: this.carryingPurchasedOilBarrel,
@@ -702,6 +722,7 @@ export class VesperaEngine {
     this.emptyFlasks = 0;
     this.packingSealedFlashTimer = 0;
     this.syncCauldronVisuals();
+    this.syncRecipePoster();
     this.world.syncPackingCrate(this.packingBenchPotionId, false);
     this.world.oilLevelMesh.scale.y = Math.max(0.06, this.cabinOilCharges / MAX_CABIN_OIL_CHARGES);
     this.world.dragonflyOilBarrelGroup.visible = this.carryingPurchasedOilBarrel;
@@ -761,6 +782,12 @@ export class VesperaEngine {
     });
     this.world.critters.forEach((c) => {
       c.cooldown = 0;
+      c.captured = false;
+      c.group.visible = true;
+    });
+    this.world.signposts.forEach((sp) => {
+      sp.revealProgress = 0;
+      sp.refreshSign(sp.inFogZone, 0, 0);
     });
     this.encounterPlan = generateRouteEncounterPlan(this.completedDeliveriesCount + 1);
     this.activeEncounter = null;
@@ -798,6 +825,7 @@ export class VesperaEngine {
       walkDistance: 0,
       isMounted: false,
     };
+    this.lastStepDist = 0;
     this.dragonflyBankAngle = 0;
     this.dragonflyParkBaseY = this.world.dragonflyRestPos.y;
     this.world.dragonflyGroup.visible = true;
@@ -869,6 +897,19 @@ export class VesperaEngine {
     return false;
   }
 
+  private raycastGroundSurfaceY(x: number, z: number): number | null {
+    const approxFloor = floorHeightAt(x, z);
+    const originY = Math.max(this.body.y, approxFloor) + 2.2;
+    this._groundRayOrigin.set(x, originY, z);
+    this.groundRaycaster.set(this._groundRayOrigin, this._downDir);
+    this.groundRaycaster.near = 0;
+    this.groundRaycaster.far = 6.5;
+    const hits = this.groundRaycaster.intersectObjects(this.world.groundSurfaceTargets, false);
+    if (hits.length === 0) return null;
+    const hitY = hits[0].point.y;
+    return Number.isFinite(hitY) ? hitY : null;
+  }
+
   private computeBackpackRestPlacement() {
     const baseYaw = this.body.yaw;
     const candidateOffsets: Array<{ dist: number; yawOff: number }> = [
@@ -893,9 +934,20 @@ export class VesperaEngine {
         break;
       }
     }
-    const rawFloor = floorHeightAt(chosenX, chosenZ);
-    const clampedY = THREE.MathUtils.clamp(rawFloor, this.body.y - 0.16, this.body.y + 0.12);
-    this.backpackRestPos.set(chosenX, clampedY, chosenZ);
+
+    this.world.root.updateMatrixWorld(true);
+    const sampleOffsets = getBackpackBaseSampleOffsets(chosenYaw);
+    const sampledYs: number[] = [];
+    for (const off of sampleOffsets) {
+      const hitY = this.raycastGroundSurfaceY(chosenX + off.dx, chosenZ + off.dz);
+      if (hitY !== null) {
+        sampledYs.push(hitY);
+      }
+    }
+
+    const fallbackFloorY = floorHeightAt(chosenX, chosenZ);
+    const surfaceY = resolveBackpackSurfaceY(sampledYs, fallbackFloorY);
+    this.backpackRestPos.set(chosenX, surfaceY, chosenZ);
     this.backpackYaw = chosenYaw;
   }
 
@@ -1079,11 +1131,30 @@ export class VesperaEngine {
     return (Object.values(this.ingredients) as number[]).reduce((a, b) => a + b, 0);
   }
 
+  private syncRecipePoster() {
+    this.world.updateRecipePoster(this.discoveredIngredients, this.discoveredRecipes);
+  }
+
+  private markIngredientDiscovered(id: IngredientId): boolean {
+    if (this.discoveredIngredients.has(id)) return false;
+    this.discoveredIngredients.add(id);
+    this.syncRecipePoster();
+    return true;
+  }
+
+  private markRecipeDiscovered(recipeId?: RecipeId): boolean {
+    if (!recipeId || this.discoveredRecipes.has(recipeId)) return false;
+    this.discoveredRecipes.add(recipeId);
+    this.syncRecipePoster();
+    return true;
+  }
+
   private addIngredientClamped(id: IngredientId, amount: number): number {
     const room = Math.max(0, this.maxIngredients - this.getTotalIngredients());
     const added = Math.min(room, amount);
     if (added > 0) {
       this.ingredients[id] += added;
+      this.markIngredientDiscovered(id);
     }
     return added;
   }
@@ -1625,8 +1696,11 @@ export class VesperaEngine {
     this.audio.playCauldronBubble(evalMix.state === 'ready', evalMix.state === 'spoiled');
 
     if (evalMix.state === 'ready' && evalMix.craftResult) {
+      const newlyDiscovered = this.markRecipeDiscovered(evalMix.craftResult.recipeId);
       this.showToast(
-        `${INGREDIENT_NAMES[id]} no caldeirão! ${evalMix.craftResult.title} pronto — pegue um Frasco Vazio no cesto e aperte [E] para engarrafar!`
+        newlyDiscovered
+          ? `Nova receita descoberta no Mural: ${evalMix.craftResult.title}! Engarrafe com Frasco Vazio [E].`
+          : `${INGREDIENT_NAMES[id]} no caldeirão! ${evalMix.craftResult.title} pronto — pegue um Frasco Vazio no cesto e aperte [E] para engarrafar!`
       );
     } else if (evalMix.state === 'spoiled') {
       this.showToast(
@@ -1659,6 +1733,7 @@ export class VesperaEngine {
     }
 
     const res = evalMix.craftResult;
+    this.markRecipeDiscovered(res.recipeId);
     const readyHex = evalMix.brewHex;
     this.emptyFlasks = Math.max(0, this.emptyFlasks - 1);
     this.cauldronIngredients = [];
@@ -1709,6 +1784,18 @@ export class VesperaEngine {
         this.lanternOil = Math.min(this.maxLanternOil, this.lanternOil + res.oilGain);
         this.emberAnnounced = false;
       }
+      if (res.healthGain) {
+        this.health = Math.min(this.maxHealth, this.health + res.healthGain);
+      }
+      if (res.fairySweetGain) {
+        this.consumables.fairySweets += res.fairySweetGain;
+      }
+      if (res.sprintTonicGain) {
+        this.consumables.sprintTonics += res.sprintTonicGain;
+      }
+      if (res.soundFlaskGain) {
+        this.consumables.soundFlasks += res.soundFlaskGain;
+      }
       let addedFlasks = 0;
       if (res.oilFlaskGain) {
         addedFlasks = this.addOilFlasksClamped(res.oilFlaskGain);
@@ -1725,11 +1812,23 @@ export class VesperaEngine {
       if (res.healthPotionGain) {
         this.potionsCarried = Math.min(this.maxPotions, this.potionsCarried + res.healthPotionGain);
       }
+      if (res.healthGain) {
+        this.health = Math.min(this.maxHealth, this.health + res.healthGain);
+      }
       if (res.oilGain) {
         this.lanternOil = Math.min(this.maxLanternOil, this.lanternOil + res.oilGain);
         this.emberAnnounced = false;
       }
-      this.showToast(`${res.title} engarrafado na bolsa de cura [Q]!`);
+      if (res.soundFlaskGain) {
+        this.consumables.soundFlasks += res.soundFlaskGain;
+      }
+      if (res.fairySweetGain) {
+        this.consumables.fairySweets += res.fairySweetGain;
+      }
+      if (res.sprintTonicGain) {
+        this.consumables.sprintTonics += res.sprintTonicGain;
+      }
+      this.showToast(`${res.title} engarrafado! (${res.description})`);
     }
     this.emitHud();
   }
@@ -2223,6 +2322,17 @@ export class VesperaEngine {
     e.preventDefault();
   };
 
+  private isCameraInsideCabin(): boolean {
+    if (this.mode !== 'playing') return false;
+    const baseY = groundHeightAt(CABIN_CENTER.x, CABIN_CENTER.z);
+    return (
+      Math.abs(this.camera.position.x - CABIN_CENTER.x) < 3.4 &&
+      Math.abs(this.camera.position.z - CABIN_CENTER.z) < 3.4 &&
+      this.camera.position.y >= baseY &&
+      this.camera.position.y < baseY + 4.5
+    );
+  }
+
   private syncPs1LightUniforms() {
     const viewMatrix = this.camera.matrixWorldInverse;
 
@@ -2243,8 +2353,13 @@ export class VesperaEngine {
     this.ps1Uniforms.uLanternIntensity.value = this.playerLanternLight.intensity;
     this.ps1Uniforms.uLanternRadius.value = this.playerLanternLight.distance;
 
+    // Inside cabin: only the central cabin ceiling light illuminates the interior (no exterior lights)
+    const activeLightPool = this.isCameraInsideCabin()
+      ? [this.world.cabinLight]
+      : this.world.ambientLights;
+
     // Sort ambient world lights by squared distance to camera so all 3 towns' low streetlamps light up smoothly
-    const sortedLights = this.world.ambientLights
+    const sortedLights = activeLightPool
       .map((pl) => {
         pl.getWorldPosition(this._v2);
         return { pl, distSq: this._v2.distanceToSquared(this.camera.position) };
@@ -2300,7 +2415,7 @@ export class VesperaEngine {
       this.audio.silenceDragonflyFlightAudio();
     }
 
-    this.updateAtmosphere();
+    this.updateAtmosphere(dt);
     this.syncPs1LightUniforms();
 
     // Pass 1: Render low-res PS1 3D world + carried item viewmodel
@@ -2353,7 +2468,7 @@ export class VesperaEngine {
     this.frameId = window.setTimeout(poll, 5);
   }
 
-  private updateAtmosphere() {
+  private updateAtmosphere(dt: number) {
     const atmo = computeAtmosphere(this.hourFloat);
     const inFog = this.mode === 'playing' && isInCrossroadsFog(this.body.x, this.body.z);
     const stormDarken = this.mode === 'playing' ? this.weatherState.rainIntensity * 0.25 : 0;
@@ -2383,12 +2498,15 @@ export class VesperaEngine {
       );
     }
 
+    const celestial = computeCelestialSkyPositions(this.hourFloat, 122);
+    const activeSkyDir = celestial.sunPos.y >= 0 ? celestial.sunPos : celestial.moonPos;
+
     this.sunLight.color.setHex(atmo.sunColorHex);
     this.sunLight.intensity = atmo.sunIntensity;
     this.sunLight.position.set(
-      Math.cos(atmo.sunElevationRad) * 32,
-      Math.max(8, Math.sin(atmo.sunElevationRad) * 32),
-      -18
+      activeSkyDir.x * 0.28,
+      Math.max(8, activeSkyDir.y * 0.28),
+      activeSkyDir.z * 0.28
     );
 
     this.hemiLight.color.setHex(atmo.hemiSkyHex);
@@ -2405,9 +2523,47 @@ export class VesperaEngine {
       this.hemiLight.intensity += flash * (isNearFlash ? 0.95 : 0.42);
     }
 
+    const insideCabin = this.isCameraInsideCabin();
+    const cabinLighting = computeCabinLightingProfile(
+      insideCabin,
+      this.sunLight.intensity,
+      this.hemiLight.intensity,
+      this.mode === 'playing' ? this.weatherState.rainIntensity : 0
+    );
+    const cabinLampFlicker = 0.96 + Math.sin(this.elapsed * 7.5) * 0.04;
+    this.world.cabinLight.intensity = cabinLighting.cabinLampIntensity * cabinLampFlicker;
+    this.sunLight.intensity = cabinLighting.sunIntensity;
+    this.hemiLight.intensity = cabinLighting.hemiIntensity;
+    if (insideCabin) {
+      this.fog.near = Math.max(this.fog.near, 7.5);
+    }
+
     const starMat = this.world.starsPoints.material as THREE.PointsMaterial;
     starMat.opacity = atmo.starAlpha * Math.max(0.08, 1 - this.weatherState.rainIntensity * 0.92);
     this.world.starsPoints.position.set(this.camera.position.x, 0, this.camera.position.z);
+
+    // Position pixelated low-poly Sun & Moon around the camera sky dome
+    this.world.sunGroup.position.set(
+      this.camera.position.x + celestial.sunPos.x,
+      celestial.sunPos.y,
+      this.camera.position.z + celestial.sunPos.z
+    );
+    this.world.sunGroup.visible = celestial.sunVisible;
+    if (celestial.sunVisible) {
+      this.world.sunGroup.children[0].rotation.y += dt * 0.08;
+      this.world.sunHaloMesh.lookAt(this.camera.position);
+    }
+
+    this.world.moonGroup.position.set(
+      this.camera.position.x + celestial.moonPos.x,
+      celestial.moonPos.y,
+      this.camera.position.z + celestial.moonPos.z
+    );
+    this.world.moonGroup.visible = celestial.moonVisible;
+    if (celestial.moonVisible) {
+      this.world.moonGroup.children[0].rotation.y -= dt * 0.05;
+      this.world.moonHaloMesh.lookAt(this.camera.position);
+    }
 
     const nightFactor = Math.min(1, Math.max(atmo.starAlpha, computeNightEscalation(this.hourFloat, 1)));
     this.world.firefliesUniforms.uTime.value = this.elapsed;
@@ -2415,11 +2571,36 @@ export class VesperaEngine {
     this.world.firefliesUniforms.uPixelRatio.value = 1;
 
     const signTick = Math.floor(this.elapsed * 2.5);
-    if (signTick !== this.lastSignTick) {
-      this.lastSignTick = signTick;
-      for (const sp of this.world.signposts) {
-        sp.refreshSign(sp.inFogZone || inFog, signTick);
-      }
+    const lanternProfile =
+      this.mode === 'playing'
+        ? getLanternLightProfile(
+            this.lanternMode,
+            this.lanternOil,
+            atmo.lanternWarmth,
+            false,
+            getLanternDrainMultiplier(this.upgrades),
+            this.upgrades.lanternLevel
+          )
+        : null;
+
+    for (const sp of this.world.signposts) {
+      const distToSign =
+        this.mode === 'playing'
+          ? Math.hypot(
+              this.playerLanternLight.position.x - sp.x,
+              this.playerLanternLight.position.y - sp.interactable.y,
+              this.playerLanternLight.position.z - sp.z
+            )
+          : 999;
+      const { targetReveal, revealSpeed } = lanternProfile
+        ? computeSignLanternRevealTarget(
+            distToSign,
+            lanternProfile.effectiveState,
+            lanternProfile.radius
+          )
+        : { targetReveal: 0, revealSpeed: 3.2 };
+      sp.revealProgress = stepSignRevealProgress(sp.revealProgress, targetReveal, dt, revealSpeed);
+      sp.refreshSign(sp.inFogZone || inFog, signTick, sp.revealProgress);
     }
   }
 
@@ -2437,13 +2618,15 @@ export class VesperaEngine {
         this.dragonflyParkBaseY + Math.sin(this.elapsed * 2.4) * 0.14;
     }
 
-    // Anatomical daytime forest wildlife roaming, hopping, and owl head-swivels
+    // Forest wildlife roaming, hopping, owl head-swivels, and zone respawn lifecycle
     updateForestFaunaAnimations(
       this.world.critters,
       this.elapsed,
       dt,
       isDragonflyFlightWindow(this.hourFloat),
-      groundHeightAt
+      groundHeightAt,
+      this.body.x,
+      this.body.z
     );
 
     this.world.deliveryVisuals.forEach((vis) => {
@@ -2533,15 +2716,29 @@ export class VesperaEngine {
 
       const p = this.backpackAnimProgress;
       const crouchT = THREE.MathUtils.smoothstep(p, 0, 0.85);
-      const eyeHeight = THREE.MathUtils.lerp(PLAYER_EYE_HEIGHT, 0.88, crouchT);
+      const targetCrouchEyeY = Math.max(this.body.y + 0.88, this.backpackRestPos.y + 0.68);
+      const cameraY = THREE.MathUtils.lerp(
+        this.body.y + PLAYER_EYE_HEIGHT,
+        targetCrouchEyeY,
+        crouchT
+      );
       const leanFwd = crouchT * 0.06;
-      const curPitch = THREE.MathUtils.lerp(this.backpackBasePitch, -0.66, crouchT);
+      const horizDist = Math.max(
+        0.35,
+        Math.hypot(this.backpackRestPos.x - this.body.x, this.backpackRestPos.z - this.body.z) - leanFwd
+      );
+      const targetPitch = THREE.MathUtils.clamp(
+        Math.atan2(this.backpackRestPos.y + 0.18 - targetCrouchEyeY, horizDist) + 0.06,
+        -0.84,
+        -0.18
+      );
+      const curPitch = THREE.MathUtils.lerp(this.backpackBasePitch, targetPitch, crouchT);
       const sinY = Math.sin(this.body.yaw);
       const cosY = Math.cos(this.body.yaw);
 
       this.camera.position.set(
         this.body.x - sinY * leanFwd,
-        this.body.y + eyeHeight,
+        cameraY,
         this.body.z - cosY * leanFwd
       );
       this.camera.rotation.set(curPitch, this.body.yaw, 0, 'YXZ');
@@ -2734,16 +2931,26 @@ export class VesperaEngine {
 
     if (moveRes.jumped) this.audio.playJump();
     if (moveRes.landed) {
-      this.audio.playFootstep();
+      const surface = detectFootstepSurface(this.body.x, this.body.z);
+      this.audio.playFootstep(surface, 1.35);
       this.trauma = Math.min(1, this.trauma + 0.14);
       if (!this.body.isMounted && preStepVy < -10.5 && this.fragileBreakCooldown <= 0) {
         this.handleBoxImpactBreakage('fall');
       }
     }
 
-    if (this.body.grounded && this.body.walkDistance - this.lastStepDist > 2.1) {
+    if (this.body.walkDistance < this.lastStepDist) {
       this.lastStepDist = this.body.walkDistance;
-      this.audio.playFootstep();
+    }
+    if (
+      this.body.grounded &&
+      !this.body.isMounted &&
+      this.body.walkDistance - this.lastStepDist > 1.08
+    ) {
+      this.lastStepDist = this.body.walkDistance;
+      const surface = detectFootstepSurface(this.body.x, this.body.z);
+      const speedRatio = Math.hypot(this.body.vx, this.body.vz) / WALK_SPEED;
+      this.audio.playFootstep(surface, Math.max(0.78, Math.min(1.22, speedRatio)));
     }
 
     const inCabin = Math.hypot(this.body.x - CABIN_CENTER.x, this.body.z - CABIN_CENTER.z) < 4.5;
@@ -3902,10 +4109,10 @@ export class VesperaEngine {
           }
           if (bed.stage === 'planted_dry' && bed.ingredientId) {
             this.activePrompt = {
-              label: `Muda de ${INGREDIENT_NAMES[bed.ingredientId]} (Seca)`,
+              label: `Muda de ${INGREDIENT_NAMES[bed.ingredientId]} (Seca · ${bed.nightsRemaining}d)`,
               hint: this.hasWateringCan
-                ? '[E] Regar Canteiro (2 noites para crescer)'
-                : 'Pegue o Regador ao lado da porta para molhar',
+                ? `[E] Regar para reduzir para 2 dias (sem regar: ${bed.nightsRemaining}d)`
+                : `Sem regar: falta(m) ${bed.nightsRemaining} dia(s) · Regador na porta reduz para 2d`,
               available: this.hasWateringCan,
             };
             return;
@@ -3913,7 +4120,7 @@ export class VesperaEngine {
           if (bed.stage === 'growing' && bed.ingredientId) {
             this.activePrompt = {
               label: `${INGREDIENT_NAMES[bed.ingredientId]} Crescendo`,
-              hint: `Regado · Falta(m) ${bed.nightsRemaining} noite(s)`,
+              hint: `Regado · Falta(m) ${bed.nightsRemaining} dia(s)`,
               available: false,
             };
             return;
@@ -3922,7 +4129,7 @@ export class VesperaEngine {
       }
       if (best.kind === 'critter') {
         const crit = this.world.critters.find((c) => c.id === best!.id);
-        if (crit && crit.cooldown > 0) {
+        if (crit && (crit.captured || crit.cooldown > 0)) {
           this.activePrompt = {
             label: best.label,
             hint: 'Descansando após coleta...',
@@ -4188,10 +4395,8 @@ export class VesperaEngine {
       if (!wp || wp.harvested) return true;
     }
     if (item.kind === 'critter') {
-      if (isDragonflyFlightWindow(this.hourFloat)) {
-        const crit = this.world.critters.find((c) => c.id === item.id);
-        if (!crit || crit.kind !== 'owl') return true;
-      }
+      const crit = this.world.critters.find((c) => c.id === item.id);
+      if (!crit || crit.captured || crit.cooldown > 0) return true;
     }
     if (item.kind === 'dragonfly' && this.body.isMounted) return true;
     if (item.kind === 'dropped_parcel' && !this.droppedBoxTownId) return true;
@@ -4398,14 +4603,14 @@ export class VesperaEngine {
           this.showToast(res.message);
         } else {
           this.showToast(
-            `${bed.ingredientId ? INGREDIENT_NAMES[bed.ingredientId] : 'Planta'} crescendo: falta(m) ${bed.nightsRemaining} noite(s).`
+            `${bed.ingredientId ? INGREDIENT_NAMES[bed.ingredientId] : 'Planta'} crescendo: falta(m) ${bed.nightsRemaining} dia(s).`
           );
         }
         break;
       }
       case 'critter': {
         const crit = this.world.critters.find((c) => c.id === item.id);
-        if (!crit || crit.cooldown > 0) return;
+        if (!crit || crit.captured || crit.cooldown > 0) return;
         const added = this.addIngredientClamped(crit.ingredientId, crit.amount);
         let gotBonus = false;
         if (crit.bonusSeed) {
@@ -4424,7 +4629,9 @@ export class VesperaEngine {
           );
           break;
         }
-        crit.cooldown = 24;
+        crit.captured = true;
+        crit.cooldown = 32;
+        crit.group.visible = false;
         this.audio.playDelivery();
         const extraStr = crit.bonusSeed
           ? ' +1 muda silvestre para o quintal'
@@ -4434,6 +4641,7 @@ export class VesperaEngine {
         this.showToast(
           `${item.label}: coletou ${crit.dropLabel} (+${added}x ${INGREDIENT_NAMES[crit.ingredientId]}${extraStr})!`
         );
+        this.emitHud();
         break;
       }
       case 'order_board': {
@@ -4716,13 +4924,14 @@ export class VesperaEngine {
       deliveries: this.deliveries.map((d) => ({ ...d })),
       faunaMarkers: this.world.critters.map((c) => ({
         id: c.id,
+        zoneId: c.zoneId,
         species: c.kind,
         label: c.interactable.label,
         dropLabel: c.dropLabel,
         x: Math.round(c.group.position.x),
         z: Math.round(c.group.position.z),
-        active: c.group.visible,
-        onCooldown: c.cooldown > 0,
+        active: c.group.visible && !c.captured,
+        onCooldown: c.captured || c.cooldown > 0,
       })),
       activePrompt: this.activePrompt,
       toastMessage: this.toastMessage,

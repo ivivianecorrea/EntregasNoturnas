@@ -1,7 +1,9 @@
 import { INGREDIENT_NAMES } from './alchemy';
 import type { GardenBedStatus, PlantIngredientId } from './types';
 
-export const GARDEN_GROWTH_NIGHTS = 2;
+export const GARDEN_DRY_GROWTH_DAYS = 3;
+export const GARDEN_WATERED_GROWTH_DAYS = 2;
+export const GARDEN_GROWTH_NIGHTS = GARDEN_WATERED_GROWTH_DAYS;
 
 export function createInitialGardenBeds(): GardenBedStatus[] {
   return [
@@ -57,7 +59,7 @@ export function harvestGardenBed(bed: GardenBedStatus): {
   return {
     ok: true,
     ingredientId: harvestedId,
-    message: `Colheu +2x ${INGREDIENT_NAMES[harvestedId]}! Busque mudas na floresta para replantar e regue com o Regador.`,
+    message: `Colheu +2x ${INGREDIENT_NAMES[harvestedId]}! Busque mudas na floresta para replantar e regue para crescer em 2 dias.`,
   };
 }
 
@@ -74,10 +76,10 @@ export function plantSeedInBed(
   bed.stage = 'planted_dry';
   bed.ingredientId = seedId;
   bed.watered = false;
-  bed.nightsRemaining = GARDEN_GROWTH_NIGHTS;
+  bed.nightsRemaining = GARDEN_DRY_GROWTH_DAYS;
   return {
     ok: true,
-    message: `Muda de ${INGREDIENT_NAMES[seedId]} plantada! Agora regue com o Regador da porta (2 noites para crescer).`,
+    message: `Muda de ${INGREDIENT_NAMES[seedId]} plantada! Leva ${GARDEN_DRY_GROWTH_DAYS} dias sem regar — regue com o Regador para reduzir para ${GARDEN_WATERED_GROWTH_DAYS} dias.`,
   };
 }
 
@@ -90,7 +92,7 @@ export function waterGardenBed(
       ok: false,
       message:
         bed.stage === 'growing'
-          ? 'Este canteiro já está regado e crescendo.'
+          ? 'Este canteiro já está regado e crescendo mais rápido.'
           : 'Plante uma muda da floresta antes de regar.',
     };
   }
@@ -102,15 +104,15 @@ export function waterGardenBed(
   }
   bed.watered = true;
   bed.stage = 'growing';
-  bed.nightsRemaining = GARDEN_GROWTH_NIGHTS;
+  bed.nightsRemaining = Math.max(1, bed.nightsRemaining - 1);
   return {
     ok: true,
-    message: `Canteiro regado! ${INGREDIENT_NAMES[bed.ingredientId]} crescerá em ${GARDEN_GROWTH_NIGHTS} noites.`,
+    message: `Canteiro regado! ${INGREDIENT_NAMES[bed.ingredientId]} crescerá em ${bed.nightsRemaining} ${bed.nightsRemaining === 1 ? 'dia' : 'dias'} (2 dias no total).`,
   };
 }
 
 export function advanceGardenBedNight(bed: GardenBedStatus): boolean {
-  if (bed.stage !== 'growing' || !bed.watered) {
+  if ((bed.stage !== 'planted_dry' && bed.stage !== 'growing') || !bed.ingredientId) {
     return false;
   }
   bed.nightsRemaining = Math.max(0, bed.nightsRemaining - 1);
@@ -138,7 +140,7 @@ export function interactWateringCanSpot(hasWateringCan: boolean): {
   return {
     hasWateringCan: true,
     action: 'picked_up',
-    message: 'Regador guardado na bolsa! Use-o nos canteiros plantados para regar (2 noites para crescer).',
+    message: 'Regador guardado na bolsa! Regar os canteiros reduz o crescimento de 3 para 2 dias.',
   };
 }
 

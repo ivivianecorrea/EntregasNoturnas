@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import {
   abandonActiveOrder,
   canStartHealPotion,
+  CAULDRON_RECIPE_BOOK,
   countShelfPotions,
   createEmptyIngredients,
   createEmptyPackedBoxes,
@@ -13,7 +14,9 @@ import {
   evaluateCauldronMix,
   findFirstEmptyShelfSlot,
   getDeliveryHudStatus,
+  getFirstDeliveryTutorialStep,
   getPackedBoxLabel,
+  getRecipePosterEntries,
   HEAL_ANIM_DURATION,
   HEAL_POTION_AMOUNT,
   MAX_CAULDRON_INGREDIENTS,
@@ -27,10 +30,14 @@ import {
   takePotionFromShelfInventory,
   takePotionFromShelfSlot,
 } from './alchemy';
+import { RECIPE_RESULT_SPRITES } from './ingredientSprites';
+import type { IngredientId, RecipeId } from './types';
 import {
   advanceGardenBedNight,
   createInitialGardenBeds,
+  GARDEN_DRY_GROWTH_DAYS,
   GARDEN_GROWTH_NIGHTS,
+  GARDEN_WATERED_GROWTH_DAYS,
   harvestGardenBed,
   interactWateringCanSpot,
   plantSeedInBed,
@@ -46,6 +53,8 @@ import {
   canPlayerSleep,
   computeAtmosphere,
   computeBedTransition,
+  computeCabinLightingProfile,
+  computeCelestialSkyPositions,
   formatClock,
   getTimePhase,
   isDragonflyFlightWindow,
@@ -56,6 +65,7 @@ import {
 import {
   checkForcedLandingZone,
   computeNightEscalation,
+  computeSignLanternRevealTarget,
   createMonsterSimState,
   generateRouteEncounterPlan,
   getActiveMonsterCount,
@@ -71,6 +81,7 @@ import {
   ROUTE_EXCLUSIVE_MONSTER,
   scrambleSignText,
   stepMonsterAI,
+  stepSignRevealProgress,
   UNCANNY_ARCHETYPES,
   type MonsterSimState,
 } from './nightMonsters';
@@ -107,17 +118,31 @@ import {
   TRUNK_PATH,
 } from './routes';
 import {
+  computeSquirrelClimbPose,
   FAUNA_BIOME_BY_SPECIES,
+  FAUNA_HABITAT_ZONES,
   FAUNA_SPECIES_META,
   generateForestFaunaPlacements,
   getWaterProximity,
+  stepFaunaRespawns,
   type FaunaSpecies,
 } from './faunaBuilder';
 import {
   computeDragonflyFlightAudioParams,
+  computeNightAmbienceProfile,
   computeThunder3DAudioParams,
+  detectFootstepSurface,
   GameAudio,
 } from './audio';
+import * as THREE from 'three';
+import {
+  BACKPACK_BASE_BACK_EXTENT,
+  BACKPACK_BASE_FRONT_EXTENT,
+  BACKPACK_BASE_HALF_WIDTH,
+  BACKPACK_GROUND_CLEARANCE,
+  getBackpackBaseSampleOffsets,
+  resolveBackpackSurfaceY,
+} from './backpack3d';
 import {
   computeLightningFlashEnvelope,
   createInitialWeatherState,
@@ -590,10 +615,12 @@ test('PS1 internal resolution & linear short-distance night fog parameters', () 
   assert.ok(noite.fogFar <= 40);
 });
 
-test('4 yard beds require forest replanting + door watering can and take exactly 2 nights to mature', () => {
+test('4 yard beds take 3 days unwatered and watering reduces total growth time to 2 days', () => {
   const beds = createInitialGardenBeds();
   assert.equal(beds.length, 4);
   assert.equal(beds[3].stage, 'empty');
+  assert.equal(GARDEN_DRY_GROWTH_DAYS, 3);
+  assert.equal(GARDEN_WATERED_GROWTH_DAYS, 2);
 
   // Harvest bed 0 -> becomes empty
   const h = harvestGardenBed(beds[0]);
@@ -601,27 +628,35 @@ test('4 yard beds require forest replanting + door watering can and take exactly
   assert.equal(h.ingredientId, 'flor_orvalho');
   assert.equal(beds[0].stage, 'empty');
 
-  // Plant a forest seed -> dry until watered
+  // Plant a forest seed -> starts dry with 3 days remaining
   const p = plantSeedInBed(beds[0], 'cogumelo_vidro');
   assert.equal(p.ok, true);
   assert.equal(beds[0].stage, 'planted_dry');
+  assert.equal(beds[0].nightsRemaining, 3);
 
   // Cannot water without the door watering can
   const wFail = waterGardenBed(beds[0], false);
   assert.equal(wFail.ok, false);
   assert.equal(beds[0].stage, 'planted_dry');
 
-  // Advancing night while unwatered does NOT grow
-  assert.equal(advanceGardenBedNight(beds[0]), false);
-  assert.equal(beds[0].stage, 'planted_dry');
+  // Unwatered path on bed[3]: takes 3 full days to mature
+  assert.equal(plantSeedInBed(beds[3], 'folha_cinza').ok, true);
+  assert.equal(advanceGardenBedNight(beds[3]), false);
+  assert.equal(beds[3].stage, 'planted_dry');
+  assert.equal(beds[3].nightsRemaining, 2);
+  assert.equal(advanceGardenBedNight(beds[3]), false);
+  assert.equal(beds[3].nightsRemaining, 1);
+  assert.equal(advanceGardenBedNight(beds[3]), true);
+  assert.equal(beds[3].stage, 'ready');
+  assert.equal(beds[3].ingredientId, 'folha_cinza');
 
-  // Watering with the watering can starts the 2-night growth timer
+  // Watering bed[0] right after planting reduces wait from 3 days to 2 days
   const wOk = waterGardenBed(beds[0], true);
   assert.equal(wOk.ok, true);
   assert.equal(beds[0].stage, 'growing');
   assert.equal(beds[0].nightsRemaining, GARDEN_GROWTH_NIGHTS);
 
-  // Night 1: still growing (1 night left)
+  // Night 1: still growing (1 day left)
   assert.equal(advanceGardenBedNight(beds[0]), false);
   assert.equal(beds[0].stage, 'growing');
   assert.equal(beds[0].nightsRemaining, 1);
@@ -1213,7 +1248,7 @@ test('daytime forest wildlife spawns all 7 species safely in forest clearings aw
     { x: 0, z: 42, radius: 1.2 },
   ];
   const placements = generateForestFaunaPlacements(obstacles, rng);
-  assert.ok(placements.length >= 20);
+  assert.ok(placements.length >= 45, `Expected enriched wildlife population >= 45, got ${placements.length}`);
 
   const seenSpecies = new Set<FaunaSpecies>();
   for (const p of placements) {
@@ -2208,5 +2243,549 @@ test('Barril de Óleo cargo is sold across all 3 towns and blocks duplicate carr
     assert.equal(blockedDup.ok, false);
   }
 });
+
+test('backpack vertical placement uses exact downward raycast and highest footprint surface with safety clearance', () => {
+  // Safety margin stays within +0.03..+0.05 units above groundY
+  assert.ok(BACKPACK_GROUND_CLEARANCE >= 0.03 && BACKPACK_GROUND_CLEARANCE <= 0.05);
+
+  // Sample offsets cover center + rotated perimeter corners/edges
+  const offsets0 = getBackpackBaseSampleOffsets(0);
+  assert.equal(offsets0.length, 9);
+  assert.deepEqual(offsets0[0], { dx: 0, dz: 0 });
+  assert.ok(Math.abs(offsets0[1].dx + BACKPACK_BASE_HALF_WIDTH) < 1e-6);
+  assert.ok(Math.abs(offsets0[1].dz + BACKPACK_BASE_BACK_EXTENT) < 1e-6);
+  assert.ok(Math.abs(offsets0[4].dx - BACKPACK_BASE_HALF_WIDTH) < 1e-6);
+  assert.ok(Math.abs(offsets0[4].dz - BACKPACK_BASE_FRONT_EXTENT) < 1e-6);
+
+  // At 90 deg rotation, local X maps to world -Z and local Z maps to world +X
+  const offsets90 = getBackpackBaseSampleOffsets(Math.PI / 2);
+  assert.ok(Math.abs(offsets90[4].dx - BACKPACK_BASE_FRONT_EXTENT) < 1e-5);
+  assert.ok(Math.abs(offsets90[4].dz + BACKPACK_BASE_HALF_WIDTH) < 1e-5);
+
+  // Picks highest valid ground sample across irregular/sloped terrain, falling back if empty
+  assert.equal(resolveBackpackSurfaceY([0.1, 0.28, 0.14, -0.05], 0), 0.28);
+  assert.equal(resolveBackpackSurfaceY([Number.NaN], 0.2), 0.2);
+  assert.equal(resolveBackpackSurfaceY([], 0.15), 0.15);
+
+  // Simulate cabin floor (top at y=0.20) + sloped forest ramp (rising +0.35m under one corner)
+  const cabinFloor = new THREE.Mesh(
+    new THREE.BoxGeometry(7.2, 0.08, 7.2),
+    new THREE.MeshBasicMaterial()
+  );
+  cabinFloor.position.set(0, 0.16, 0);
+
+  const slopedTerrainGeo = new THREE.PlaneGeometry(6, 6, 1, 1);
+  slopedTerrainGeo.rotateX(-Math.PI / 2);
+  const posAttr = slopedTerrainGeo.attributes.position;
+  for (let i = 0; i < posAttr.count; i++) {
+    const lx = posAttr.getX(i);
+    const lz = posAttr.getZ(i);
+    posAttr.setY(i, 1.0 + lx * 0.35 + lz * 0.2);
+  }
+  const slopedMesh = new THREE.Mesh(slopedTerrainGeo, new THREE.MeshBasicMaterial());
+  slopedMesh.position.set(20, 0, 20);
+
+  cabinFloor.updateMatrixWorld(true);
+  slopedMesh.updateMatrixWorld(true);
+
+  const raycaster = new THREE.Raycaster();
+  const down = new THREE.Vector3(0, -1, 0);
+
+  const sampleSurface = (cx: number, cz: number, yaw: number, targets: THREE.Object3D[]) => {
+    const ys: number[] = [];
+    for (const off of getBackpackBaseSampleOffsets(yaw)) {
+      raycaster.set(new THREE.Vector3(cx + off.dx, 6, cz + off.dz), down);
+      const hits = raycaster.intersectObjects(targets, false);
+      if (hits.length > 0) ys.push(hits[0].point.y);
+    }
+    return resolveBackpackSurfaceY(ys, 0);
+  };
+
+  // Inside cabin: player body.y is 0.0, but real floor top is 0.20 -> backpack base rests at 0.20 + clearance
+  const cabinGroundY = sampleSurface(0.2, -1.1, Math.PI, [cabinFloor]);
+  assert.ok(Math.abs(cabinGroundY - 0.2) < 1e-4);
+  assert.ok(cabinGroundY + BACKPACK_GROUND_CLEARANCE > 0.2);
+
+  // On sloped forest ground: highest corner under base determines level height so no edge clips
+  const slopeCenterGroundY = 1.0;
+  const slopeMaxGroundY = sampleSurface(20, 20, 0.4, [slopedMesh]);
+  assert.ok(slopeMaxGroundY > slopeCenterGroundY + 0.08);
+  assert.ok(slopeMaxGroundY + BACKPACK_GROUND_CLEARANCE > slopeMaxGroundY);
+
+  cabinFloor.geometry.dispose();
+  (cabinFloor.material as THREE.Material).dispose();
+  slopedTerrainGeo.dispose();
+  (slopedMesh.material as THREE.Material).dispose();
+});
+
+test('footstep surface detection distinguishes cabin wood, pier/bridges, paved roads, and forest grass', () => {
+  // Cabin interior & front porch
+  assert.equal(detectFootstepSurface(0.2, -0.3), 'wood');
+  assert.equal(detectFootstepSurface(0, 4.4), 'wood');
+  // Wooden pier & narrow ravine bridges
+  assert.equal(detectFootstepSurface(PIER_CENTER.x, PIER_CENTER.z), 'wood');
+  assert.equal(detectFootstepSurface(NARROW_BRIDGES[0].x, NARROW_BRIDGES[0].z), 'wood');
+  // Forest grass off-road
+  assert.equal(detectFootstepSurface(-18, 22), 'grass');
+  assert.equal(detectFootstepSurface(45, 72), 'grass');
+  // Cobblestone path & town square
+  assert.equal(detectFootstepSurface(0, 24), 'stone');
+  assert.equal(detectFootstepSurface(TOWN_A.x, TOWN_A.z), 'stone');
+});
+
+test('procedural night ambience profile scales cricket bed, wind, and nocturnal event rate across day/night and indoors/outdoors', () => {
+  const dayOutdoors = computeNightAmbienceProfile(0, true);
+  assert.equal(dayOutdoors.cricketBedGain, 0);
+  assert.equal(dayOutdoors.nightEventRate, 0);
+
+  const nightOutdoors = computeNightAmbienceProfile(1, true);
+  const nightIndoors = computeNightAmbienceProfile(1, false);
+  assert.ok(nightOutdoors.cricketBedGain > 0.01);
+  assert.ok(nightOutdoors.windGain > nightIndoors.windGain);
+  assert.ok(nightOutdoors.cricketBedGain > nightIndoors.cricketBedGain);
+  assert.ok(nightOutdoors.nightEventRate > nightIndoors.nightEventRate);
+
+  // Headless Node safety: audio triggers must be safe no-ops without AudioContext
+  const audio = new GameAudio();
+  audio.playFootstep('wood', 1.0);
+  audio.playFootstep('grass', 1.1);
+  audio.playFootstep('stone', 1.2);
+  audio.playNightCricketChirp();
+  audio.playNightOwlHoot();
+  audio.playNightLeafRustle();
+  audio.playCabinWoodCreak();
+  audio.updateAmbience(0.5, 0.9, true);
+  audio.dispose();
+});
+
+test('crossroads signpost unscrambles near lit lantern (faster/further in strong mode) and re-scrambles when away or lantern off', () => {
+  const realText = '<- CLARABOIA COGUM.';
+
+  // Far away or lantern off -> scrambled
+  const offClose = computeSignLanternRevealTarget(2.0, 'off', 1.5);
+  assert.equal(offClose.targetReveal, 0);
+  const strongFar = computeSignLanternRevealTarget(18.0, 'strong', 28);
+  assert.equal(strongFar.targetReveal, 0);
+  assert.notEqual(scrambleSignText(realText, 4, 0), realText);
+
+  // Strong lantern vs low lantern: strong reaches further (7.5m) and reveals faster in range (5.0m)
+  const strongFarReach = computeSignLanternRevealTarget(7.5, 'strong', 28);
+  const lowFarReach = computeSignLanternRevealTarget(7.5, 'low', 12.5);
+  assert.ok(strongFarReach.targetReveal > 0);
+  assert.equal(lowFarReach.targetReveal, 0);
+
+  const strongMid = computeSignLanternRevealTarget(5.0, 'strong', 28);
+  const lowMid = computeSignLanternRevealTarget(5.0, 'low', 12.5);
+  assert.ok(strongMid.targetReveal > lowMid.targetReveal);
+  assert.ok(strongMid.revealSpeed > lowMid.revealSpeed);
+
+  // Ember only gives faint glimpse up close
+  const emberClose = computeSignLanternRevealTarget(1.2, 'ember', 4.8);
+  assert.ok(emberClose.targetReveal > 0 && emberClose.targetReveal <= 0.35);
+
+  // Gradual reveal under strong lantern close up -> exact readable text
+  const strongClose = computeSignLanternRevealTarget(3.5, 'strong', 28);
+  assert.equal(strongClose.targetReveal, 1);
+  let reveal = 0;
+  for (let i = 0; i < 6; i++) {
+    reveal = stepSignRevealProgress(reveal, strongClose.targetReveal, 0.1, strongClose.revealSpeed);
+  }
+  assert.equal(reveal, 1);
+  assert.equal(scrambleSignText(realText, 12, reveal), realText);
+
+  // Turning lantern off ([F]) or walking away scrambles back down to 0
+  for (let i = 0; i < 10; i++) {
+    reveal = stepSignRevealProgress(reveal, offClose.targetReveal, 0.08, offClose.revealSpeed);
+  }
+  assert.equal(reveal, 0);
+  assert.notEqual(scrambleSignText(realText, 12, reveal), realText);
+});
+
+test('central cabin light exclusively lights cabin interior at night while allowing daytime sunlight', () => {
+  const nightAtmo = computeAtmosphere(23.0);
+  const insideNight = computeCabinLightingProfile(
+    true,
+    nightAtmo.sunIntensity,
+    nightAtmo.hemiIntensity,
+    0
+  );
+  assert.ok(insideNight.cabinLampIntensity > 3.0);
+  assert.equal(insideNight.sunIntensity, 0);
+  assert.equal(insideNight.hemiIntensity, 0);
+  assert.equal(insideNight.allowExteriorWorldLights, false);
+
+  const dayAtmo = computeAtmosphere(13.5);
+  const insideDay = computeCabinLightingProfile(
+    true,
+    dayAtmo.sunIntensity,
+    dayAtmo.hemiIntensity,
+    0
+  );
+  assert.ok(insideDay.cabinLampIntensity > 3.0);
+  assert.ok(insideDay.sunIntensity > 0);
+  assert.ok(insideDay.hemiIntensity > 0);
+  assert.equal(insideDay.allowExteriorWorldLights, false);
+
+  const outsideNight = computeCabinLightingProfile(
+    false,
+    nightAtmo.sunIntensity,
+    nightAtmo.hemiIntensity,
+    0
+  );
+  assert.equal(outsideNight.allowExteriorWorldLights, true);
+});
+
+test('celestial Sun and Moon positions track 24h cycle accurately across day and night', () => {
+  const noon = computeCelestialSkyPositions(12.0, 122);
+  assert.equal(noon.sunVisible, true);
+  assert.equal(noon.moonVisible, false);
+  assert.ok(noon.sunPos.y > 90);
+  assert.ok(noon.sunlightFactor > 0.9);
+
+  const midnight = computeCelestialSkyPositions(0.0, 122);
+  assert.equal(midnight.sunVisible, false);
+  assert.equal(midnight.moonVisible, true);
+  assert.ok(midnight.moonPos.y > 90);
+  assert.equal(midnight.sunlightFactor, 0);
+});
+
+test('cauldron mural starts with all ? and black item silhouettes and unlocks progressively', () => {
+  assert.equal(CAULDRON_RECIPE_BOOK.length, 10);
+  for (const entry of CAULDRON_RECIPE_BOOK) {
+    assert.ok(RECIPE_RESULT_SPRITES[entry.id], `Missing sprite for recipe ${entry.id}`);
+  }
+
+  // Initial state: zero ingredients and zero recipes discovered
+  const emptyEntries = getRecipePosterEntries(new Set<IngredientId>(), new Set<RecipeId>());
+  assert.equal(emptyEntries.length, 10);
+  for (const row of emptyEntries) {
+    assert.equal(row.ingADiscovered, false);
+    assert.equal(row.ingBDiscovered, false);
+    assert.equal(row.recipeDiscovered, false);
+    assert.equal(row.label, '???');
+    assert.equal(row.name, '???');
+  }
+
+  // Collecting animal items reveals only those item icons while keeping uncollected items/recipes hidden
+  const afterPickup = getRecipePosterEntries(
+    new Set<IngredientId>(['oleo_luminoso', 'flor_orvalho']),
+    new Set<RecipeId>()
+  );
+  const brasaRow = afterPickup.find((e) => e.id === 'oleo_brasa')!;
+  assert.equal(brasaRow.ingADiscovered, true);
+  assert.equal(brasaRow.ingBDiscovered, true);
+  assert.equal(brasaRow.recipeDiscovered, false);
+  assert.equal(brasaRow.label, '???');
+
+  const solarRow = afterPickup.find((e) => e.id === 'oleo_solar')!;
+  assert.equal(solarRow.ingADiscovered, true);
+  assert.equal(solarRow.ingBDiscovered, false);
+  assert.equal(solarRow.recipeDiscovered, false);
+
+  // Crafting a recipe unlocks its result icon and name on the mural
+  const afterCraft = getRecipePosterEntries(
+    new Set<IngredientId>(['oleo_luminoso', 'flor_orvalho']),
+    new Set<RecipeId>(['oleo_brasa'])
+  );
+  const brasaUnlocked = afterCraft.find((e) => e.id === 'oleo_brasa')!;
+  assert.equal(brasaUnlocked.recipeDiscovered, true);
+  assert.equal(brasaUnlocked.label, 'OLEO BRASA');
+});
+
+test('animal-dropped ingredients craft distinct lantern oil and field survival recipes', () => {
+  const brasa = evaluateCauldronMix(['oleo_luminoso', 'flor_orvalho']);
+  assert.equal(brasa.state, 'ready');
+  assert.equal(brasa.craftResult?.recipeId, 'oleo_brasa');
+  assert.equal(brasa.craftResult?.kind, 'lantern_oil');
+  assert.ok((brasa.craftResult?.healthGain ?? 0) > 0);
+
+  const cristal = evaluateCauldronMix(['oleo_luminoso', 'cogumelo_vidro']);
+  assert.equal(cristal.state, 'ready');
+  assert.equal(cristal.craftResult?.recipeId, 'oleo_cristalino');
+  assert.equal(cristal.craftResult?.fairySweetGain, 1);
+
+  const penas = evaluateCauldronMix(['oleo_luminoso', 'folha_cinza']);
+  assert.equal(penas.state, 'ready');
+  assert.equal(penas.craftResult?.recipeId, 'oleo_cinzas');
+  assert.equal(penas.craftResult?.sprintTonicGain, 1);
+
+  const cura = evaluateCauldronMix(['resina', 'flor_orvalho']);
+  assert.equal(cura.state, 'ready');
+  assert.equal(cura.craftResult?.recipeId, 'cura_campestre');
+  assert.equal(cura.craftResult?.healthPotionGain, 1);
+  assert.ok((cura.craftResult?.healthGain ?? 0) > 0);
+
+  const suspiro = evaluateCauldronMix(['resina', 'cogumelo_vidro']);
+  assert.equal(suspiro.state, 'ready');
+  assert.equal(suspiro.craftResult?.recipeId, 'frasco_suspiro');
+  assert.equal(suspiro.craftResult?.soundFlaskGain, 1);
+
+  const veloz = evaluateCauldronMix(['resina', 'folha_cinza']);
+  assert.equal(veloz.state, 'ready');
+  assert.equal(veloz.craftResult?.recipeId, 'tonico_agilidade');
+  assert.equal(veloz.craftResult?.sprintTonicGain, 1);
+});
+
+test('first-delivery tutorial guides steps 1-7 from game start until first delivery completion', () => {
+  const deliveries = createOrdersForDay(1, 1);
+  const firstOrder = deliveries[0]; // elixir_orvalho -> flor_orvalho + cogumelo_vidro
+  const baseState = {
+    completedDeliveriesCount: 0,
+    deliveries,
+    activeContractOrderId: null as string | null,
+    hourFloat: 13.5,
+    ingredients: createEmptyIngredients(),
+    craftedPotions: createEmptyPotions(),
+    shelfPotions: createEmptyPotions(),
+    packedBoxes: createEmptyPackedBoxes(),
+    cauldronIngredients: [] as IngredientId[],
+    packingBenchPotionId: null as typeof firstOrder.potionId | null,
+    equippedIngredientId: null as IngredientId | null,
+    equippedPotionId: null as typeof firstOrder.potionId | null,
+    holdingEmptyFlask: false,
+    isCarryingBox: false,
+    isMounted: false,
+  };
+
+  // Step 1: Afternoon before sleeping
+  const s1 = getFirstDeliveryTutorialStep(baseState)!;
+  assert.equal(s1.stepNumber, 1);
+  assert.equal(s1.id, 'wait_night');
+
+  // Step 2: Nightfall without contract
+  const s2 = getFirstDeliveryTutorialStep({ ...baseState, hourFloat: 19.2 })!;
+  assert.equal(s2.stepNumber, 2);
+  assert.equal(s2.id, 'pick_order');
+
+  // Step 3a: Contract chosen, missing ingredients
+  const s3Gather = getFirstDeliveryTutorialStep({
+    ...baseState,
+    hourFloat: 19.2,
+    activeContractOrderId: firstOrder.id,
+  })!;
+  assert.equal(s3Gather.stepNumber, 3);
+  assert.equal(s3Gather.id, 'gather_ingredients');
+
+  // Step 3b: Both ingredients gathered, brew in cauldron
+  const ingBoth = {
+    ...createEmptyIngredients(),
+    flor_orvalho: 1,
+    cogumelo_vidro: 1,
+  };
+  const s3Brew = getFirstDeliveryTutorialStep({
+    ...baseState,
+    hourFloat: 19.2,
+    activeContractOrderId: firstOrder.id,
+    ingredients: ingBoth,
+  })!;
+  assert.equal(s3Brew.stepNumber, 3);
+  assert.equal(s3Brew.id, 'brew_ingredients');
+
+  // Step 4: Cauldron ready -> bottle with empty flask
+  const s4 = getFirstDeliveryTutorialStep({
+    ...baseState,
+    hourFloat: 19.2,
+    activeContractOrderId: firstOrder.id,
+    cauldronIngredients: ['flor_orvalho', 'cogumelo_vidro'],
+  })!;
+  assert.equal(s4.stepNumber, 4);
+  assert.equal(s4.id, 'bottle_potion');
+
+  // Step 5: Potion bottled -> pack and seal at packing bench
+  const s5 = getFirstDeliveryTutorialStep({
+    ...baseState,
+    hourFloat: 19.2,
+    activeContractOrderId: firstOrder.id,
+    craftedPotions: { ...createEmptyPotions(), elixir_orvalho: 1 },
+    equippedPotionId: 'elixir_orvalho',
+  })!;
+  assert.equal(s5.stepNumber, 5);
+  assert.equal(s5.id, 'pack_potion');
+
+  // Step 6: Box sealed -> mount dragonfly
+  const s6 = getFirstDeliveryTutorialStep({
+    ...baseState,
+    hourFloat: 19.2,
+    activeContractOrderId: firstOrder.id,
+    packedBoxes: { ...createEmptyPackedBoxes(), [firstOrder.townId]: 1 },
+    isCarryingBox: true,
+    isMounted: false,
+  })!;
+  assert.equal(s6.stepNumber, 6);
+  assert.equal(s6.id, 'mount_dragonfly');
+
+  // Step 7: Mounted with box -> fly and deliver
+  const s7 = getFirstDeliveryTutorialStep({
+    ...baseState,
+    hourFloat: 19.2,
+    activeContractOrderId: firstOrder.id,
+    packedBoxes: { ...createEmptyPackedBoxes(), [firstOrder.townId]: 1 },
+    isCarryingBox: true,
+    isMounted: true,
+  })!;
+  assert.equal(s7.stepNumber, 7);
+  assert.equal(s7.id, 'deliver_order');
+
+  // Completed first delivery -> tutorial disappears
+  const done = getFirstDeliveryTutorialStep({
+    ...baseState,
+    completedDeliveriesCount: 1,
+    hourFloat: 20.0,
+  });
+  assert.equal(done, null);
+});
+
+test('every map habitat zone spawns >= 4 animals strictly locked to its icon species, while forest ambient spawns stay outside icon zones in lower density', () => {
+  let seed = 313;
+  const rng = () => {
+    seed = (seed * 1664525 + 1013904223) >>> 0;
+    return seed / 4294967296;
+  };
+  const obstacles = [
+    { x: 18, z: 22, radius: 1.0 },
+    { x: -98, z: 24, radius: 1.1 },
+    { x: -242, z: 138, radius: 1.2 },
+    { x: -268, z: 306, radius: 1.1 },
+    { x: 185, z: 54, radius: 1.0 },
+    { x: 294, z: 306, radius: 1.1 },
+    { x: 68, z: 168, radius: 1.2 },
+    { x: 60, z: 175, radius: 1.0 },
+    { x: 76, z: 174, radius: 1.05 },
+    { x: 72, z: 158, radius: 1.1 },
+    { x: -62, z: 288, radius: 1.1 },
+    { x: -54, z: 294, radius: 1.0 },
+    { x: -70, z: 284, radius: 1.15 },
+    { x: -58, z: 279, radius: 1.05 },
+  ];
+  const placements = generateForestFaunaPlacements(obstacles, rng);
+
+  // 1. Marked icon zones: >= 4 specimens, 100% locked to zone.species, never mixed with other species
+  for (const zone of FAUNA_HABITAT_ZONES) {
+    const zoneAnimals = placements.filter((p) => p.zoneId === zone.id);
+    assert.ok(
+      zoneAnimals.length >= 4,
+      `Zone ${zone.id} (${zone.habitatName}) must spawn >= 4 animals, got ${zoneAnimals.length}`
+    );
+
+    const speciesSet = new Set(zoneAnimals.map((p) => p.species));
+    assert.equal(
+      speciesSet.size,
+      1,
+      `Zone ${zone.id} must spawn ONLY 1 species (${zone.species}), found ${Array.from(speciesSet).join(', ')}`
+    );
+    assert.equal(zoneAnimals[0].species, zone.species);
+
+    const raritySet = new Set(zoneAnimals.map((p) => p.rarity));
+    assert.ok(
+      raritySet.size >= 2,
+      `Zone ${zone.id} should include mild color/rarity variety within the same species`
+    );
+
+    // Ensure NO foreign species from outside intruded inside this zone's radius
+    const intruders = placements.filter(
+      (p) =>
+        p.species !== zone.species &&
+        Math.hypot(p.x - zone.wx, p.z - zone.wz) < zone.radius + 12
+    );
+    assert.equal(
+      intruders.length,
+      0,
+      `Zone ${zone.id} had foreign species intruding: ${intruders.map((i) => i.species).join(', ')}`
+    );
+
+    for (const p of zoneAnimals) {
+      const distToIcon = Math.hypot(p.x - zone.wx, p.z - zone.wz);
+      assert.ok(
+        distToIcon <= zone.radius + 20,
+        `Zone animal ${p.id} spawned too far from map marker (${distToIcon.toFixed(1)}m)`
+      );
+      for (const ob of obstacles) {
+        assert.ok(Math.hypot(p.x - ob.x, p.z - ob.z) >= ob.radius + 1.8);
+      }
+      if (p.species === 'owl' || p.species === 'squirrel') {
+        assert.ok(p.anchorTree, `Expected ${p.id} near trees to carry anchorTree`);
+      }
+    }
+  }
+
+  // 2. Outside icon zones: all 8 species appear in lower per-species count than marked zones
+  const ambientAnimals = placements.filter((p) => !p.zoneId);
+  const ambientSpecies = new Set(ambientAnimals.map((p) => p.species));
+  assert.equal(ambientSpecies.size, 8, 'All 8 species should roam outside marked zones');
+  for (const sp of ambientSpecies) {
+    const ambCount = ambientAnimals.filter((p) => p.species === sp).length;
+    const zoneCount = placements.filter((p) => p.zoneId && p.species === sp).length;
+    assert.ok(
+      ambCount < zoneCount,
+      `Ambient forest count for ${sp} (${ambCount}) must be smaller than marked zone count (${zoneCount})`
+    );
+  }
+});
+
+test('squirrels cycle smoothly between ground foraging, climbing tree trunks, perching, and descending back down', () => {
+  const flatGround = () => 1.0;
+  const tree = { x: 10, z: 10, trunkRadius: 0.45, climbHeight: 3.0 };
+
+  // Ground foraging (u ~ 0.14 -> phase = 2.0s)
+  const groundPose = computeSquirrelClimbPose(13, 10, 2.2, 2.0, tree, flatGround);
+  assert.equal(groundPose.climbing, false);
+  assert.equal(groundPose.perched, false);
+  assert.equal(groundPose.y, 1.0);
+
+  // Mid-climb up trunk (u = 0.50 -> phase = 7.0s)
+  const climbUpPose = computeSquirrelClimbPose(13, 10, 2.2, 7.0, tree, flatGround);
+  assert.equal(climbUpPose.climbing, true);
+  assert.ok(climbUpPose.y > 1.5 && climbUpPose.y < 4.0);
+  assert.ok(climbUpPose.bodyPitch < -0.8);
+  assert.ok(Math.hypot(climbUpPose.x - tree.x, climbUpPose.z - tree.z) >= tree.trunkRadius + 0.1);
+
+  // Perched on upper trunk/canopy (u = 0.65 -> phase = 9.1s)
+  const perchedPose = computeSquirrelClimbPose(13, 10, 2.2, 9.1, tree, flatGround);
+  assert.equal(perchedPose.perched, true);
+  assert.equal(perchedPose.y, 4.0);
+
+  // Descending trunk (u = 0.82 -> phase = 11.48s)
+  const climbDownPose = computeSquirrelClimbPose(13, 10, 2.2, 11.48, tree, flatGround);
+  assert.equal(climbDownPose.climbing, true);
+  assert.ok(climbDownPose.bodyPitch > 0.8);
+  assert.ok(climbDownPose.y > 1.0 && climbDownPose.y < 4.0);
+});
+
+test('captured zone animals despawn cleanly and respawn either via timer or when player leaves and returns to the area', () => {
+  const zone = FAUNA_HABITAT_ZONES[1];
+  const critters = [0, 1, 2, 3, 4].map((i) => ({
+    id: `c-${i}`,
+    zoneId: zone.id,
+    homeX: zone.wx + i * 3,
+    homeZ: zone.wz,
+    cooldown: 0,
+    captured: false,
+    group: { visible: true },
+  }));
+
+  // Capture all 5 while inside the zone
+  for (const c of critters) {
+    c.captured = true;
+    c.cooldown = 32;
+    c.group.visible = false;
+  }
+
+  // Stepping inside zone caps all-cleared cooldown <= 14s and keeps captured critters hidden
+  stepFaunaRespawns(critters, zone.wx, zone.wz, 1);
+  assert.ok(critters.every((c) => c.captured && !c.group.visible && c.cooldown <= 13.5));
+
+  // Stepping outside the zone (> radius + 42m) triggers immediate area respawn for return visits
+  stepFaunaRespawns(critters, zone.wx + zone.radius + 55, zone.wz, 0.1);
+  assert.ok(critters.every((c) => !c.captured && c.group.visible && c.cooldown === 0));
+
+  // Single capture inside zone also respawns naturally when cooldown expires
+  critters[0].captured = true;
+  critters[0].cooldown = 5;
+  critters[0].group.visible = false;
+  stepFaunaRespawns(critters, zone.wx, zone.wz, 6);
+  assert.equal(critters[0].captured, false);
+  assert.equal(critters[0].group.visible, true);
+});
+
 
 

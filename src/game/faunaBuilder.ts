@@ -163,6 +163,152 @@ export const FAUNA_SPECIES_META: Record<FaunaSpecies, FaunaDropMeta> = {
   },
 };
 
+export type FaunaRarity = 'comum' | 'incomum' | 'raro';
+
+export interface FaunaTreeAnchor {
+  x: number;
+  z: number;
+  trunkRadius: number;
+  climbHeight: number;
+}
+
+export interface FaunaHabitatZone {
+  id: string;
+  species: FaunaSpecies;
+  habitatName: string;
+  regionName: string;
+  wx: number;
+  wz: number;
+  radius: number;
+}
+
+// Single source of truth shared between TornPaperMap icons and world fauna spawning.
+// Every zone is strictly locked to 1 exclusive species (>= 4 specimens).
+export const FAUNA_HABITAT_ZONES: FaunaHabitatZone[] = [
+  {
+    id: 'zone-frog',
+    species: 'frog',
+    habitatName: 'Lago da Cabana',
+    regionName: 'Cabana & Riachos',
+    wx: 18,
+    wz: 22,
+    radius: 26,
+  },
+  {
+    id: 'zone-rabbit',
+    species: 'rabbit',
+    habitatName: 'Clareira Noroeste',
+    regionName: 'Clarabóia dos Cogumelos',
+    wx: -98,
+    wz: 24,
+    radius: 28,
+  },
+  {
+    id: 'zone-fox',
+    species: 'fox',
+    habitatName: 'Mata dos Cogumelos',
+    regionName: 'Clarabóia dos Cogumelos',
+    wx: -242,
+    wz: 138,
+    radius: 28,
+  },
+  {
+    id: 'zone-boar',
+    species: 'boar',
+    habitatName: 'Raízes da Clarabóia',
+    regionName: 'Clarabóia dos Cogumelos',
+    wx: -268,
+    wz: 306,
+    radius: 28,
+  },
+  {
+    id: 'zone-deer',
+    species: 'deer',
+    habitatName: 'Campos Leste',
+    regionName: "Ponte do Espelho d'Água",
+    wx: 185,
+    wz: 54,
+    radius: 28,
+  },
+  {
+    id: 'zone-beetle',
+    species: 'beetle',
+    habitatName: "Margem do Espelho d'Água",
+    regionName: "Ponte do Espelho d'Água",
+    wx: 294,
+    wz: 306,
+    radius: 28,
+  },
+  {
+    id: 'zone-squirrel',
+    species: 'squirrel',
+    habitatName: 'Pinhal do Salgueiro',
+    regionName: 'Raiz Oca do Salgueiro',
+    wx: 68,
+    wz: 168,
+    radius: 28,
+  },
+  {
+    id: 'zone-owl',
+    species: 'owl',
+    habitatName: 'Copas do Salgueiro',
+    regionName: 'Raiz Oca do Salgueiro',
+    wx: -62,
+    wz: 288,
+    radius: 28,
+  },
+];
+
+export interface FaunaVariantSpec {
+  rarity: FaunaRarity;
+  variantLabel: string;
+  tintHex: number;
+  scale: number;
+}
+
+const SPECIES_VARIANTS: Record<FaunaSpecies, Record<FaunaRarity, FaunaVariantSpec>> = {
+  fox: {
+    comum: { rarity: 'comum', variantLabel: '', tintHex: 0xffffff, scale: 0.98 },
+    incomum: { rarity: 'incomum', variantLabel: 'Crepuscular', tintHex: 0xffc6a3, scale: 1.06 },
+    raro: { rarity: 'raro', variantLabel: 'Brasa Real', tintHex: 0xffb163, scale: 1.15 },
+  },
+  deer: {
+    comum: { rarity: 'comum', variantLabel: '', tintHex: 0xffffff, scale: 0.98 },
+    incomum: { rarity: 'incomum', variantLabel: 'Musgo Dourado', tintHex: 0xd9ebb5, scale: 1.07 },
+    raro: { rarity: 'raro', variantLabel: 'Alba da Clareira', tintHex: 0xf7f1dc, scale: 1.15 },
+  },
+  owl: {
+    comum: { rarity: 'comum', variantLabel: '', tintHex: 0xffffff, scale: 0.98 },
+    incomum: { rarity: 'incomum', variantLabel: 'Nevada', tintHex: 0xdfe7ff, scale: 1.06 },
+    raro: { rarity: 'raro', variantLabel: 'Lunar', tintHex: 0xc2d8ff, scale: 1.15 },
+  },
+  boar: {
+    comum: { rarity: 'comum', variantLabel: '', tintHex: 0xffffff, scale: 0.98 },
+    incomum: { rarity: 'incomum', variantLabel: 'Cinza-Raiz', tintHex: 0xc9bcc9, scale: 1.08 },
+    raro: { rarity: 'raro', variantLabel: 'Trufeiro Dourado', tintHex: 0xeed098, scale: 1.16 },
+  },
+  beetle: {
+    comum: { rarity: 'comum', variantLabel: '', tintHex: 0xffffff, scale: 1.0 },
+    incomum: { rarity: 'incomum', variantLabel: 'Esmeralda', tintHex: 0x9ef5c8, scale: 1.1 },
+    raro: { rarity: 'raro', variantLabel: 'Âmbar Real', tintHex: 0xffe07d, scale: 1.2 },
+  },
+  frog: {
+    comum: { rarity: 'comum', variantLabel: '', tintHex: 0xffffff, scale: 0.98 },
+    incomum: { rarity: 'incomum', variantLabel: 'Espelho-Azul', tintHex: 0x9addff, scale: 1.08 },
+    raro: { rarity: 'raro', variantLabel: 'Musgo Luminoso', tintHex: 0xa8ff96, scale: 1.16 },
+  },
+  rabbit: {
+    comum: { rarity: 'comum', variantLabel: '', tintHex: 0xffffff, scale: 0.98 },
+    incomum: { rarity: 'incomum', variantLabel: 'Dourado', tintHex: 0xf5dcb0, scale: 1.07 },
+    raro: { rarity: 'raro', variantLabel: 'Branco-Neve', tintHex: 0xffffff, scale: 1.15 },
+  },
+  squirrel: {
+    comum: { rarity: 'comum', variantLabel: '', tintHex: 0xffffff, scale: 0.98 },
+    incomum: { rarity: 'incomum', variantLabel: 'Ruivo-Claro', tintHex: 0xffcca6, scale: 1.07 },
+    raro: { rarity: 'raro', variantLabel: 'Cauda-Prata', tintHex: 0xdce6f2, scale: 1.15 },
+  },
+};
+
 export interface ForestObstacleCircle {
   x: number;
   z: number;
@@ -171,18 +317,26 @@ export interface ForestObstacleCircle {
 
 export interface FaunaPlacement {
   id: string;
+  zoneId?: string;
   species: FaunaSpecies;
   biome: FaunaBiome;
+  rarity: FaunaRarity;
+  variantLabel: string;
+  scale: number;
   x: number;
   z: number;
   phase: number;
   roamRadius: number;
+  anchorTree?: FaunaTreeAnchor;
 }
 
 export interface ForestCritterRig {
   id: string;
+  zoneId?: string;
   kind: FaunaSpecies;
   biome: FaunaBiome;
+  rarity: FaunaRarity;
+  variantLabel: string;
   ingredientId: IngredientId;
   dropLabel: string;
   amount: number;
@@ -199,6 +353,8 @@ export interface ForestCritterRig {
   roamRadius: number;
   phase: number;
   cooldown: number;
+  captured: boolean;
+  anchorTree?: FaunaTreeAnchor;
   interactable: InteractableInfo;
 }
 
@@ -232,51 +388,87 @@ export function generateForestFaunaPlacements(
   obstacles: ForestObstacleCircle[],
   rand: () => number
 ): FaunaPlacement[] {
-  const schedule: Array<{ species: FaunaSpecies; routeBias?: TownId; waterHint?: number }> = [
-    // 5 Frogs strictly along water banks (cabin pond + bridge streams + mirror puddle)
-    { species: 'frog', waterHint: 0 }, // Cabin pond bank
-    { species: 'frog', waterHint: 1 }, // West stream (bridge-a1)
-    { species: 'frog', waterHint: 2 }, // East stream (bridge-b1)
-    { species: 'frog', waterHint: 3 }, // North stream (bridge-c1)
-    { species: 'frog', waterHint: 4 }, // Mirror puddles / bridge-a2 stream
-    // 3 Foxes along forest edges flanking routes
-    { species: 'fox', routeBias: 'mushroom_skylight' },
-    { species: 'fox', routeBias: 'mirror_bridge' },
-    { species: 'fox', routeBias: 'willow_root' },
-    // 3 Deer in open grassy meadow glades
-    { species: 'deer', routeBias: 'mushroom_skylight' },
-    { species: 'deer', routeBias: 'mirror_bridge' },
-    { species: 'deer', routeBias: 'willow_root' },
-    // 3 Owls perched near closed-canopy crossroads & woods
-    { species: 'owl', routeBias: 'mushroom_skylight' },
-    { species: 'owl', routeBias: 'mirror_bridge' },
-    { species: 'owl', routeBias: 'willow_root' },
-    // 3 Boars in deep muddy/root woods
-    { species: 'boar', routeBias: 'willow_root' },
-    { species: 'boar', routeBias: 'mushroom_skylight' },
-    { species: 'boar', routeBias: 'mirror_bridge' },
-    // 3 Beetles in mossy deep woods
-    { species: 'beetle', routeBias: 'mushroom_skylight' },
-    { species: 'beetle', routeBias: 'mirror_bridge' },
-    { species: 'beetle', routeBias: 'willow_root' },
-    // 2 Rabbits in sunny meadows near cabin & trail clearings
-    { species: 'rabbit', routeBias: 'mushroom_skylight' },
-    { species: 'rabbit', routeBias: 'mirror_bridge' },
-    // 2 Squirrels along pine forest edges
-    { species: 'squirrel', routeBias: 'willow_root' },
-    { species: 'squirrel', routeBias: 'mushroom_skylight' },
+  interface FaunaScheduleEntry {
+    species: FaunaSpecies;
+    zone?: FaunaHabitatZone;
+    rarity: FaunaRarity;
+    routeBias?: TownId;
+    waterHint?: number;
+    canopyIdx?: number;
+  }
+
+  const schedule: FaunaScheduleEntry[] = [];
+
+  // 1. Every map habitat zone spawns 5 animals EXCLUSIVELY of its locked icon species (with subtle rarity/tint variety)
+  const rarityPattern: FaunaRarity[] = ['comum', 'incomum', 'comum', 'incomum', 'raro'];
+  FAUNA_HABITAT_ZONES.forEach((zone, zIdx) => {
+    for (let slotIdx = 0; slotIdx < 5; slotIdx++) {
+      const rarity = rarityPattern[(slotIdx + zIdx) % rarityPattern.length];
+      schedule.push({ species: zone.species, zone, rarity });
+    }
+  });
+
+  // 2. Outside the marked icon zones, all 8 species roam in lower density/quantity across the forests
+  const ambientEntries: Array<{
+    species: FaunaSpecies;
+    rarity: FaunaRarity;
+    routeBias?: TownId;
+    waterHint?: number;
+    canopyIdx?: number;
+  }> = [
+    { species: 'frog', rarity: 'comum', waterHint: 2 },
+    { species: 'frog', rarity: 'incomum', waterHint: 4 },
+    { species: 'fox', rarity: 'comum', routeBias: 'mushroom_skylight' },
+    { species: 'fox', rarity: 'incomum', routeBias: 'mirror_bridge' },
+    { species: 'deer', rarity: 'comum', routeBias: 'mushroom_skylight' },
+    { species: 'deer', rarity: 'incomum', routeBias: 'willow_root' },
+    { species: 'owl', rarity: 'comum', routeBias: 'mushroom_skylight', canopyIdx: 1 },
+    { species: 'owl', rarity: 'incomum', routeBias: 'mirror_bridge', canopyIdx: 3 },
+    { species: 'boar', rarity: 'comum', routeBias: 'willow_root' },
+    { species: 'boar', rarity: 'incomum', routeBias: 'mirror_bridge' },
+    { species: 'beetle', rarity: 'comum', routeBias: 'mushroom_skylight' },
+    { species: 'beetle', rarity: 'incomum', routeBias: 'willow_root' },
+    { species: 'rabbit', rarity: 'comum', routeBias: 'mirror_bridge' },
+    { species: 'rabbit', rarity: 'incomum', routeBias: 'willow_root' },
+    { species: 'squirrel', rarity: 'comum', routeBias: 'mushroom_skylight' },
+    { species: 'squirrel', rarity: 'incomum', routeBias: 'mirror_bridge' },
   ];
+  for (const amb of ambientEntries) {
+    schedule.push(amb);
+  }
 
   const placements: FaunaPlacement[] = [];
+
+  const isInsideAnyIconZone = (x: number, z: number, extraMargin = 16): boolean => {
+    for (const hz of FAUNA_HABITAT_ZONES) {
+      if (Math.hypot(x - hz.wx, z - hz.wz) < hz.radius + extraMargin) return true;
+    }
+    return false;
+  };
 
   const isSpotSafe = (
     x: number,
     z: number,
     species: FaunaSpecies,
     roamRadius: number,
-    ignoreSpacing = false
+    ignoreSpacing = false,
+    targetZone?: FaunaHabitatZone
   ): boolean => {
     const isFrog = species === 'frog';
+    const forZone = Boolean(targetZone);
+
+    // Strictly enforce separation: forest/ambient critters cannot intrude into marked icon zones,
+    // and marked zones cannot intrude into each other
+    if (targetZone) {
+      if (species !== targetZone.species) return false;
+      for (const hz of FAUNA_HABITAT_ZONES) {
+        if (hz.id !== targetZone.id && Math.hypot(x - hz.wx, z - hz.wz) < hz.radius + 14) {
+          return false;
+        }
+      }
+    } else if (isInsideAnyIconZone(x, z, 16)) {
+      return false;
+    }
 
     // Strictly keep outside cabin yard & garden beds
     if (Math.hypot(x - CABIN_CENTER.x, z - CABIN_CENTER.z) < 17.5) return false;
@@ -291,7 +483,6 @@ export function generateForestFaunaPlacements(
     for (const b of NARROW_BRIDGES) {
       const dBridge = Math.hypot(x - b.x, z - b.z);
       if (isFrog) {
-        // Frogs live on the stream banks flanking bridges, never on the bridge planks
         const sinY = Math.sin(b.yaw);
         const cosY = Math.cos(b.yaw);
         const alongStream = Math.abs((x - b.x) * cosY - (z - b.z) * sinY);
@@ -311,9 +502,7 @@ export function generateForestFaunaPlacements(
     // Water & biome constraints
     const water = getWaterProximity(x, z);
     if (isFrog) {
-      // Frogs MUST inhabit water banks: close to water edge, never submerged inside deep water
       if (water.insideWater || water.edgeDist < 0.7 || water.edgeDist > 4.2) return false;
-      // Ensure full roam orbit stays out of deep water
       const roamCheckOffsets: Array<[number, number]> = [
         [roamRadius, 0],
         [-roamRadius, 0],
@@ -324,9 +513,7 @@ export function generateForestFaunaPlacements(
         if (getWaterProximity(x + ox, z + oz).insideWater) return false;
       }
     } else {
-      // Terrestrial/forest creatures keep safely clear of water bodies
       if (water.insideWater || water.edgeDist < 2.2) return false;
-      // Keep off extreme rim hills
       const gy = groundHeightAt(x, z);
       if (species === 'deer' || species === 'rabbit') {
         if (gy > 2.25) return false;
@@ -342,28 +529,74 @@ export function generateForestFaunaPlacements(
     }
 
     if (!ignoreSpacing) {
+      const sameSpeciesMinSep = forZone
+        ? isFrog
+          ? 4.1
+          : 5.4
+        : species === 'frog' || species === 'rabbit' || species === 'squirrel' || species === 'beetle'
+        ? 11
+        : 15;
+      const otherMinSep = forZone ? 4.2 : 7;
       for (const prev of placements) {
-        const minSep = prev.species === species ? 18 : 9;
+        const minSep = prev.species === species ? sameSpeciesMinSep : otherMinSep;
         if (Math.hypot(x - prev.x, z - prev.z) < minSep) return false;
       }
     }
     return true;
   };
 
-  const sampleFrogCandidate = (hint: number, attempt: number): { x: number; z: number } => {
-    const slot = (hint + Math.floor(attempt / 45)) % 6;
-    if (slot === 0) {
-      // Cabin misty pond bank (south/sides away from pier and road)
-      const angle = (0.18 + rand() * 0.64) * Math.PI; // +Z side of pond
-      const dist = POND_RADIUS + 1.35 + rand() * 1.9;
+  const sampleWaterBankNear = (wx: number, wz: number, attempt: number): { x: number; z: number } => {
+    const candidates: Array<{ dist: number; kind: 'pond' | 'bridge' | 'puddle'; idx: number }> = [
+      { dist: Math.hypot(wx - POND_CENTER.x, wz - POND_CENTER.z), kind: 'pond' as const, idx: 0 },
+      ...NARROW_BRIDGES.map((b, idx) => ({
+        dist: Math.hypot(wx - b.x, wz - b.z),
+        kind: 'bridge' as const,
+        idx,
+      })),
+      ...MIRROR_PUDDLES.map((p, idx) => ({
+        dist: Math.hypot(wx - p.x, wz - p.z),
+        kind: 'puddle' as const,
+        idx,
+      })),
+    ].sort((a, b) => a.dist - b.dist);
+
+    const nearCandidates = candidates.filter((c) => c.dist <= 65);
+    const pool = nearCandidates.length > 0 && attempt < 260 ? nearCandidates : candidates;
+    const pick = pool[attempt % Math.min(pool.length, 2)];
+    if (pick.kind === 'pond') {
+      const angle = rand() * Math.PI * 2;
+      const dist = POND_RADIUS + 1.05 + rand() * 2.5;
       return {
-        x: POND_CENTER.x + Math.cos(angle) * dist * (rand() > 0.5 ? 1 : -1),
+        x: POND_CENTER.x + Math.cos(angle) * dist,
         z: POND_CENTER.z + Math.sin(angle) * dist,
       };
     }
-    if (slot >= 1 && slot <= 4) {
-      const bridgeIndices = [0, 2, 4, 1, 3, 5];
-      const b = NARROW_BRIDGES[bridgeIndices[(slot - 1 + Math.floor(attempt / 12)) % bridgeIndices.length]];
+    if (pick.kind === 'bridge') {
+      const b = NARROW_BRIDGES[pick.idx];
+      const sinY = Math.sin(b.yaw);
+      const cosY = Math.cos(b.yaw);
+      const sideLen = rand() > 0.5 ? 1 : -1;
+      const sideBank = rand() > 0.5 ? 1 : -1;
+      const alongStream = sideLen * (6.4 + rand() * 10.5);
+      const acrossStream = sideBank * (3.7 + rand() * 1.9);
+      return {
+        x: b.x + alongStream * cosY + acrossStream * sinY,
+        z: b.z - alongStream * sinY + acrossStream * cosY,
+      };
+    }
+    const puddle = MIRROR_PUDDLES[pick.idx];
+    const ang = rand() * Math.PI * 2;
+    const dist = puddle.radius + 1.25 + rand() * 1.8;
+    return {
+      x: puddle.x + Math.cos(ang) * dist,
+      z: puddle.z + Math.sin(ang) * dist,
+    };
+  };
+
+  const sampleFrogCandidate = (hint: number, attempt: number): { x: number; z: number } => {
+    const slot = (hint + Math.floor(attempt / 40)) % 7;
+    if (slot <= 5) {
+      const b = NARROW_BRIDGES[(slot + Math.floor(attempt / 14)) % NARROW_BRIDGES.length];
       const sinY = Math.sin(b.yaw);
       const cosY = Math.cos(b.yaw);
       const sideLen = rand() > 0.5 ? 1 : -1;
@@ -375,8 +608,7 @@ export function generateForestFaunaPlacements(
         z: b.z - alongStream * sinY + acrossStream * cosY,
       };
     }
-    // Mirror puddles grassy wet banks
-    const puddle = MIRROR_PUDDLES[attempt % MIRROR_PUDDLES.length];
+    const puddle = MIRROR_PUDDLES[(hint + attempt) % MIRROR_PUDDLES.length];
     const ang = rand() * Math.PI * 2;
     const dist = puddle.radius + 1.4 + rand() * 1.6;
     return {
@@ -385,32 +617,94 @@ export function generateForestFaunaPlacements(
     };
   };
 
+  const sampleTreeSideSpot = (
+    targetX: number,
+    targetZ: number,
+    maxSearchRadius: number,
+    outsideZonesOnly: boolean,
+    minOffset = 1.92,
+    spread = 0.75
+  ): { x: number; z: number } | null => {
+    const nearbyTrees = obstacles.filter((ob) => {
+      if (outsideZonesOnly && isInsideAnyIconZone(ob.x, ob.z, 18)) return false;
+      return Math.hypot(ob.x - targetX, ob.z - targetZ) <= maxSearchRadius;
+    });
+    if (nearbyTrees.length === 0) return null;
+    const tree = nearbyTrees[Math.floor(rand() * nearbyTrees.length)];
+    const ang = rand() * Math.PI * 2;
+    const dist = tree.radius + minOffset + rand() * spread;
+    return {
+      x: tree.x + Math.cos(ang) * dist,
+      z: tree.z + Math.sin(ang) * dist,
+    };
+  };
+
+  const sampleZoneCandidate = (
+    zone: FaunaHabitatZone,
+    species: FaunaSpecies,
+    attempt: number
+  ): { x: number; z: number } => {
+    if (species === 'frog') {
+      return sampleWaterBankNear(zone.wx, zone.wz, attempt);
+    }
+    if ((species === 'owl' || species === 'squirrel') && attempt < 220) {
+      const treeSpot = sampleTreeSideSpot(
+        zone.wx,
+        zone.wz,
+        zone.radius + 6,
+        false,
+        species === 'owl' ? 1.92 : 3.05,
+        species === 'owl' ? 0.72 : 1.65
+      );
+      if (treeSpot) return treeSpot;
+    }
+    const ang = rand() * Math.PI * 2;
+    const maxR = attempt > 240 ? zone.radius + 12 : zone.radius;
+    const r = 3.5 + Math.sqrt(rand()) * Math.max(4, maxR - 3.5);
+    return {
+      x: zone.wx + Math.cos(ang) * r,
+      z: zone.wz + Math.sin(ang) * r,
+    };
+  };
+
   const sampleBiomeCandidate = (
     species: FaunaSpecies,
-    routeBias: TownId | undefined
+    routeBias: TownId | undefined,
+    canopyIdx?: number
   ): { x: number; z: number } => {
     const routes: TownId[] = ['mushroom_skylight', 'mirror_bridge', 'willow_root'];
     const townId = routeBias ?? routes[Math.floor(rand() * routes.length)];
 
     if (species === 'owl') {
-      if (rand() < 0.65) {
-        const zone = CANOPY_LANDING_ZONES[Math.floor(rand() * CANOPY_LANDING_ZONES.length)];
+      if (canopyIdx !== undefined || rand() < 0.7) {
+        const canopy =
+          CANOPY_LANDING_ZONES[
+            (canopyIdx ?? Math.floor(rand() * CANOPY_LANDING_ZONES.length)) %
+              CANOPY_LANDING_ZONES.length
+          ];
+        const treeSpot = sampleTreeSideSpot(canopy.x, canopy.z, 34, true, 1.92, 0.72);
+        if (treeSpot) return treeSpot;
         const ang = rand() * Math.PI * 2;
         const r = 15 + rand() * 16;
-        return { x: zone.x + Math.cos(ang) * r, z: zone.z + Math.sin(ang) * r };
+        return { x: canopy.x + Math.cos(ang) * r, z: canopy.z + Math.sin(ang) * r };
       }
-      const pt = sampleRoutePoint(townId, 0.25 + rand() * 0.62);
+      const pt = sampleRoutePoint(townId, 0.22 + rand() * 0.66);
+      const treeSpot = sampleTreeSideSpot(pt.x, pt.z, 36, true, 1.92, 0.72);
+      if (treeSpot) return treeSpot;
       const side = rand() > 0.5 ? 1 : -1;
       const perp = 11 + rand() * 18;
       return { x: pt.x + -pt.tz * side * perp, z: pt.z + pt.tx * side * perp };
     }
 
     if (species === 'fox' || species === 'squirrel') {
-      // Forest edge flanking routes
-      const t = 0.08 + rand() * 0.8;
+      const t = 0.08 + rand() * 0.82;
       const pt = sampleRoutePoint(townId, t);
+      if (species === 'squirrel' && rand() < 0.75) {
+        const treeSpot = sampleTreeSideSpot(pt.x, pt.z, 34, true, 3.05, 1.65);
+        if (treeSpot) return treeSpot;
+      }
       const side = rand() > 0.5 ? 1 : -1;
-      const perp = 6.5 + rand() * 13.5;
+      const perp = 6.5 + rand() * 14.5;
       return {
         x: pt.x + -pt.tz * side * perp + (rand() - 0.5) * 6,
         z: pt.z + pt.tx * side * perp + (rand() - 0.5) * 6,
@@ -418,24 +712,17 @@ export function generateForestFaunaPlacements(
     }
 
     if (species === 'deer' || species === 'rabbit') {
-      // Sunny/open grassy meadow clearings flanking routes or outer cabin meadow
-      if (rand() < 0.32) {
-        const ang = rand() * Math.PI * 2;
-        const r = 24 + rand() * 32;
-        return { x: Math.cos(ang) * r, z: Math.sin(ang) * r + 18 };
-      }
-      const t = 0.1 + rand() * 0.78;
+      const t = 0.14 + rand() * 0.76;
       const pt = sampleRoutePoint(townId, t);
       const side = rand() > 0.5 ? 1 : -1;
-      const perp = species === 'rabbit' ? 6.0 + rand() * 12 : 12 + rand() * 22;
+      const perp = species === 'rabbit' ? 6.0 + rand() * 13 : 12 + rand() * 22;
       return {
         x: pt.x + -pt.tz * side * perp + (rand() - 0.5) * 8,
         z: pt.z + pt.tx * side * perp + (rand() - 0.5) * 8,
       };
     }
 
-    // Boar & Beetle: deeper woods along routes
-    const t = 0.16 + rand() * 0.74;
+    const t = 0.14 + rand() * 0.76;
     const pt = sampleRoutePoint(townId, t);
     const side = rand() > 0.5 ? 1 : -1;
     const perp = species === 'boar' ? 13 + rand() * 22 : 9 + rand() * 18;
@@ -445,8 +732,33 @@ export function generateForestFaunaPlacements(
     };
   };
 
+  const findNearestTreeAnchor = (
+    x: number,
+    z: number,
+    species: FaunaSpecies,
+    idx: number
+  ): FaunaTreeAnchor | undefined => {
+    if (species !== 'owl' && species !== 'squirrel') return undefined;
+    let bestOb: ForestObstacleCircle | null = null;
+    let bestDist = Infinity;
+    for (const ob of obstacles) {
+      const d = Math.hypot(x - ob.x, z - ob.z);
+      if (d < bestDist && d <= 16) {
+        bestDist = d;
+        bestOb = ob;
+      }
+    }
+    if (!bestOb) return undefined;
+    return {
+      x: bestOb.x,
+      z: bestOb.z,
+      trunkRadius: Math.max(0.3, bestOb.radius * 0.48),
+      climbHeight: species === 'owl' ? 2.15 : 2.6 + (idx % 3) * 0.45,
+    };
+  };
+
   schedule.forEach((entry, idx) => {
-    const { species, routeBias, waterHint } = entry;
+    const { species, zone, rarity, routeBias, waterHint, canopyIdx } = entry;
     const roamRadius =
       species === 'owl'
         ? 0
@@ -462,13 +774,22 @@ export function generateForestFaunaPlacements(
     let chosenZ = 0;
     let found = false;
 
-    for (let attempt = 0; attempt < 260; attempt++) {
-      const cand =
-        species === 'frog'
-          ? sampleFrogCandidate(waterHint ?? idx, attempt)
-          : sampleBiomeCandidate(species, routeBias);
+    for (let attempt = 0; attempt < 360; attempt++) {
+      const cand = zone
+        ? sampleZoneCandidate(zone, species, attempt)
+        : species === 'frog'
+        ? sampleFrogCandidate(waterHint ?? idx, attempt)
+        : sampleBiomeCandidate(species, routeBias, canopyIdx);
 
-      if (isSpotSafe(cand.x, cand.z, species, roamRadius, attempt > 200)) {
+      if (
+        zone &&
+        attempt < 300 &&
+        Math.hypot(cand.x - zone.wx, cand.z - zone.wz) > zone.radius + 16
+      ) {
+        continue;
+      }
+
+      if (isSpotSafe(cand.x, cand.z, species, roamRadius, attempt > 240, zone)) {
         chosenX = cand.x;
         chosenZ = cand.z;
         found = true;
@@ -476,30 +797,93 @@ export function generateForestFaunaPlacements(
       }
     }
 
-    if (!found) {
-      // Deterministic biome-faithful fallback
+    if (!found && zone) {
       if (species === 'frog') {
-        const b = NARROW_BRIDGES[idx % NARROW_BRIDGES.length];
-        const sinY = Math.sin(b.yaw);
-        const cosY = Math.cos(b.yaw);
-        chosenX = b.x + 9.5 * cosY + 4.3 * sinY;
-        chosenZ = b.z - 9.5 * sinY + 4.3 * cosY;
+        // Sweep pond shoreline in clean angular increments so all pond frogs find dry grassy rim spots
+        for (let r = POND_RADIUS + 1.25; r <= POND_RADIUS + 3.4 && !found; r += 0.55) {
+          for (let step = 0; step < 36; step++) {
+            const ang = (step / 36) * Math.PI * 2 + idx * 0.41;
+            const fx = POND_CENTER.x + Math.cos(ang) * r;
+            const fz = POND_CENTER.z + Math.sin(ang) * r;
+            if (isSpotSafe(fx, fz, species, roamRadius, true, zone)) {
+              chosenX = fx;
+              chosenZ = fz;
+              found = true;
+              break;
+            }
+          }
+        }
       } else {
-        const pt = sampleRoutePoint(routeBias ?? 'mushroom_skylight', 0.28 + (idx % 5) * 0.12);
-        const side = idx % 2 === 0 ? 1 : -1;
-        chosenX = pt.x + -pt.tz * side * 14;
-        chosenZ = pt.z + pt.tx * side * 14;
+        // Zone-local concentric ring search so every zone always stays fully populated
+        for (let r = 5; r <= zone.radius + 16 && !found; r += 3.5) {
+          for (let step = 0; step < 16; step++) {
+            const ang = (step / 16) * Math.PI * 2 + idx * 0.37;
+            const fx = zone.wx + Math.cos(ang) * r;
+            const fz = zone.wz + Math.sin(ang) * r;
+            if (isSpotSafe(fx, fz, species, roamRadius, true, zone)) {
+              chosenX = fx;
+              chosenZ = fz;
+              found = true;
+              break;
+            }
+          }
+        }
       }
     }
 
+    if (!found) {
+      for (let step = 0; step < 32; step++) {
+        let fx = 0;
+        let fz = 0;
+        if (species === 'frog') {
+          const cand = zone
+            ? sampleWaterBankNear(zone.wx, zone.wz, step)
+            : (() => {
+                const b = NARROW_BRIDGES[(idx + step) % NARROW_BRIDGES.length];
+                const sinY = Math.sin(b.yaw);
+                const cosY = Math.cos(b.yaw);
+                const sideSign = step % 2 === 0 ? 1 : -1;
+                return {
+                  x: b.x + (8.5 + (step % 4) * 1.6) * cosY + sideSign * 4.3 * sinY,
+                  z: b.z - (8.5 + (step % 4) * 1.6) * sinY + sideSign * 4.3 * cosY,
+                };
+              })();
+          fx = cand.x;
+          fz = cand.z;
+        } else {
+          const pt = sampleRoutePoint(
+            routeBias ?? 'mushroom_skylight',
+            0.18 + ((idx * 3 + step) % 13) * 0.055
+          );
+          const side = (idx + step) % 2 === 0 ? 1 : -1;
+          const offset = 12 + (step % 4) * 3.5;
+          fx = pt.x + -pt.tz * side * offset;
+          fz = pt.z + pt.tx * side * offset;
+        }
+        if (isSpotSafe(fx, fz, species, roamRadius, true, zone)) {
+          chosenX = fx;
+          chosenZ = fz;
+          found = true;
+          break;
+        }
+      }
+      if (!found) return;
+    }
+
+    const variantSpec = SPECIES_VARIANTS[species][rarity];
     placements.push({
-      id: `fauna-${species}-${idx + 1}`,
+      id: zone ? `fauna-${zone.id}-${species}-${idx + 1}` : `fauna-amb-${species}-${idx + 1}`,
+      zoneId: zone?.id,
       species,
       biome: FAUNA_BIOME_BY_SPECIES[species],
+      rarity,
+      variantLabel: variantSpec.variantLabel,
+      scale: variantSpec.scale,
       x: chosenX,
       z: chosenZ,
       phase: rand() * Math.PI * 2,
       roamRadius,
+      anchorTree: findNearestTreeAnchor(chosenX, chosenZ, species, idx),
     });
   });
 
@@ -608,15 +992,34 @@ export function buildForestFauna(
     squirrelFurTex
   );
 
-  // Shared PS1 materials for fauna
-  const foxMat = mats.makeMat({ color: 0xffffff, map: foxFurTex });
-  const deerMat = mats.makeMat({ color: 0xffffff, map: deerCoatTex });
-  const owlMat = mats.makeMat({ color: 0xffffff, map: owlPlumageTex });
-  const boarMat = mats.makeMat({ color: 0xffffff, map: boarHideTex });
-  const beetleMat = mats.makeMat({ color: 0xffffff, map: beetleShellTex });
-  const frogMat = mats.makeMat({ color: 0xffffff, map: frogSkinTex });
-  const rabbitMat = mats.makeMat({ color: 0xffffff, map: rabbitFurTex });
-  const squirrelMat = mats.makeMat({ color: 0xffffff, map: squirrelFurTex });
+  // Shared PS1 materials per (species, rarity) for clear color & rarity diversity
+  const baseTextures: Record<FaunaSpecies, THREE.Texture> = {
+    fox: foxFurTex,
+    deer: deerCoatTex,
+    owl: owlPlumageTex,
+    boar: boarHideTex,
+    beetle: beetleShellTex,
+    frog: frogSkinTex,
+    rabbit: rabbitFurTex,
+    squirrel: squirrelFurTex,
+  };
+  const variantMaterials = new Map<string, THREE.Material>();
+  for (const sp of Object.keys(SPECIES_VARIANTS) as FaunaSpecies[]) {
+    for (const r of ['comum', 'incomum', 'raro'] as FaunaRarity[]) {
+      const spec = SPECIES_VARIANTS[sp][r];
+      variantMaterials.set(
+        `${sp}:${r}`,
+        mats.makeMat({
+          color: spec.tintHex,
+          map: baseTextures[sp],
+          emissive: r === 'raro' ? spec.tintHex : 0x000000,
+          emissiveIntensity: r === 'raro' ? 0.14 : 0,
+        })
+      );
+    }
+  }
+  const getVariantMat = (sp: FaunaSpecies, r: FaunaRarity): THREE.Material =>
+    variantMaterials.get(`${sp}:${r}`)!;
 
   const creamFurMat = mats.makeMat({ color: 0xe8dfd0 });
   const darkHoofMat = mats.makeMat({ color: 0x1d1921 });
@@ -658,8 +1061,18 @@ export function buildForestFauna(
   for (const p of placements) {
     const gy = groundHeightAt(p.x, p.z);
     const meta = FAUNA_SPECIES_META[p.species];
+    const foxMat = getVariantMat('fox', p.rarity);
+    const deerMat = getVariantMat('deer', p.rarity);
+    const owlMat = getVariantMat('owl', p.rarity);
+    const boarMat = getVariantMat('boar', p.rarity);
+    const beetleMat = getVariantMat('beetle', p.rarity);
+    const frogMat = getVariantMat('frog', p.rarity);
+    const rabbitMat = getVariantMat('rabbit', p.rarity);
+    const squirrelMat = getVariantMat('squirrel', p.rarity);
+
     const g = new THREE.Group();
     g.position.set(p.x, gy, p.z);
+    g.scale.setScalar(p.scale);
 
     const bodyPivot = new THREE.Group();
     g.add(bodyPivot);
@@ -669,6 +1082,7 @@ export function buildForestFauna(
     const legs: THREE.Object3D[] = [];
     const hindLegs: THREE.Object3D[] = [];
 
+    let owlPerchLocalY = 1.95;
     if (p.species === 'fox') {
       // Anatomical low-poly Fox: chest + slender waist, raised neck, angular head with snout & pointed ears, 4 socks legs, bushy tail
       const chest = new THREE.Mesh(trackGeo(new THREE.CylinderGeometry(0.18, 0.14, 0.48, 7)), foxMat);
@@ -788,15 +1202,50 @@ export function buildForestFauna(
 
       bodyPivot.add(torso, rumpPatch, neck, headPivot, tailPivot, legFL, legFR, legBL, legBR);
     } else if (p.species === 'owl') {
-      // Anatomical low-poly Owl perched on a mossy branch stump / boulder with rotating head & folded wings
-      const perchStump = new THREE.Mesh(trackGeo(new THREE.CylinderGeometry(0.24, 0.36, 1.05, 6)), mats.barkMat);
-      perchStump.position.y = 0.52;
-      const perchBranch = new THREE.Mesh(trackGeo(new THREE.CylinderGeometry(0.1, 0.14, 0.9, 5)), mats.barkMat);
-      perchBranch.rotation.z = Math.PI / 2 - 0.15;
-      perchBranch.position.set(0.2, 0.98, 0);
-      g.add(perchStump, perchBranch);
+      // Anatomical low-poly Owl perched coherently on a real nearby tree branch (or tall deadwood bough)
+      const treeAnchor = p.anchorTree;
+      const distToTree = treeAnchor ? Math.hypot(treeAnchor.x - p.x, treeAnchor.z - p.z) : Infinity;
+      if (treeAnchor && distToTree <= 5.5) {
+        owlPerchLocalY = treeAnchor.climbHeight;
+        const dx = treeAnchor.x - p.x;
+        const dz = treeAnchor.z - p.z;
+        const span = Math.max(0.6, Math.hypot(dx, dz));
+        const branchLen = span + 0.55;
+        const branchMesh = new THREE.Mesh(
+          trackGeo(new THREE.CylinderGeometry(0.09, 0.16, branchLen, 6)),
+          mats.barkMat
+        );
+        const dirVec = new THREE.Vector3(-dx, 0.08, -dz).normalize();
+        branchMesh.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), dirVec);
+        branchMesh.position.set(dx * 0.45, owlPerchLocalY - 0.1, dz * 0.45);
 
-      bodyPivot.position.set(0, 1.04, 0);
+        const forkTwig = new THREE.Mesh(
+          trackGeo(new THREE.CylinderGeometry(0.04, 0.08, 0.72, 5)),
+          mats.barkMat
+        );
+        forkTwig.position.set(-dx * 0.14, owlPerchLocalY + 0.18, -dz * 0.14);
+        forkTwig.rotation.z = 0.55;
+        g.add(branchMesh, forkTwig);
+
+        // Watch outward away from trunk
+        bodyPivot.rotation.y = Math.atan2(-dx, -dz);
+      } else {
+        owlPerchLocalY = 1.85;
+        const perchStump = new THREE.Mesh(
+          trackGeo(new THREE.CylinderGeometry(0.22, 0.38, owlPerchLocalY, 6)),
+          mats.barkMat
+        );
+        perchStump.position.y = owlPerchLocalY * 0.5;
+        const perchBranch = new THREE.Mesh(
+          trackGeo(new THREE.CylinderGeometry(0.1, 0.14, 0.95, 5)),
+          mats.barkMat
+        );
+        perchBranch.rotation.z = Math.PI / 2 - 0.12;
+        perchBranch.position.set(0.2, owlPerchLocalY - 0.06, 0);
+        g.add(perchStump, perchBranch);
+      }
+
+      bodyPivot.position.set(0, owlPerchLocalY, 0);
       const torso = new THREE.Mesh(trackGeo(new THREE.CylinderGeometry(0.18, 0.22, 0.42, 7)), owlMat);
       torso.position.y = 0.24;
       const belly = new THREE.Mesh(trackGeo(new THREE.DodecahedronGeometry(0.17, 0)), creamFurMat);
@@ -1085,41 +1534,49 @@ export function buildForestFauna(
       bodyPivot.add(torso, belly, headPivot, tailPivot, fL, fR, bL, bR);
     }
 
-    // Raycast hit proxy tailored cleanly to species silhouette
-    const proxyH = p.species === 'deer' || p.species === 'owl' ? 1.65 : 1.0;
+    // Raycast hit proxy tailored cleanly to species silhouette & perch height
+    const proxyH = p.species === 'deer' ? 1.65 : p.species === 'owl' ? 1.35 : 1.05;
     const hitProxy = new THREE.Mesh(
-      trackGeo(new THREE.CylinderGeometry(0.65, 0.65, proxyH, 6)),
+      trackGeo(new THREE.CylinderGeometry(0.68, 0.68, proxyH, 6)),
       hitProxyMat
     );
-    hitProxy.position.y = proxyH * 0.5;
+    hitProxy.position.y = p.species === 'owl' ? owlPerchLocalY + 0.35 : proxyH * 0.5;
     g.add(hitProxy);
 
     tagInteractable(g, p.id);
     root.add(g);
     interactableTargets.push(g);
 
+    const rareTag = p.rarity === 'raro' ? ' · Raro' : '';
+    const displayLabel = p.variantLabel ? `${meta.label} (${p.variantLabel}${rareTag})` : meta.label;
+    const dropAmount = meta.amount + (p.rarity === 'raro' ? 1 : 0);
+    const bonusOil = meta.bonusLanternOil ? meta.bonusLanternOil + (p.rarity === 'raro' ? 6 : 0) : undefined;
+
     const info: InteractableInfo = {
       id: p.id,
       kind: 'critter',
-      label: meta.label,
+      label: displayLabel,
       hint: meta.hint,
       x: p.x,
-      y: gy + (p.species === 'owl' ? 1.25 : 0.55),
+      y: gy + (p.species === 'owl' ? owlPerchLocalY + 0.28 : 0.55),
       z: p.z,
-      radius: 3.6,
+      radius: p.species === 'owl' || p.species === 'squirrel' ? 4.8 : 3.8,
       ingredientId: meta.ingredientId,
     };
     interactables.push(info);
 
     rigs.push({
       id: p.id,
+      zoneId: p.zoneId,
       kind: p.species,
       biome: p.biome,
+      rarity: p.rarity,
+      variantLabel: p.variantLabel,
       ingredientId: meta.ingredientId,
       dropLabel: meta.dropLabel,
-      amount: meta.amount,
+      amount: dropAmount,
       bonusSeed: meta.bonusSeed,
-      bonusLanternOil: meta.bonusLanternOil,
+      bonusLanternOil: bonusOil,
       group: g,
       bodyPivot,
       headPivot,
@@ -1131,6 +1588,8 @@ export function buildForestFauna(
       roamRadius: p.roamRadius,
       phase: p.phase,
       cooldown: 0,
+      captured: false,
+      anchorTree: p.anchorTree,
       interactable: info,
     });
   }
@@ -1138,24 +1597,223 @@ export function buildForestFauna(
   return rigs;
 }
 
+export interface FaunaRespawnTarget {
+  id: string;
+  zoneId?: string;
+  homeX: number;
+  homeZ: number;
+  cooldown: number;
+  captured: boolean;
+  group?: { visible: boolean };
+}
+
+export function stepFaunaRespawns(
+  critters: FaunaRespawnTarget[],
+  playerX: number,
+  playerZ: number,
+  dt: number
+): void {
+  const hasPlayerPos = Number.isFinite(playerX) && Number.isFinite(playerZ);
+
+  // 1. Cap cooldown when a whole habitat zone has been cleared, and respawn immediately once the player leaves
+  if (hasPlayerPos) {
+    for (const zone of FAUNA_HABITAT_ZONES) {
+      const zoneCritters = critters.filter((c) => c.zoneId === zone.id);
+      if (zoneCritters.length === 0) continue;
+
+      const allCaptured = zoneCritters.every((c) => c.captured);
+      if (allCaptured) {
+        for (const c of zoneCritters) {
+          c.cooldown = Math.min(c.cooldown, 14);
+        }
+      }
+
+      const distToZone = Math.hypot(playerX - zone.wx, playerZ - zone.wz);
+      if (distToZone > zone.radius + 42) {
+        for (const c of zoneCritters) {
+          if (c.captured) {
+            c.captured = false;
+            c.cooldown = 0;
+            if (c.group) c.group.visible = true;
+          }
+        }
+      }
+    }
+  }
+
+  // 2. Tick respawn timers for remaining captured critters
+  for (const c of critters) {
+    if (!c.captured) {
+      c.cooldown = Math.max(0, c.cooldown - dt);
+      continue;
+    }
+    c.cooldown = Math.max(0, c.cooldown - dt);
+    if (c.cooldown <= 0) {
+      c.captured = false;
+      c.cooldown = 0;
+      if (c.group) c.group.visible = true;
+    }
+  }
+}
+
+export interface SquirrelClimbPose {
+  x: number;
+  y: number;
+  z: number;
+  yaw: number;
+  bodyPitch: number;
+  climbing: boolean;
+  perched: boolean;
+}
+
+const SQUIRREL_CYCLE_SECONDS = 14.0;
+
+function smooth01(t: number): number {
+  const c = Math.max(0, Math.min(1, t));
+  return c * c * (3 - 2 * c);
+}
+
+export function computeSquirrelClimbPose(
+  homeX: number,
+  homeZ: number,
+  roamRadius: number,
+  phase: number,
+  anchorTree: FaunaTreeAnchor | undefined,
+  groundHeightAtFn: (x: number, z: number) => number
+): SquirrelClimbPose {
+  const t = phase * 0.95;
+  const gx = homeX + Math.cos(t) * roamRadius;
+  const gz = homeZ + Math.sin(t * 1.25) * roamRadius * 0.75;
+  const vx = -Math.sin(t) * roamRadius * 0.95;
+  const vz = Math.cos(t * 1.25) * 1.25 * roamRadius * 0.75 * 0.95;
+  const groundYaw = Math.atan2(vx, vz);
+
+  if (!anchorTree) {
+    return {
+      x: gx,
+      y: groundHeightAtFn(gx, gz),
+      z: gz,
+      yaw: groundYaw,
+      bodyPitch: 0,
+      climbing: false,
+      perched: false,
+    };
+  }
+
+  const dx = homeX - anchorTree.x;
+  const dz = homeZ - anchorTree.z;
+  const len = Math.max(0.001, Math.hypot(dx, dz));
+  const dirX = dx / len;
+  const dirZ = dz / len;
+  const attachX = anchorTree.x + dirX * (anchorTree.trunkRadius + 0.14);
+  const attachZ = anchorTree.z + dirZ * (anchorTree.trunkRadius + 0.14);
+  const baseGy = groundHeightAtFn(attachX, attachZ);
+  const inwardYaw = Math.atan2(anchorTree.x - attachX, anchorTree.z - attachZ);
+  const outwardYaw = Math.atan2(attachX - anchorTree.x, attachZ - anchorTree.z);
+
+  const u = ((phase / SQUIRREL_CYCLE_SECONDS) % 1 + 1) % 1;
+
+  if (u < 0.34) {
+    return {
+      x: gx,
+      y: groundHeightAtFn(gx, gz),
+      z: gz,
+      yaw: groundYaw,
+      bodyPitch: 0,
+      climbing: false,
+      perched: false,
+    };
+  }
+
+  if (u < 0.44) {
+    const k = smooth01((u - 0.34) / 0.1);
+    const x = gx + (attachX - gx) * k;
+    const z = gz + (attachZ - gz) * k;
+    return {
+      x,
+      y: groundHeightAtFn(x, z),
+      z,
+      yaw: Math.atan2(attachX - gx, attachZ - gz),
+      bodyPitch: -0.18 * k,
+      climbing: false,
+      perched: false,
+    };
+  }
+
+  if (u < 0.56) {
+    const k = smooth01((u - 0.44) / 0.12);
+    return {
+      x: attachX,
+      y: baseGy + k * anchorTree.climbHeight,
+      z: attachZ,
+      yaw: inwardYaw,
+      bodyPitch: -1.25,
+      climbing: true,
+      perched: false,
+    };
+  }
+
+  if (u < 0.76) {
+    return {
+      x: attachX,
+      y: baseGy + anchorTree.climbHeight,
+      z: attachZ,
+      yaw: outwardYaw,
+      bodyPitch: 0.06,
+      climbing: false,
+      perched: true,
+    };
+  }
+
+  if (u < 0.88) {
+    const k = smooth01((u - 0.76) / 0.12);
+    return {
+      x: attachX,
+      y: baseGy + (1 - k) * anchorTree.climbHeight,
+      z: attachZ,
+      yaw: inwardYaw,
+      bodyPitch: 1.15,
+      climbing: true,
+      perched: false,
+    };
+  }
+
+  const k = smooth01((u - 0.88) / 0.12);
+  const x = attachX + (gx - attachX) * k;
+  const z = attachZ + (gz - attachZ) * k;
+  return {
+    x,
+    y: groundHeightAtFn(x, z),
+    z,
+    yaw: Math.atan2(gx - attachX, gz - attachZ),
+    bodyPitch: 0,
+    climbing: false,
+    perched: false,
+  };
+}
+
 export function updateForestFaunaAnimations(
   critters: ForestCritterRig[],
   elapsed: number,
   dt: number,
   isNightWindow: boolean,
-  groundHeightAt: (x: number, z: number) => number
+  groundHeightAt: (x: number, z: number) => number,
+  playerX = Infinity,
+  playerZ = Infinity
 ) {
+  void isNightWindow;
+  stepFaunaRespawns(critters, playerX, playerZ, dt);
+
   for (const c of critters) {
     c.phase += dt;
-    c.cooldown = Math.max(0, c.cooldown - dt);
 
-    // Daytime-exclusive wildlife safely hides in burrows at night (except perched owls)
-    const activeVisible = !isNightWindow || c.kind === 'owl';
+    // Keep wildlife active and visible day and night; only hide specimens currently captured awaiting respawn
+    const activeVisible = !c.captured;
     c.group.visible = activeVisible;
     if (!activeVisible) continue;
 
     if (c.kind === 'owl') {
-      // Perched owl stays grounded on its branch stump and swivels head vigilantly
+      // Perched owl stays on its tree branch / bough and swivels head vigilantly
       const gy = groundHeightAt(c.homeX, c.homeZ);
       c.group.position.set(c.homeX, gy, c.homeZ);
       if (c.headPivot) {
@@ -1163,6 +1821,40 @@ export function updateForestFaunaAnimations(
         c.headPivot.rotation.z = Math.sin(elapsed * 2.4 + c.phase) * 0.08;
       }
       c.bodyPivot.rotation.x = Math.sin(elapsed * 1.8 + c.phase) * 0.04;
+      continue;
+    }
+
+    if (c.kind === 'squirrel') {
+      const pose = computeSquirrelClimbPose(
+        c.homeX,
+        c.homeZ,
+        c.roamRadius,
+        c.phase,
+        c.anchorTree,
+        groundHeightAt
+      );
+      c.group.position.set(pose.x, pose.y, pose.z);
+      c.group.rotation.y = pose.yaw;
+      c.bodyPivot.rotation.x = pose.bodyPitch;
+
+      const gaitFreq = pose.climbing ? 18 : pose.perched ? 0 : 11;
+      const gaitAmp = pose.climbing ? 0.55 : pose.perched ? 0 : 0.42;
+      c.legs.forEach((leg, i) => {
+        const sidePhase = i % 2 === 0 ? 0 : Math.PI;
+        const pairPhase = i >= 2 ? Math.PI * 0.65 : 0;
+        leg.rotation.x = gaitAmp > 0 ? Math.sin(c.phase * gaitFreq + sidePhase + pairPhase) * gaitAmp : 0;
+      });
+      if (c.tailPivot) {
+        c.tailPivot.rotation.y = Math.sin(c.phase * (pose.perched ? 5.8 : 4.2)) * 0.28;
+        c.tailPivot.rotation.x = Math.sin(c.phase * 2.5) * 0.1;
+      }
+      if (c.headPivot) {
+        c.headPivot.rotation.x = Math.sin(c.phase * 2.2) * 0.1;
+        c.headPivot.rotation.y = Math.sin(c.phase * (pose.perched ? 2.6 : 1.4)) * (pose.perched ? 0.42 : 0.16);
+      }
+      c.interactable.x = pose.x;
+      c.interactable.y = pose.y + 0.42;
+      c.interactable.z = pose.z;
       continue;
     }
 
@@ -1198,8 +1890,7 @@ export function updateForestFaunaAnimations(
     }
 
     // Quadruped / 6-legged gait roaming around clearing home coordinate
-    const speedRate =
-      c.kind === 'squirrel' ? 0.95 : c.kind === 'fox' ? 0.58 : c.kind === 'beetle' ? 0.55 : 0.36;
+    const speedRate = c.kind === 'fox' ? 0.58 : c.kind === 'beetle' ? 0.55 : 0.36;
     const t = c.phase * speedRate;
     const cx = c.homeX + Math.cos(t) * c.roamRadius;
     const cz = c.homeZ + Math.sin(t * 1.25) * c.roamRadius * 0.75;
@@ -1210,7 +1901,7 @@ export function updateForestFaunaAnimations(
     c.group.position.set(cx, gy, cz);
     c.group.rotation.y = Math.atan2(vx, vz);
 
-    const gaitFreq = c.kind === 'beetle' ? 14 : c.kind === 'squirrel' ? 11 : 6.5;
+    const gaitFreq = c.kind === 'beetle' ? 14 : 6.5;
     const gaitAmp = c.kind === 'beetle' ? 0.32 : 0.42;
     c.legs.forEach((leg, i) => {
       const sidePhase = i % 2 === 0 ? 0 : Math.PI;

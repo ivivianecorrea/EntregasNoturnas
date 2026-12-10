@@ -1,5 +1,10 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { getDeliveryHudStatus, INGREDIENT_NAMES, POTION_NAMES } from '../game/alchemy';
+import {
+  getDeliveryHudStatus,
+  getFirstDeliveryTutorialStep,
+  INGREDIENT_NAMES,
+  POTION_NAMES,
+} from '../game/alchemy';
 import type { HudSnapshot } from '../game/types';
 import { PixelShopItemIcon } from './PixelShopItemIcon';
 
@@ -211,6 +216,8 @@ export const GameHud: React.FC<GameHudProps> = ({
     ? hud.deliveries.find((d) => d.id === hud.activeContractOrderId && !d.delivered) ?? null
     : null;
   const deliveryHud = getDeliveryHudStatus(hud);
+  const tutorialStep = getFirstDeliveryTutorialStep(hud);
+  const [tutorialCollapsed, setTutorialCollapsed] = useState(false);
   const activeParcelOrder = hud.activeParcelTownId
     ? hud.deliveries.find((d) => d.townId === hud.activeParcelTownId)
     : null;
@@ -359,6 +366,55 @@ export const GameHud: React.FC<GameHudProps> = ({
             </span>
             <span>{hud.barkCoins} cascas</span>
           </div>
+
+          {tutorialStep && !modalOpen && (
+            tutorialCollapsed ? (
+              <button
+                type="button"
+                tabIndex={-1}
+                onClick={(e) => {
+                  e.currentTarget.blur();
+                  setTutorialCollapsed(false);
+                }}
+                className="ps1-hud-btn mt-1 cursor-pointer border-2 border-[#e3c384] bg-black/75 px-2.5 py-1 text-xs font-bold text-[#ffe8a6] shadow-[2px_2px_0px_#000000]"
+              >
+                [+] Tutorial 1ª Entrega ({tutorialStep.stepNumber}/{tutorialStep.totalSteps})
+              </button>
+            ) : (
+              <aside
+                aria-label="Tutorial da primeira entrega"
+                className="font-pixel mt-1 max-w-[290px] border-2 border-[#e3c384] bg-black/80 p-2.5 text-left text-white shadow-[3px_3px_0px_#000000]"
+              >
+                <div className="flex items-center justify-between gap-2 border-b border-white/25 pb-1">
+                  <span className="text-xs font-bold uppercase tracking-wide text-[#ffe08a] [text-shadow:1px_1px_0px_#000000]">
+                    Tutorial 1ª Entrega ({tutorialStep.stepNumber}/{tutorialStep.totalSteps})
+                  </span>
+                  <button
+                    type="button"
+                    tabIndex={-1}
+                    title="Ocultar tutorial"
+                    aria-label="Ocultar tutorial"
+                    onClick={(e) => {
+                      e.currentTarget.blur();
+                      setTutorialCollapsed(true);
+                    }}
+                    className="cursor-pointer px-1 text-xs font-bold text-white/85 hover:text-[#ffe08a]"
+                  >
+                    [–]
+                  </button>
+                </div>
+                <div className="mt-1.5 text-sm font-bold leading-snug text-[#ffe8a6] [text-shadow:1px_1px_0px_#000000]">
+                  {tutorialStep.heading}
+                </div>
+                <p className="mt-1 text-xs font-bold leading-snug text-white [text-shadow:1px_1px_0px_#000000]">
+                  {tutorialStep.instruction}
+                </p>
+                <p className="mt-1 text-[11px] leading-snug text-white/80 [text-shadow:1px_1px_0px_#000000]">
+                  {tutorialStep.tip}
+                </p>
+              </aside>
+            )
+          )}
         </div>
       </div>
 

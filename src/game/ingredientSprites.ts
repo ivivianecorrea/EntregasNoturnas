@@ -1,4 +1,4 @@
-import type { IngredientId, PotionId } from './types';
+import type { IngredientId, PotionId, RecipeId } from './types';
 
 export interface PixelSpriteSpec {
   palette: Record<string, string>;
@@ -347,6 +347,195 @@ export const HEAL_TONIC_SPRITE: PixelSpriteSpec = {
   ],
 };
 
+export const OIL_SOLAR_SPRITE: PixelSpriteSpec = {
+  palette: {
+    K: '#241305',
+    C: '#8c5a2b',
+    G: '#f2e0a2',
+    O: '#d97a16',
+    Y: '#ffd942',
+    W: '#fff9d6',
+  },
+  rows: [
+    '................',
+    '......KKKK......',
+    '......KCCK......',
+    '.....KKCCKK.....',
+    '.....KGGGGK.....',
+    '......KGGK......',
+    '....KKGGGGKK....',
+    '...KGGWWWWGGK...',
+    '..KGOYYYYYYOGK..',
+    '..KGOYYWWYYOGK..',
+    '..KOOYYYYYYOOK..',
+    '..KOOOOOOOOOOK..',
+    '..KOOOOOOOOOOK..',
+    '...KKOOOOOOKK...',
+    '....KKKKKKKK....',
+    '................',
+  ],
+};
+
+export const OIL_BRASA_SPRITE: PixelSpriteSpec = {
+  palette: {
+    K: '#210d07',
+    C: '#8c5a2b',
+    G: '#cfe8f2',
+    R: '#c4421a',
+    O: '#ff8229',
+    B: '#68d8ff',
+    W: '#fff3d1',
+  },
+  rows: [
+    '................',
+    '......KKKK......',
+    '......KCCK......',
+    '.....KKCCKK.....',
+    '.....KGGGGK.....',
+    '......KGGK......',
+    '....KKGGGGKK....',
+    '...KGGWWWWGGK...',
+    '..KGROOOOOORGK..',
+    '..KGROWWWWORGK..',
+    '..KRROOBBOORRK..',
+    '..KRRRBBBBRRRK..',
+    '..KRRRRRRRRRRK..',
+    '...KKRRRRRRKK...',
+    '....KKKKKKKK....',
+    '................',
+  ],
+};
+
+export const OIL_CRISTALINO_SPRITE: PixelSpriteSpec = {
+  palette: {
+    K: '#1b1126',
+    C: '#8c5a2b',
+    G: '#e8dcf7',
+    V: '#b366ff',
+    Y: '#ffe066',
+    W: '#fff7ff',
+  },
+  rows: [
+    '................',
+    '......KKKK......',
+    '......KCCK......',
+    '.....KKCCKK.....',
+    '.....KGGGGK.....',
+    '......KGGK......',
+    '....KKGGGGKK....',
+    '...KGGWWWWGGK...',
+    '..KGVYYYYYYVGK..',
+    '..KGVYYWWYYVGK..',
+    '..KVVYYYYYYVVK..',
+    '..KVVVVVVVVVVK..',
+    '..KVVVVVVVVVVK..',
+    '...KKVVVVVVKK...',
+    '....KKKKKKKK....',
+    '................',
+  ],
+};
+
+export const OIL_CINZAS_SPRITE: PixelSpriteSpec = {
+  palette: {
+    K: '#141c17',
+    C: '#8c5a2b',
+    G: '#d8ebe0',
+    M: '#75b88f',
+    Y: '#ffcf5c',
+    W: '#f2fff7',
+  },
+  rows: [
+    '................',
+    '......KKKK......',
+    '......KCCK......',
+    '.....KKCCKK.....',
+    '.....KGGGGK.....',
+    '......KGGK......',
+    '....KKGGGGKK....',
+    '...KGGWWWWGGK...',
+    '..KGMYYYYYYMGK..',
+    '..KGMYWWWWYMGK..',
+    '..KMMYYYYYYMMK..',
+    '..KMMMMMMMMMMK..',
+    '..KMMMMMMMMMMK..',
+    '...KKMMMMMMKK...',
+    '....KKKKKKKK....',
+    '................',
+  ],
+};
+
+export const SOUND_FLASK_SPRITE: PixelSpriteSpec = {
+  palette: {
+    K: '#121024',
+    C: '#8c5a2b',
+    G: '#cfd8eb',
+    B: '#4c75c9',
+    L: '#9cc4ff',
+    W: '#f0f7ff',
+  },
+  rows: [
+    '................',
+    '......KKKK......',
+    '......KCCK......',
+    '.....KKCCKK.....',
+    '.....KGGGGK.....',
+    '......KGGK......',
+    '....KKGGGGKK....',
+    '...KGGWWWWGGK...',
+    '..KGBLLLLLLBGK..',
+    '..KGBLWWWWLBGK..',
+    '..KBBLLLLLLBBK..',
+    '..KBBBBBBBBBBK..',
+    '..KBBBBBBBBBBK..',
+    '...KKBBBBBBKK...',
+    '....KKKKKKKK....',
+    '................',
+  ],
+};
+
+export const SPRINT_TONIC_SPRITE: PixelSpriteSpec = {
+  palette: {
+    K: '#112114',
+    C: '#8c5a2b',
+    G: '#d4f2db',
+    E: '#369952',
+    L: '#80eb8e',
+    Y: '#ffe86b',
+    W: '#f2fff5',
+  },
+  rows: [
+    '................',
+    '......KKKK......',
+    '......KCCK......',
+    '.....KKCCKK.....',
+    '.....KGGGGK.....',
+    '......KGGK......',
+    '....KKGGGGKK....',
+    '...KGGWWWWGGK...',
+    '..KGEYYYYYYEGK..',
+    '..KGELLYYLLEGK..',
+    '..KEELLYYLLEEK..',
+    '..KEEEEEEEEEEEK.',
+    '..KEEEEEEEEEEEK.',
+    '...KKEEEEEEKK...',
+    '....KKKKKKKK....',
+    '................',
+  ],
+};
+
+export const RECIPE_RESULT_SPRITES: Record<RecipeId, PixelSpriteSpec> = {
+  elixir_orvalho: POTION_SPRITES.elixir_orvalho,
+  tonico_nevoa: POTION_SPRITES.tonico_nevoa,
+  essencia_cinzas: POTION_SPRITES.essencia_cinzas,
+  oleo_solar: OIL_SOLAR_SPRITE,
+  oleo_brasa: OIL_BRASA_SPRITE,
+  oleo_cristalino: OIL_CRISTALINO_SPRITE,
+  oleo_cinzas: OIL_CINZAS_SPRITE,
+  cura_campestre: HEAL_TONIC_SPRITE,
+  frasco_suspiro: SOUND_FLASK_SPRITE,
+  tonico_agilidade: SPRINT_TONIC_SPRITE,
+};
+
 export function drawPixelSprite(
   ctx: CanvasRenderingContext2D,
   spec: PixelSpriteSpec,
@@ -361,6 +550,60 @@ export function drawPixelSprite(
       if (!fill) continue;
       ctx.fillStyle = fill;
       ctx.fillRect(dx + x * pixelScale, dy + y * pixelScale, pixelScale, pixelScale);
+    }
+  }
+}
+
+export function drawBlackSilhouetteSprite(
+  ctx: CanvasRenderingContext2D,
+  spec: PixelSpriteSpec,
+  dx: number,
+  dy: number,
+  pixelScale = 1,
+  silhouetteColor = '#0c0a09'
+): void {
+  ctx.fillStyle = silhouetteColor;
+  for (let y = 0; y < spec.rows.length; y++) {
+    const row = spec.rows[y];
+    for (let x = 0; x < row.length; x++) {
+      if (!spec.palette[row[x]]) continue;
+      ctx.fillRect(dx + x * pixelScale, dy + y * pixelScale, pixelScale, pixelScale);
+    }
+  }
+}
+
+const QUESTION_BADGE_ROWS = [
+  '.OOO.',
+  'OQQQO',
+  'OOQQO',
+  '.OQQO',
+  '.OOOO',
+  '.OQQO',
+  '.OOOO',
+];
+
+export function drawMuralItemSprite(
+  ctx: CanvasRenderingContext2D,
+  spec: PixelSpriteSpec,
+  dx: number,
+  dy: number,
+  discovered: boolean,
+  pixelScale = 1
+): void {
+  if (discovered) {
+    drawPixelSprite(ctx, spec, dx, dy, pixelScale);
+    return;
+  }
+  drawBlackSilhouetteSprite(ctx, spec, dx, dy, pixelScale, '#0a0807');
+  const qx = dx + 5 * pixelScale;
+  const qy = dy + 5 * pixelScale;
+  for (let y = 0; y < QUESTION_BADGE_ROWS.length; y++) {
+    const row = QUESTION_BADGE_ROWS[y];
+    for (let x = 0; x < row.length; x++) {
+      const ch = row[x];
+      if (ch === '.') continue;
+      ctx.fillStyle = ch === 'O' ? '#050403' : '#f2dfb0';
+      ctx.fillRect(qx + x * pixelScale, qy + y * pixelScale, pixelScale, pixelScale);
     }
   }
 }
