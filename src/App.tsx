@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { AchievementsModal } from './components/AchievementsModal';
 import { AuthModal } from './components/AuthModal';
 import { CabinStationModal } from './components/CabinStationModal';
 import { ErrorBoundary } from './components/ErrorBoundary';
@@ -9,6 +10,15 @@ import { TitleScreen } from './components/TitleScreen';
 import { TouchControls } from './components/TouchControls';
 import { TownDialogueModal } from './components/TownDialogueModal';
 import {
+  ACCOUNT_ACHIEVEMENTS_CACHE_PREFIX,
+  BADGE_DEFINITIONS,
+  createInitialAchievementState,
+  GUEST_ACHIEVEMENTS_KEY,
+  loadLocalAchievementsBackup,
+  saveLocalAchievementsBackup,
+  type AchievementAccountState,
+} from './game/achievements';
+import {
   createEmptyIngredients,
   createEmptyPackedBoxes,
   createEmptyPotions,
@@ -16,7 +26,9 @@ import {
   createOrdersForDay,
 } from './game/alchemy';
 import {
+  loadCloudAchievements,
   loadCloudGameSave,
+  saveCloudAchievements,
   saveCloudGameSave,
   signOutFirebaseAccount,
   subscribeAuthAccount,
@@ -139,12 +151,21 @@ const INITIAL_HUD: HudSnapshot = {
   activeControlMode: detectInitialControlMode(),
   score: 0,
   bestScore: 0,
+  achievements: createInitialAchievementState(),
+  recentBadgeUnlock: null,
 };
 
 interface PendingCloudSave {
   uid: string;
   displayName: string;
   progress: SerializableGameProgress;
+  hash: string;
+}
+
+interface PendingAchievementsSave {
+  uid: string;
+  displayName: string;
+  state: AchievementAccountState;
   hash: string;
 }
 
@@ -155,6 +176,7 @@ export default function App() {
   const [authReady, setAuthReady] = useState(false);
   const [account, setAccount] = useState<AuthAccountSummary | null>(null);
   const [authModalOpen, setAuthModalOpen] = useState(false);
+  const [achievementsModalOpen, setAchievementsModalOpen] = useState(false);
   const [savedProgress, setSavedProgress] = useState<SerializableGameProgress | null>(null);
   const [asyncError, setAsyncError] = useState<Error | null>(null);
 
@@ -163,6 +185,9 @@ export default function App() {
   const pendingCloudSaveRef = useRef<PendingCloudSave | null>(null);
   const saveTimerRef = useRef<number | null>(null);
   const lastSavedHashRef = useRef<string>('');
+  const pendingAchievementsSaveRef = useRef<PendingAchievementsSave | null>(null);
+  const achievementsTimerRef = useRef<number | null>(null);
+  const lastSavedAchievementsHashRef = useRef<string>('');
 
   hudModeRef.current = hud.mode;
 
@@ -182,9 +207,25 @@ export default function App() {
     }
   }, []);
 
+  const flushPendingAchievementsSave = useCallback(async () => {
+    if (achievementsTimerRef.current !== null) {
+      window.clearTimeout(achievementsTimerRef.current);
+      achievementsTimerRef.current = null;
+    }
+    const pending = pendingAchievementsSaveRef.current;
+    if (!pending) return;
+    pendingAchievementsSaveRef.current = null;
+    lastSavedAchievementsHashRef.current = pending.hash;
+    try {
+      await saveCloudAchievements(pending.uid, pending.displayName, pending.state);
+    } catch (err) {
+      setAsyncError(err instanceof Error ? err : new Error(String(err)));
+    }
+  }, []);
+
   useEffect(() => {
-    engineRef.current?.setUiModalBlocked(authModalOpen);
-  }, [authModalOpen]);
+    engineRef.current?.setUiModalBlocked(authModalOpen || achievementsModalOpen);
+  }, [authModalOpen, achievementsModalOpen]);
 
   useEffect(() => {
     const mount = canvasMountRef.current;
@@ -237,19 +278,55 @@ export default function App() {
       }, 2500);
     });
 
+    engine.setAchievementsPersistHandler((state, immediate) => {
+      const hash = JSON.stringify(state);
+      if (hash === lastSavedAchievementsHashRef.current) return;
+
+      const acc = accountRef.current;
+      if (!acc) {
+        lastSavedAchievementsHashRef.current = hash;
+        saveLocalAchievementsBackup(GUEST_ACHIEVEMENTS_KEY, state);
+        return;
+      }
+
+      saveLocalAchievementsBackup(`${ACCOUNT_ACHIEVEMENTS_CACHE_PREFIX}${acc.uid}`, state);
+      pendingAchievementsSaveRef.current = {
+        uid: acc.uid,
+        displayName: acc.displayName,
+        state,
+        hash,
+      };
+
+      if (immediate) {
+        void flushPendingAchievementsSave();
+        return;
+      }
+
+      if (achievementsTimerRef.current !== null) {
+        window.clearTimeout(achievementsTimerRef.current);
+      }
+      achievementsTimerRef.current = window.setTimeout(() => {
+        achievementsTimerRef.current = null;
+        void flushPendingAchievementsSave();
+      }, 1500);
+    });
+
     const handleBeforeUnload = () => {
       void flushPendingCloudSave();
+      void flushPendingAchievementsSave();
     };
     window.addEventListener('beforeunload', handleBeforeUnload);
 
     return () => {
       window.removeEventListener('beforeunload', handleBeforeUnload);
       void flushPendingCloudSave();
+      void flushPendingAchievementsSave();
       engine.setProgressPersistHandler(null);
+      engine.setAchievementsPersistHandler(null);
       engine.dispose();
       engineRef.current = null;
     };
-  }, [flushPendingCloudSave]);
+  }, [flushPendingCloudSave, flushPendingAchievementsSave]);
 
   useEffect(() => {
     let active = true;
@@ -264,21 +341,35 @@ export default function App() {
       pendingCloudSaveRef.current = null;
       lastSavedHashRef.current = '';
 
+      if (achievementsTimerRef.current !== null) {
+        window.clearTimeout(achievementsTimerRef.current);
+        achievementsTimerRef.current = null;
+      }
+      pendingAchievementsSaveRef.current = null;
+      lastSavedAchievementsHashRef.current = '';
+
       if (!nextAccount) {
         const guest = loadLocalProgressBackup(GUEST_SAVE_KEY);
+        const guestAchievements = loadLocalAchievementsBackup(GUEST_ACHIEVEMENTS_KEY);
         if (!active) return;
         setSavedProgress(guest);
         if (guest && hudModeRef.current === 'title') {
           lastSavedHashRef.current = JSON.stringify(guest);
           engineRef.current?.applySavedProgress(guest, { enterGame: false });
         }
+        const resolvedGuestAchievements = guestAchievements ?? createInitialAchievementState();
+        lastSavedAchievementsHashRef.current = JSON.stringify(resolvedGuestAchievements);
+        engineRef.current?.applyAchievementsState(resolvedGuestAchievements);
         setAuthReady(true);
         return;
       }
 
       void (async () => {
         try {
-          const cloudSave = await loadCloudGameSave(nextAccount.uid);
+          const [cloudSave, cloudAchievements] = await Promise.all([
+            loadCloudGameSave(nextAccount.uid),
+            loadCloudAchievements(nextAccount.uid),
+          ]);
           if (!active) return;
 
           const engine = engineRef.current;
@@ -297,6 +388,27 @@ export default function App() {
             await saveCloudGameSave(nextAccount.uid, nextAccount.displayName, current);
           } else {
             setSavedProgress(null);
+          }
+
+          if (cloudAchievements) {
+            lastSavedAchievementsHashRef.current = JSON.stringify(cloudAchievements);
+            saveLocalAchievementsBackup(
+              `${ACCOUNT_ACHIEVEMENTS_CACHE_PREFIX}${nextAccount.uid}`,
+              cloudAchievements
+            );
+            engine?.applyAchievementsState(cloudAchievements);
+          } else if (engine && hudModeRef.current !== 'title') {
+            const currentAch = engine.exportAchievementsState();
+            lastSavedAchievementsHashRef.current = JSON.stringify(currentAch);
+            saveLocalAchievementsBackup(
+              `${ACCOUNT_ACHIEVEMENTS_CACHE_PREFIX}${nextAccount.uid}`,
+              currentAch
+            );
+            await saveCloudAchievements(nextAccount.uid, nextAccount.displayName, currentAch);
+          } else {
+            const emptyAch = createInitialAchievementState();
+            lastSavedAchievementsHashRef.current = JSON.stringify(emptyAch);
+            engine?.applyAchievementsState(emptyAch);
           }
 
           if (active) {
@@ -328,15 +440,22 @@ export default function App() {
     setAuthModalOpen(true);
   }, []);
 
+  const handleOpenAchievements = useCallback(() => {
+    if (hudModeRef.current === 'playing') {
+      engineRef.current?.togglePause();
+    }
+    setAchievementsModalOpen(true);
+  }, []);
+
   const handleLogout = useCallback(() => {
     void (async () => {
       if (hudModeRef.current !== 'title') {
         engineRef.current?.returnToTitle();
       }
-      await flushPendingCloudSave();
+      await Promise.all([flushPendingCloudSave(), flushPendingAchievementsSave()]);
       await signOutFirebaseAccount();
     })();
-  }, [flushPendingCloudSave]);
+  }, [flushPendingCloudSave, flushPendingAchievementsSave]);
 
   const handleContinueSaved = useCallback(() => {
     if (!savedProgress) return;
@@ -367,10 +486,13 @@ export default function App() {
             authReady={authReady}
             account={account}
             savedRunDay={savedProgress ? savedProgress.day : null}
+            unlockedBadgeCount={hud.achievements.unlockedIds.length}
+            totalBadgeCount={BADGE_DEFINITIONS.length}
             onChangeDifficulty={(difficulty) => engineRef.current?.setDifficulty(difficulty)}
             onChangeInputMode={(pref) => engineRef.current?.setInputModePreference(pref)}
             onContinueSaved={savedProgress ? handleContinueSaved : undefined}
             onStart={() => engineRef.current?.startNewGame()}
+            onOpenAchievements={handleOpenAchievements}
             onOpenAuth={handleOpenAuthModal}
             onLogout={handleLogout}
           />
@@ -382,6 +504,7 @@ export default function App() {
               hud={hud}
               account={account}
               onOpenAuthModal={handleOpenAuthModal}
+              onOpenAchievements={handleOpenAchievements}
               onLogout={handleLogout}
               onTogglePause={() => engineRef.current?.togglePause()}
               onToggleMute={() => engineRef.current?.toggleMute()}
@@ -418,7 +541,6 @@ export default function App() {
           <RetroOverlayModal
             hud={hud}
             onClose={() => engineRef.current?.closeOverlay()}
-            onSwitchOverlay={(overlay) => engineRef.current?.toggleOverlay(overlay)}
             onToggleCarryBox={() => engineRef.current?.equipLeftHand('parcel_box')}
           />
         )}
@@ -447,6 +569,7 @@ export default function App() {
             hud={hud}
             account={account}
             onOpenAuthModal={handleOpenAuthModal}
+            onOpenAchievements={handleOpenAchievements}
             onLogout={handleLogout}
             onResume={() => engineRef.current?.resumeGame()}
             onRestartDay={() => engineRef.current?.restartCurrentDay()}
@@ -458,6 +581,13 @@ export default function App() {
             onCycleInputMode={() => engineRef.current?.cycleInputModePreference()}
           />
         )}
+
+        <AchievementsModal
+          open={achievementsModalOpen}
+          achievements={hud.achievements}
+          account={account}
+          onClose={() => setAchievementsModalOpen(false)}
+        />
 
         <AuthModal
           open={authModalOpen}

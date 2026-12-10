@@ -1,3 +1,4 @@
+import type { AchievementAccountState, BadgeId } from './achievements';
 export type TimePhase = 'Manhã' | 'Tarde' | 'Anoitecer' | 'Noite' | 'Madrugada';
 
 export type LeftHandItem =
@@ -316,4 +317,11 @@ export interface HudSnapshot {
   activeControlMode: ActiveControlMode;
   score: number;
   bestScore: number;
+  achievements: AchievementAccountState;
+  recentBadgeUnlock: {
+    id: BadgeId;
+    title: string;
+    accentHex: string;
+    unlockSeq: number;
+  } | null;
 }

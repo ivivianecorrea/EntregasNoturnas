@@ -3,6 +3,7 @@ import type { AuthAccountSummary } from '../game/cloudSave';
 import { DIFFICULTY_ORDER, DIFFICULTY_PROFILES } from '../game/difficulty';
 import { INPUT_MODE_LABELS, INPUT_MODE_ORDER } from '../game/inputMode';
 import type { ActiveControlMode, DifficultyId, InputModePreference } from '../game/types';
+import { PixelTrophyIcon } from './PixelBadgeIcon';
 
 interface TitleScreenProps {
   bestScore: number;
@@ -12,10 +13,13 @@ interface TitleScreenProps {
   authReady: boolean;
   account: AuthAccountSummary | null;
   savedRunDay: number | null;
+  unlockedBadgeCount: number;
+  totalBadgeCount: number;
   onChangeDifficulty: (difficulty: DifficultyId) => void;
   onChangeInputMode: (mode: InputModePreference) => void;
   onContinueSaved?: () => void;
   onStart: () => void;
+  onOpenAchievements: () => void;
   onOpenAuth: () => void;
   onLogout: () => void;
 }
@@ -28,10 +32,13 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
   authReady,
   account,
   savedRunDay,
+  unlockedBadgeCount,
+  totalBadgeCount,
   onChangeDifficulty,
   onChangeInputMode,
   onContinueSaved,
   onStart,
+  onOpenAchievements,
   onOpenAuth,
   onLogout,
 }) => {
@@ -195,6 +202,20 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
               &gt; Iniciar Turno
             </button>
           )}
+
+          <button
+            type="button"
+            onClick={(e) => {
+              e.currentTarget.blur();
+              onOpenAchievements();
+            }}
+            className="ps1-wood-btn inline-flex shrink-0 cursor-pointer items-center gap-2 whitespace-nowrap px-3.5 py-2.5 text-sm font-bold text-[#ffd966] sm:text-base"
+          >
+            <PixelTrophyIcon size={18} gold={unlockedBadgeCount > 0} />
+            <span>
+              Distintivos ({unlockedBadgeCount}/{totalBadgeCount})
+            </span>
+          </button>
 
           {bestScore > 0 && (
             <span className="text-sm font-bold text-white sm:text-lg">

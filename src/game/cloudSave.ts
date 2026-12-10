@@ -25,6 +25,14 @@ import {
   OperationType,
 } from '../firebase';
 import {
+  ACCOUNT_ACHIEVEMENTS_CACHE_PREFIX,
+  buildFirestoreAchievementsPayload,
+  loadLocalAchievementsBackup,
+  sanitizeAchievementState,
+  saveLocalAchievementsBackup,
+  type AchievementAccountState,
+} from './achievements';
+import {
   ACCOUNT_CACHE_KEY_PREFIX,
   buildFirestoreSavePayload,
   loadLocalProgressBackup,
@@ -41,8 +49,10 @@ export interface AuthAccountSummary {
 }
 
 const SAVE_SLOT_ID = 'main';
+const ACHIEVEMENTS_DOC_ID = 'main';
 const knownProfileExists = new Set<string>();
 const knownSaveExists = new Set<string>();
+const knownAchievementsExists = new Set<string>();
 
 function sanitizeDisplayName(raw: string | null | undefined, email?: string | null): string {
   const trimmed = (raw ?? '').trim();
@@ -312,5 +322,119 @@ export async function saveCloudGameSave(
     });
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, savePath);
+  }
+}
+
+export async function loadCloudAchievements(
+  uid: string
+): Promise<AchievementAccountState | null> {
+  const cacheKey = `${ACCOUNT_ACHIEVEMENTS_CACHE_PREFIX}${uid}`;
+  if (!db) {
+    return loadLocalAchievementsBackup(cacheKey);
+  }
+
+  const profileRef = doc(db, 'users', uid);
+  const achPath = `users/${uid}/achievements/${ACHIEVEMENTS_DOC_ID}`;
+  const achRef = doc(db, 'users', uid, 'achievements', ACHIEVEMENTS_DOC_ID);
+
+  try {
+    const profileSnap = await getDoc(profileRef);
+    if (!profileSnap.exists()) {
+      knownProfileExists.delete(uid);
+      knownAchievementsExists.delete(uid);
+      return loadLocalAchievementsBackup(cacheKey);
+    }
+    knownProfileExists.add(uid);
+
+    const achSnap = await getDoc(achRef);
+    if (!achSnap.exists()) {
+      knownAchievementsExists.delete(uid);
+      return loadLocalAchievementsBackup(cacheKey);
+    }
+    knownAchievementsExists.add(uid);
+    const data = achSnap.data() as Record<string, unknown>;
+    const sanitized = sanitizeAchievementState({
+      unlockedIds: data.unlockedIds,
+      unlockedAt: data.unlockedAt,
+      stats: data.stats,
+    });
+    saveLocalAchievementsBackup(cacheKey, sanitized);
+    return sanitized;
+  } catch (error) {
+    const msg = error instanceof Error ? error.message : String(error);
+    if (msg.includes('client is offline') || msg.includes('unavailable')) {
+      return loadLocalAchievementsBackup(cacheKey);
+    }
+    handleFirestoreError(error, OperationType.GET, achPath);
+  }
+}
+
+export async function saveCloudAchievements(
+  uid: string,
+  displayName: string,
+  state: AchievementAccountState
+): Promise<void> {
+  const payload = buildFirestoreAchievementsPayload(uid, state);
+  const cleanState: AchievementAccountState = {
+    unlockedIds: payload.unlockedIds,
+    unlockedAt: payload.unlockedAt,
+    stats: payload.stats,
+  };
+  const cacheKey = `${ACCOUNT_ACHIEVEMENTS_CACHE_PREFIX}${uid}`;
+  saveLocalAchievementsBackup(cacheKey, cleanState);
+
+  if (!db) return;
+
+  const profileRef = doc(db, 'users', uid);
+  const achPath = `users/${uid}/achievements/${ACHIEVEMENTS_DOC_ID}`;
+  const achRef = doc(db, 'users', uid, 'achievements', ACHIEVEMENTS_DOC_ID);
+  const cleanName = sanitizeDisplayName(displayName);
+
+  try {
+    let profileExists = knownProfileExists.has(uid);
+    let achExists = knownAchievementsExists.has(uid);
+
+    if (!profileExists) {
+      const profileSnap = await getDoc(profileRef);
+      profileExists = profileSnap.exists();
+      if (profileExists) knownProfileExists.add(uid);
+    }
+
+    if (profileExists && !achExists) {
+      const achSnap = await getDoc(achRef);
+      achExists = achSnap.exists();
+      if (achExists) knownAchievementsExists.add(uid);
+    }
+
+    if (!profileExists || !achExists) {
+      const batch = writeBatch(db);
+      if (!profileExists) {
+        batch.set(profileRef, {
+          uid,
+          displayName: cleanName,
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+      }
+      batch.set(achRef, {
+        ...payload,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+      await batch.commit();
+      knownProfileExists.add(uid);
+      knownAchievementsExists.add(uid);
+      return;
+    }
+
+    await updateDoc(achRef, {
+      unlockedCount: payload.unlockedCount,
+      unlockedIds: payload.unlockedIds,
+      unlockedAt: payload.unlockedAt,
+      stats: payload.stats,
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, achPath);
   }
 }

@@ -177,6 +177,26 @@ import {
 } from './weather';
 import { DIFFICULTY_ORDER, DIFFICULTY_PROFILES, isValidDifficultyId } from './difficulty';
 import { GAME_HOURS_PER_SECOND } from './timeCycle';
+import {
+  BADGE_DEFINITIONS,
+  buildFirestoreAchievementsPayload,
+  createInitialAchievementState,
+  evaluateAchievementUnlocks,
+  GUEST_ACHIEVEMENTS_KEY,
+  loadLocalAchievementsBackup,
+  sanitizeAchievementState,
+  saveLocalAchievementsBackup,
+} from './achievements';
+import {
+  CELESTIAL_GRID_SIZE,
+  LUNAR_PHASE_COUNT,
+  paintPixelMoonBody,
+  paintPixelMoonHalo,
+  paintPixelSunBody,
+  paintPixelSunHalo,
+  resolveLunarPhaseForDay,
+  resolveSunToneForElevation,
+} from './celestialArt';
 
 test('time cycle transitions across all 4 phases (Tarde, Anoitecer, Noite, Madrugada)', () => {
   assert.equal(getTimePhase(13.5), 'Tarde');
@@ -3532,6 +3552,184 @@ test('saveData sanitizes progress, enforces raincoat & cold invariants, builds F
   assert.equal(reloaded.barkCoins, 85);
   assert.equal(reloaded.consumables.hotTeas, 2);
 });
+
+test('achievements unlock all 12 exploration and alchemy badges, sanitize invalid entries, and validate Firestore payload invariants', () => {
+  const initial = createInitialAchievementState();
+  assert.equal(BADGE_DEFINITIONS.length, 12);
+  assert.equal(initial.unlockedIds.length, 0);
+
+  // Step 1: Unlock exploration + early alchemy badges incrementally
+  const step1 = evaluateAchievementUnlocks(
+    {
+      ...initial,
+      stats: {
+        ...initial.stats,
+        flewDragonfly: true,
+        totalDeliveries: 1,
+        deliveredInRain: true,
+        daysCompleted: 1,
+        visitedTowns: ['mushroom_skylight', 'mirror_bridge', 'willow_root'],
+        capturedSpecies: ['fox', 'deer', 'owl', 'boar'],
+        potionsBrewed: 1,
+        gardenHarvests: 1,
+        curedColdWithTea: true,
+      },
+    },
+    1700000000000
+  );
+  assert.equal(step1.newlyUnlocked.length, 9);
+  assert.ok(step1.state.unlockedIds.includes('first_flight'));
+  assert.ok(step1.state.unlockedIds.includes('valley_cartographer'));
+  assert.ok(step1.state.unlockedIds.includes('storm_courier'));
+  assert.ok(step1.state.unlockedIds.includes('wildlife_friend'));
+  assert.ok(step1.state.unlockedIds.includes('warm_remedy'));
+
+  // Re-evaluating the same state does not duplicate or re-emit unlocks
+  const idempotent = evaluateAchievementUnlocks(step1.state, 1700000005000);
+  assert.equal(idempotent.newlyUnlocked.length, 0);
+  assert.equal(idempotent.state.unlockedIds.length, 9);
+
+  // Step 2: Unlock remaining 3 alchemy badges (recipe_collector, master_alchemist, rare_essence)
+  const step2 = evaluateAchievementUnlocks(
+    {
+      ...step1.state,
+      stats: {
+        ...step1.state.stats,
+        discoveredIngredients: ['flor_orvalho', 'esporo_dourado'],
+        discoveredRecipes: [
+          'elixir_orvalho',
+          'tonico_nevoa',
+          'essencia_cinzas',
+          'oleo_solar',
+          'oleo_brasa',
+          'oleo_cristalino',
+          'oleo_cinzas',
+          'cura_campestre',
+          'frasco_suspiro',
+          'tonico_agilidade',
+        ],
+      },
+    },
+    1700000010000
+  );
+  assert.equal(step2.newlyUnlocked.length, 3);
+  assert.equal(step2.state.unlockedIds.length, 12);
+  assert.deepEqual(
+    step2.newlyUnlocked.map((b) => b.id).sort(),
+    ['master_alchemist', 'rare_essence', 'recipe_collector']
+  );
+
+  // Sanitizer clamps negative/corrupt inputs and removes unknown IDs
+  const sanitized = sanitizeAchievementState({
+    unlockedIds: ['first_flight', 'bogus_badge', 'first_flight'],
+    unlockedAt: { bogus_badge: 999 },
+    stats: {
+      totalDeliveries: -5,
+      daysCompleted: 2.9,
+      potionsBrewed: NaN,
+      gardenHarvests: 3,
+      flewDragonfly: 1,
+      deliveredInRain: false,
+      curedColdWithTea: false,
+      visitedTowns: ['mirror_bridge', 'fake_town', 'mirror_bridge'],
+      capturedSpecies: ['fox', 'dragon'],
+      discoveredRecipes: ['elixir_orvalho', 'unknown_recipe'],
+      discoveredIngredients: ['seiva_salgueiro', 'fake_ing'],
+    },
+  });
+  assert.equal(sanitized.stats.totalDeliveries, 0);
+  assert.equal(sanitized.stats.daysCompleted, 2);
+  assert.equal(sanitized.stats.potionsBrewed, 0);
+  assert.deepEqual(sanitized.stats.visitedTowns, ['mirror_bridge']);
+  assert.deepEqual(sanitized.stats.capturedSpecies, ['fox']);
+  assert.deepEqual(sanitized.stats.discoveredRecipes, ['elixir_orvalho']);
+  assert.deepEqual(sanitized.stats.discoveredIngredients, ['seiva_salgueiro']);
+  assert.ok(sanitized.unlockedIds.includes('first_flight'));
+  assert.ok(sanitized.unlockedIds.includes('night_survivor'));
+  assert.ok(sanitized.unlockedIds.includes('garden_keeper'));
+  assert.ok(sanitized.unlockedIds.includes('rare_essence'));
+  assert.equal(sanitized.unlockedIds.includes('bogus_badge' as never), false);
+  assert.ok(typeof sanitized.unlockedAt.first_flight === 'number');
+
+  // Firestore payload invariants match firestore.rules
+  const payload = buildFirestoreAchievementsPayload('uid_badge_test', step2.state);
+  assert.equal(payload.ownerId, 'uid_badge_test');
+  assert.equal(payload.schemaVersion, 1);
+  assert.equal(payload.unlockedCount, payload.unlockedIds.length);
+  assert.ok(payload.unlockedCount <= 12);
+  assert.ok(Object.keys(payload.stats).length <= 16);
+
+  // Local storage round-trip
+  const store = new Map<string, string>();
+  const mockStorage: StorageLike = {
+    getItem: (k) => store.get(k) ?? null,
+    setItem: (k, v) => {
+      store.set(k, v);
+    },
+  };
+  saveLocalAchievementsBackup(GUEST_ACHIEVEMENTS_KEY, step2.state, mockStorage);
+  const loaded = loadLocalAchievementsBackup(GUEST_ACHIEVEMENTS_KEY, mockStorage);
+  assert.ok(loaded !== null);
+  assert.equal(loaded.unlockedIds.length, 12);
+  assert.equal(loaded.stats.curedColdWithTea, true);
+});
+
+test('pixel-art Sun and Moon adapt horizon tones, cycle 8 lunar phases, and animate crisp pixel frames', () => {
+  // Sun elevation tones progress smoothly from horizon coral-orange to midday gold
+  assert.equal(resolveSunToneForElevation(5), 'horizon_deep');
+  assert.equal(resolveSunToneForElevation(32), 'sunset');
+  assert.equal(resolveSunToneForElevation(68), 'golden');
+  assert.equal(resolveSunToneForElevation(105), 'midday');
+
+  // Lunar phases cycle across 8 days and wrap cleanly
+  const seenNames = new Set<string>();
+  for (let d = 1; d <= LUNAR_PHASE_COUNT; d++) {
+    const p = resolveLunarPhaseForDay(d);
+    assert.equal(p.index, d - 1);
+    seenNames.add(p.name);
+  }
+  assert.equal(seenNames.size, LUNAR_PHASE_COUNT);
+  assert.equal(resolveLunarPhaseForDay(2).name, 'Lua Cheia');
+  assert.equal(resolveLunarPhaseForDay(2).illumination, 1.0);
+  assert.equal(resolveLunarPhaseForDay(9).index, resolveLunarPhaseForDay(1).index);
+
+  const capturePixels = (draw: (plotter: { setPixel: (x: number, y: number, c: string) => void }) => number) => {
+    const map = new Map<string, string>();
+    const count = draw({
+      setPixel: (x, y, c) => {
+        assert.ok(Number.isInteger(x) && x >= 0 && x < CELESTIAL_GRID_SIZE);
+        assert.ok(Number.isInteger(y) && y >= 0 && y < CELESTIAL_GRID_SIZE);
+        assert.match(c, /^#[0-9a-f]{6}$/i);
+        map.set(`${x},${y}`, c);
+      },
+    });
+    return { count, map };
+  };
+
+  // Sun body & halo animate pixel-by-pixel between Frame 0 and Frame 1 and tint by horizon elevation
+  const sunMid0 = capturePixels((p) => paintPixelSunBody(p, 'midday', 0));
+  const sunMid1 = capturePixels((p) => paintPixelSunBody(p, 'midday', 1));
+  const sunHoriz0 = capturePixels((p) => paintPixelSunBody(p, 'horizon_deep', 0));
+  const sunHalo0 = capturePixels((p) => paintPixelSunHalo(p, 'sunset', 0));
+  assert.ok(sunMid0.count > 260);
+  assert.ok(sunHalo0.count > 80);
+  const sunDiffs = [...sunMid0.map.keys()].filter((k) => sunMid1.map.get(k) !== sunMid0.map.get(k)).length;
+  assert.ok(sunDiffs >= 6, 'Sun rays/sparkles should animate between frame 0 and frame 1');
+  assert.notEqual(sunMid0.map.get('19,19'), sunHoriz0.map.get('19,19'));
+
+  // Moon body shows craters/highlight/earthshine across phases and nocturnal halo density scales with illumination
+  const moonFull = capturePixels((p) => paintPixelMoonBody(p, resolveLunarPhaseForDay(2), 0));
+  const moonCrescent = capturePixels((p) => paintPixelMoonBody(p, resolveLunarPhaseForDay(6), 0));
+  const haloFull = capturePixels((p) => paintPixelMoonHalo(p, resolveLunarPhaseForDay(2), 0));
+  const haloCrescent = capturePixels((p) => paintPixelMoonHalo(p, resolveLunarPhaseForDay(6), 0));
+  assert.ok(moonFull.count > 220);
+  assert.ok(haloFull.count > haloCrescent.count);
+  const fullBrightPixels = [...moonFull.map.values()].filter((c) => c === '#f2f7ff' || c === '#ceddf7').length;
+  const crescentBrightPixels = [...moonCrescent.map.values()].filter((c) => c === '#f2f7ff' || c === '#ceddf7').length;
+  assert.ok(fullBrightPixels > crescentBrightPixels * 2);
+});
+
+
 
 
 

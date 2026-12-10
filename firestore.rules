@@ -103,6 +103,76 @@ service cloud.firestore {
         && data.updatedAt is timestamp;
     }
 
+    function isValidUserAchievements(data, userId) {
+      return data.keys().hasAll([
+          'ownerId',
+          'schemaVersion',
+          'unlockedCount',
+          'unlockedIds',
+          'unlockedAt',
+          'stats',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'ownerId',
+          'schemaVersion',
+          'unlockedCount',
+          'unlockedIds',
+          'unlockedAt',
+          'stats',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.ownerId is string
+        && isValidId(data.ownerId)
+        && data.ownerId == request.auth.uid
+        && data.ownerId == userId
+        && data.schemaVersion is int
+        && data.schemaVersion == 1
+        && data.unlockedCount is int
+        && data.unlockedCount >= 0
+        && data.unlockedCount <= 12
+        && data.unlockedIds is list
+        && data.unlockedIds.size() <= 12
+        && data.unlockedIds.size() == data.unlockedCount
+        && (data.unlockedIds.size() == 0 || data.unlockedIds[0] is string)
+        && data.unlockedIds.hasOnly([
+          'first_flight',
+          'first_delivery',
+          'valley_cartographer',
+          'night_survivor',
+          'wildlife_friend',
+          'storm_courier',
+          'first_brew',
+          'garden_keeper',
+          'recipe_collector',
+          'master_alchemist',
+          'rare_essence',
+          'warm_remedy'
+        ])
+        && data.unlockedAt is map
+        && data.unlockedAt.keys().size() <= 12
+        && data.unlockedAt.keys().hasOnly([
+          'first_flight',
+          'first_delivery',
+          'valley_cartographer',
+          'night_survivor',
+          'wildlife_friend',
+          'storm_courier',
+          'first_brew',
+          'garden_keeper',
+          'recipe_collector',
+          'master_alchemist',
+          'rare_essence',
+          'warm_remedy'
+        ])
+        && data.stats is map
+        && data.stats.keys().size() <= 16
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
     match /users/{userId} {
       allow get: if isValidId(userId) && isOwner(userId);
       allow list: if false;
@@ -169,6 +239,50 @@ service cloud.firestore {
         allow delete: if isValidId(userId)
           && isValidId(saveId)
           && saveId == 'main'
+          && isOwner(userId);
+      }
+
+      match /achievements/{achievementDocId} {
+        allow get: if isValidId(userId)
+          && isValidId(achievementDocId)
+          && isOwner(userId)
+          && exists(/databases/$(database)/documents/users/$(userId));
+
+        allow list: if false;
+
+        allow create: if isValidId(userId)
+          && isValidId(achievementDocId)
+          && achievementDocId == 'main'
+          && isOwner(userId)
+          && isValidUserAchievements(incoming(), userId)
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time
+          && (
+            exists(/databases/$(database)/documents/users/$(userId))
+            || existsAfter(/databases/$(database)/documents/users/$(userId))
+          );
+
+        allow update: if isValidId(userId)
+          && isValidId(achievementDocId)
+          && achievementDocId == 'main'
+          && isOwner(userId)
+          && isValidUserAchievements(incoming(), userId)
+          && incoming().diff(existing()).affectedKeys().hasOnly([
+            'unlockedCount',
+            'unlockedIds',
+            'unlockedAt',
+            'stats',
+            'updatedAt'
+          ])
+          && incoming().ownerId == existing().ownerId
+          && incoming().schemaVersion == existing().schemaVersion
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && exists(/databases/$(database)/documents/users/$(userId));
+
+        allow delete: if isValidId(userId)
+          && isValidId(achievementDocId)
+          && achievementDocId == 'main'
           && isOwner(userId);
       }
     }

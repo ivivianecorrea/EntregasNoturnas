@@ -1,13 +1,16 @@
 import React from 'react';
+import { BADGE_DEFINITIONS } from '../game/achievements';
 import type { AuthAccountSummary } from '../game/cloudSave';
 import { DIFFICULTY_PROFILES } from '../game/difficulty';
 import { INPUT_MODE_LABELS } from '../game/inputMode';
 import type { HudSnapshot } from '../game/types';
+import { PixelTrophyIcon } from './PixelBadgeIcon';
 
 interface GameModalsProps {
   hud: HudSnapshot;
   account: AuthAccountSummary | null;
   onOpenAuthModal: () => void;
+  onOpenAchievements: () => void;
   onLogout: () => void;
   onResume: () => void;
   onRestartDay: () => void;
@@ -23,6 +26,7 @@ export const GameModals: React.FC<GameModalsProps> = ({
   hud,
   account,
   onOpenAuthModal,
+  onOpenAchievements,
   onLogout,
   onResume,
   onRestartDay,
@@ -116,6 +120,22 @@ export const GameModals: React.FC<GameModalsProps> = ({
                 {hud.settings.ps1JitterEnabled ? '> ' : ''}Tremor de Vértices PS1
               </span>
               <span>{hud.settings.ps1JitterEnabled ? '[Ligado]' : '[Desligado]'}</span>
+            </button>
+            <button
+              type="button"
+              onClick={onOpenAchievements}
+              className="ps1-wood-btn flex cursor-pointer items-center justify-between gap-2 px-4 py-2.5 text-base font-bold text-[#ffd966] [text-shadow:2px_2px_0px_#000000]"
+            >
+              <span className="inline-flex items-center gap-2">
+                <PixelTrophyIcon
+                  size={18}
+                  gold={hud.achievements.unlockedIds.length > 0}
+                />
+                <span>Conquistas & Distintivos</span>
+              </span>
+              <span>
+                [{hud.achievements.unlockedIds.length}/{BADGE_DEFINITIONS.length}]
+              </span>
             </button>
           </div>
 

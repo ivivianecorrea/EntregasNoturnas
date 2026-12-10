@@ -177,6 +177,13 @@ import {
   sanitizeSerializableProgress,
   type SerializableGameProgress,
 } from './saveData';
+import {
+  createInitialAchievementState,
+  evaluateAchievementUnlocks,
+  sanitizeAchievementState,
+  type AchievementAccountState,
+  type AchievementStats,
+} from './achievements';
 import { buildWorld } from './worldBuilder';
 
 const BEST_SCORE_KEY = 'vespera_best_score_v1';
@@ -437,6 +444,12 @@ export class VesperaEngine {
   private disposed = false;
   private uiModalBlocked = false;
   private onProgressPersist: ((progress: SerializableGameProgress, immediate?: boolean) => void) | null = null;
+  private onAchievementsPersist: ((state: AchievementAccountState, immediate?: boolean) => void) | null = null;
+  private achievementState: AchievementAccountState = createInitialAchievementState();
+  private recentBadgeUnlock: HudSnapshot['recentBadgeUnlock'] = null;
+  private recentBadgeTimer = 0;
+  private recentBadgeSeq = 0;
+  private townVisitCheckTimer = 0;
   private lastTimestamp = 0;
   private elapsed = 0;
   private hudEmitTimer = 0;
@@ -1302,17 +1315,32 @@ export class VesperaEngine {
   }
 
   private markIngredientDiscovered(id: IngredientId): boolean {
-    if (this.discoveredIngredients.has(id)) return false;
-    this.discoveredIngredients.add(id);
-    this.syncRecipePoster();
-    return true;
+    const isNew = !this.discoveredIngredients.has(id);
+    if (isNew) {
+      this.discoveredIngredients.add(id);
+      this.syncRecipePoster();
+    }
+    this.recordAchievementUpdate((s) => {
+      if (s.discoveredIngredients.includes(id)) return false;
+      s.discoveredIngredients.push(id);
+      return true;
+    });
+    return isNew;
   }
 
   private markRecipeDiscovered(recipeId?: RecipeId): boolean {
-    if (!recipeId || this.discoveredRecipes.has(recipeId)) return false;
-    this.discoveredRecipes.add(recipeId);
-    this.syncRecipePoster();
-    return true;
+    if (!recipeId) return false;
+    const isNew = !this.discoveredRecipes.has(recipeId);
+    if (isNew) {
+      this.discoveredRecipes.add(recipeId);
+      this.syncRecipePoster();
+    }
+    this.recordAchievementUpdate((s) => {
+      if (s.discoveredRecipes.includes(recipeId)) return false;
+      s.discoveredRecipes.push(recipeId);
+      return true;
+    });
+    return isNew;
   }
 
   private addIngredientClamped(id: IngredientId, amount: number): number {
@@ -1523,6 +1551,14 @@ export class VesperaEngine {
     this.packedBoxes[order.townId] -= 1;
     order.delivered = true;
     this.completedDeliveriesCount += 1;
+    const rainingNow = this.weatherState.kind !== 'clear';
+    this.recordAchievementUpdate((s) => {
+      s.totalDeliveries += 1;
+      if (rainingNow) {
+        s.deliveredInRain = true;
+      }
+      return true;
+    }, true);
     this.encounterPlan = generateRouteEncounterPlan(
       this.completedDeliveriesCount + 1,
       Math.random,
@@ -1819,6 +1855,13 @@ export class VesperaEngine {
     this.stamina = Math.min(this.maxStamina, this.stamina + 30);
     this.body.staminaExhausted = false;
     this.persistColdState();
+    if (hadCold) {
+      this.recordAchievementUpdate((s) => {
+        if (s.curedColdWithTea) return false;
+        s.curedColdWithTea = true;
+        return true;
+      }, true);
+    }
     this.audio.playHotTeaDrink();
     this.showToast(
       hadCold
@@ -1970,6 +2013,10 @@ export class VesperaEngine {
 
     const res = evalMix.craftResult;
     this.markRecipeDiscovered(res.recipeId);
+    this.recordAchievementUpdate((s) => {
+      s.potionsBrewed += 1;
+      return true;
+    });
     const readyHex = evalMix.brewHex;
     this.emptyFlasks = Math.max(0, this.emptyFlasks - 1);
     this.cauldronIngredients = [];
@@ -2179,6 +2226,74 @@ export class VesperaEngine {
     cb: ((progress: SerializableGameProgress, immediate?: boolean) => void) | null
   ) {
     this.onProgressPersist = cb;
+  }
+
+  public setAchievementsPersistHandler(
+    cb: ((state: AchievementAccountState, immediate?: boolean) => void) | null
+  ) {
+    this.onAchievementsPersist = cb;
+  }
+
+  public exportAchievementsState(): AchievementAccountState {
+    return {
+      unlockedIds: [...this.achievementState.unlockedIds],
+      unlockedAt: { ...this.achievementState.unlockedAt },
+      stats: {
+        ...this.achievementState.stats,
+        visitedTowns: [...this.achievementState.stats.visitedTowns],
+        capturedSpecies: [...this.achievementState.stats.capturedSpecies],
+        discoveredRecipes: [...this.achievementState.stats.discoveredRecipes],
+        discoveredIngredients: [...this.achievementState.stats.discoveredIngredients],
+      },
+    };
+  }
+
+  public applyAchievementsState(raw: AchievementAccountState | null) {
+    this.achievementState = sanitizeAchievementState(raw ?? createInitialAchievementState());
+    this.recentBadgeUnlock = null;
+    this.recentBadgeTimer = 0;
+    this.emitHud();
+  }
+
+  private recordAchievementUpdate(
+    mutator: (stats: AchievementStats) => boolean,
+    immediate = false
+  ): boolean {
+    const candidate: AchievementAccountState = {
+      unlockedIds: [...this.achievementState.unlockedIds],
+      unlockedAt: { ...this.achievementState.unlockedAt },
+      stats: {
+        ...this.achievementState.stats,
+        visitedTowns: [...this.achievementState.stats.visitedTowns],
+        capturedSpecies: [...this.achievementState.stats.capturedSpecies],
+        discoveredRecipes: [...this.achievementState.stats.discoveredRecipes],
+        discoveredIngredients: [...this.achievementState.stats.discoveredIngredients],
+      },
+    };
+    const changed = mutator(candidate.stats);
+    if (!changed) return false;
+
+    const evaluated = evaluateAchievementUnlocks(candidate);
+    this.achievementState = evaluated.state;
+
+    if (evaluated.newlyUnlocked.length > 0) {
+      const newest = evaluated.newlyUnlocked[evaluated.newlyUnlocked.length - 1];
+      this.recentBadgeSeq += 1;
+      this.recentBadgeUnlock = {
+        id: newest.id,
+        title: newest.title,
+        accentHex: newest.accentHex,
+        unlockSeq: this.recentBadgeSeq,
+      };
+      this.recentBadgeTimer = 4.6;
+      this.audio.playBadgeUnlock();
+    }
+
+    this.onAchievementsPersist?.(
+      this.exportAchievementsState(),
+      immediate || evaluated.newlyUnlocked.length > 0
+    );
+    return true;
   }
 
   private notifyProgressChanged(immediate = false) {
@@ -2699,18 +2814,26 @@ export class VesperaEngine {
 
     if (this.activeOverlay !== 'none') {
       if (code === 'Escape' || code === 'KeyE') {
-        e.preventDefault();
-        this.closeOverlay();
+        if (!e.repeat) {
+          e.preventDefault();
+          this.closeOverlay();
+        }
       } else if (code === 'Digit1') {
-        e.preventDefault();
-        this.closeOverlay();
-        this.toggleBackpack3D();
+        if (!e.repeat) {
+          e.preventDefault();
+          this.closeOverlay();
+          this.toggleBackpack3D();
+        }
       } else if (code === 'Digit2') {
-        e.preventDefault();
-        this.toggleOverlay('list');
+        if (!e.repeat) {
+          e.preventDefault();
+          this.toggleOverlay('list');
+        }
       } else if (code === 'Digit3') {
-        e.preventDefault();
-        this.toggleOverlay('map');
+        if (!e.repeat) {
+          e.preventDefault();
+          this.toggleOverlay('map');
+        }
       }
       return;
     }
@@ -3162,7 +3285,14 @@ export class VesperaEngine {
     starMat.opacity = atmo.starAlpha * Math.max(0.08, 1 - this.weatherState.rainIntensity * 0.92);
     this.world.starsPoints.position.set(this.camera.position.x, 0, this.camera.position.z);
 
-    // Position pixelated low-poly Sun & Moon around the camera sky dome
+    // Position & billboard artisanal pixel-art Sun & Moon around the camera sky dome
+    this.world.syncCelestialSprites({
+      sunElevationY: celestial.sunPos.y,
+      day: this.day,
+      elapsed: this.elapsed,
+      rainIntensity: this.mode === 'playing' ? this.weatherState.rainIntensity : 0,
+    });
+
     this.world.sunGroup.position.set(
       this.camera.position.x + celestial.sunPos.x,
       celestial.sunPos.y,
@@ -3170,8 +3300,7 @@ export class VesperaEngine {
     );
     this.world.sunGroup.visible = celestial.sunVisible;
     if (celestial.sunVisible) {
-      this.world.sunGroup.children[0].rotation.y += dt * 0.08;
-      this.world.sunHaloMesh.lookAt(this.camera.position);
+      this.world.sunGroup.lookAt(this.camera.position);
     }
 
     this.world.moonGroup.position.set(
@@ -3181,8 +3310,7 @@ export class VesperaEngine {
     );
     this.world.moonGroup.visible = celestial.moonVisible;
     if (celestial.moonVisible) {
-      this.world.moonGroup.children[0].rotation.y -= dt * 0.05;
-      this.world.moonHaloMesh.lookAt(this.camera.position);
+      this.world.moonGroup.lookAt(this.camera.position);
     }
 
     const nightFactor = Math.min(1, Math.max(atmo.starAlpha, computeNightEscalation(this.hourFloat, 1)));
@@ -3447,6 +3575,31 @@ export class VesperaEngine {
       }
     }
 
+    if (this.recentBadgeTimer > 0) {
+      this.recentBadgeTimer -= dt;
+      if (this.recentBadgeTimer <= 0) {
+        this.recentBadgeTimer = 0;
+        this.recentBadgeUnlock = null;
+      }
+    }
+
+    this.townVisitCheckTimer += dt;
+    if (this.townVisitCheckTimer >= 0.5) {
+      this.townVisitCheckTimer = 0;
+      for (const town of TOWN_METADATA) {
+        if (
+          !this.achievementState.stats.visitedTowns.includes(town.id) &&
+          Math.hypot(this.body.x - town.center.x, this.body.z - town.center.z) <= 28
+        ) {
+          this.recordAchievementUpdate((s) => {
+            if (s.visitedTowns.includes(town.id)) return false;
+            s.visitedTowns.push(town.id);
+            return true;
+          });
+        }
+      }
+    }
+
     const prevPhase = computeAtmosphere(this.hourFloat).phase;
     const cycleRate =
       GAME_HOURS_PER_SECOND * DIFFICULTY_PROFILES[this.settings.difficulty].cycleSpeedMult;
@@ -3466,6 +3619,10 @@ export class VesperaEngine {
         this.showToast('Madrugada: volte à cabana para dormir até o próximo dia.');
       } else if (nextAtmo.phase === 'Manhã' && prevPhase === 'Madrugada') {
         this.day += 1;
+        this.recordAchievementUpdate((s) => {
+          s.daysCompleted += 1;
+          return true;
+        }, true);
         const coldTransition = resolveDayTransitionCold(this.coldState);
         this.sneezeCooldown = coldTransition.hasCold ? rollNextSneezeDelay() : 0;
         this.sneezeAnimTimer = 0;
@@ -5358,6 +5515,10 @@ export class VesperaEngine {
           const res = harvestGardenBed(bed);
           if (res.ok && res.ingredientId) {
             const added = this.addIngredientClamped(res.ingredientId, 2);
+            this.recordAchievementUpdate((s) => {
+              s.gardenHarvests += 1;
+              return true;
+            });
             this.syncAllGardenVisuals();
             this.audio.playItemCollect('herb');
             this.showToast(
@@ -5426,6 +5587,11 @@ export class VesperaEngine {
         crit.captured = true;
         crit.cooldown = 32;
         crit.group.visible = false;
+        this.recordAchievementUpdate((s) => {
+          if (s.capturedSpecies.includes(crit.kind)) return false;
+          s.capturedSpecies.push(crit.kind);
+          return true;
+        });
         this.audio.playItemCollect('critter');
         const extraStr = crit.bonusSeed
           ? ' +1 muda silvestre para o quintal'
@@ -5531,6 +5697,11 @@ export class VesperaEngine {
         this.activeInteractable = null;
         this.activePrompt = null;
         this.syncMountedDragonflyTransform();
+        this.recordAchievementUpdate((s) => {
+          if (s.flewDragonfly) return false;
+          s.flewDragonfly = true;
+          return true;
+        });
         this.audio.playDragonflyTakeoff();
         this.showToast(
           this.upgrades.dragonflySpeedLevel > 0
@@ -5580,6 +5751,10 @@ export class VesperaEngine {
             this.tutorialRewardGranted = true;
             this.barkCoins += TUTORIAL_COMPLETION_COIN_REWARD;
           }
+          this.recordAchievementUpdate((s) => {
+            s.daysCompleted += 1;
+            return true;
+          }, true);
           this.audio.playDelivery();
           this.endGame('day_complete');
         }
@@ -5755,6 +5930,8 @@ export class VesperaEngine {
       activeControlMode: this.getActiveControlMode(),
       score: Math.round(this.score),
       bestScore: Math.round(this.bestScore),
+      achievements: this.exportAchievementsState(),
+      recentBadgeUnlock: this.recentBadgeUnlock ? { ...this.recentBadgeUnlock } : null,
     });
   }
 

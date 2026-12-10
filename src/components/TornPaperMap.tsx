@@ -13,11 +13,10 @@ import type { FaunaMapMarker, FaunaSpecies, HudSnapshot, TownId } from '../game/
 interface TornPaperMapProps {
   hud: HudSnapshot;
   onClose: () => void;
-  onSwitchToList: () => void;
 }
 
 const CANVAS_W = 300;
-const CANVAS_H = 248;
+const CANVAS_H = 238;
 
 const TOWN_DISPLAY_NAMES: Record<TownId, string> = {
   mushroom_skylight: 'Clarabóia dos Cogumelos',
@@ -27,8 +26,8 @@ const TOWN_DISPLAY_NAMES: Record<TownId, string> = {
 
 function toMapCoords(wx: number, wz: number): { px: number; py: number } {
   return {
-    px: Math.round(CANVAS_W * 0.5 + wx * 0.275),
-    py: Math.round(54 + wz * 0.28),
+    px: Math.round(CANVAS_W * 0.5 + wx * 0.295),
+    py: Math.round(45 + wz * 0.31),
   };
 }
 
@@ -164,9 +163,8 @@ function drawTornMapCanvas(
     }
   }
 
-  // Subtle clean top & bottom divider lines inside paper margins
-  drawPixelLine(ctx, 16, 37, CANVAS_W - 17, 37, '#b99b66', 1);
-  drawPixelLine(ctx, 16, CANVAS_H - 21, CANVAS_W - 17, CANVAS_H - 21, '#b99b66', 1);
+  // Subtle clean top divider line below the map title (no bottom footer divider)
+  drawPixelLine(ctx, 16, 30, CANVAS_W - 17, 30, '#b99b66', 1);
 
   // 2. Soft clean streams beneath bridges & small Cabin pond (no clutter dots on roads)
   for (const b of NARROW_BRIDGES) {
@@ -236,17 +234,17 @@ function drawTornMapCanvas(
     }
   };
   const cornerTrees: Array<[number, number]> = [
-    [32, 60],
-    [216, 52],
+    [32, 52],
+    [218, 46],
     [34, 200],
-    [262, 198],
+    [262, 200],
     [268, 114],
   ];
   cornerTrees.forEach(([tx, ty], i) => drawDiscreteTree(tx, ty, i));
 
   // 5. Clean minimal Compass Rose in top-right corner
-  const rx = CANVAS_W - 30;
-  const ry = 63;
+  const rx = CANVAS_W - 28;
+  const ry = 54;
   drawPixelLine(ctx, rx, ry - 10, rx, ry + 10, '#3b210e', 1);
   drawPixelLine(ctx, rx - 10, ry, rx + 10, ry, '#3b210e', 1);
   px(rx - 1, ry - 9, 3, 2, '#3b210e');
@@ -409,10 +407,9 @@ const PixelFaunaMapIcon: React.FC<{ species: FaunaSpecies }> = ({ species }) => 
 export const TornPaperMap: React.FC<TornPaperMapProps> = ({
   hud,
   onClose,
-  onSwitchToList,
 }) => {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
-  const isTouch = hud.activeControlMode === 'touch';
+  const backdropPointerDownRef = useRef(false);
   const activeOrder = hud.activeContractOrderId
     ? hud.deliveries.find((d) => d.id === hud.activeContractOrderId && !d.delivered) ?? null
     : null;
@@ -432,7 +429,7 @@ export const TornPaperMap: React.FC<TornPaperMapProps> = ({
   // Real-time clamped player/dragonfly position
   const pl = toMapCoords(hud.playerX, hud.playerZ);
   const playerPx = Math.max(18, Math.min(CANVAS_W - 18, pl.px));
-  const playerPy = Math.max(44, Math.min(CANVAS_H - 28, pl.py));
+  const playerPy = Math.max(36, Math.min(CANVAS_H - 16, pl.py));
   const playerAngleDeg = (-hud.playerYaw * 180) / Math.PI;
 
   const [hoveredZoneId, setHoveredZoneId] = useState<string | null>(null);
@@ -501,12 +498,24 @@ export const TornPaperMap: React.FC<TornPaperMapProps> = ({
     '[text-shadow:0_1px_0_#f1e3be,0_-1px_0_#f1e3be,1px_0_0_#f1e3be,-1px_0_0_#f1e3be]';
 
   return (
-    <div className="fixed inset-0 z-30 flex items-center justify-center overflow-y-auto touch-pan-y bg-transparent p-3 sm:p-5">
+    <div
+      className="fixed inset-0 z-30 flex cursor-pointer items-center justify-center overflow-y-auto touch-pan-y bg-black/45 p-3 sm:p-5"
+      onPointerDown={(e) => {
+        backdropPointerDownRef.current = e.target === e.currentTarget;
+      }}
+      onClick={(e) => {
+        if (e.target === e.currentTarget && backdropPointerDownRef.current) {
+          onClose();
+        }
+        backdropPointerDownRef.current = false;
+      }}
+    >
       <div
         role="dialog"
         aria-modal="true"
         aria-labelledby="retro-map-title"
-        className="font-pixel relative mx-auto w-full max-w-[720px] select-none bg-transparent [text-shadow:none]"
+        onClick={(e) => e.stopPropagation()}
+        className="font-pixel relative mx-auto w-full max-w-[720px] cursor-default select-none bg-transparent [text-shadow:none]"
       >
         <div className="relative w-full drop-shadow-[0_14px_22px_rgba(0,0,0,0.72)]">
           <canvas
@@ -516,36 +525,14 @@ export const TornPaperMap: React.FC<TornPaperMapProps> = ({
             className="block h-auto w-full [image-rendering:pixelated]"
           />
 
-          {/* Top Bar Inside the Torn Paper Margin */}
-          <div className="absolute inset-x-[6%] top-[4.5%] flex flex-wrap items-center justify-between gap-2 text-[#1f1208]">
-            <div>
-              <h2
-                id="retro-map-title"
-                className="text-base font-bold uppercase tracking-wide text-[#1f1208] sm:text-xl"
-              >
-                Mapa da Floresta
-              </h2>
-              <p className="text-xs font-bold text-[#1f1208]/85 sm:text-sm">
-                ({hud.playerX}, {hud.playerZ}) · {hud.phase}, {hud.clockText}
-              </p>
-            </div>
-
-            <div className="flex items-center gap-2">
-              <button
-                type="button"
-                onClick={onSwitchToList}
-                className="cursor-pointer border-2 border-[#2b180a] bg-[#e9d5a3] px-2.5 py-1 text-xs font-bold text-[#1f1208] hover:bg-[#d8bc7c] sm:px-3 sm:text-sm"
-              >
-                {isTouch ? 'Lista' : '[2] Lista'}
-              </button>
-              <button
-                type="button"
-                onClick={onClose}
-                className="cursor-pointer border-2 border-[#2b180a] bg-[#e9d5a3] px-2.5 py-1 text-xs font-bold text-[#1f1208] hover:bg-[#d8bc7c] sm:px-3 sm:text-sm"
-              >
-                {isTouch ? 'Fechar' : 'Fechar [3 / Esc]'}
-              </button>
-            </div>
+          {/* Top Title Only Inside the Torn Paper Margin */}
+          <div className="pointer-events-none absolute inset-x-[6%] top-[4.2%] flex items-center justify-center text-center text-[#1f1208]">
+            <h2
+              id="retro-map-title"
+              className="text-sm font-bold uppercase tracking-wider text-[#1f1208] sm:text-xl"
+            >
+              Mapa da Floresta
+            </h2>
           </div>
 
           {/* Crisp Labels for Compass, Cabin, 3 Towns, 1-per-Habitat Icons & Highlighted Player */}
@@ -553,8 +540,8 @@ export const TornPaperMap: React.FC<TornPaperMapProps> = ({
             {/* Compass letters */}
             <div
               style={{
-                left: `${((CANVAS_W - 30) / CANVAS_W) * 100}%`,
-                top: `${(44 / CANVAS_H) * 100}%`,
+                left: `${((CANVAS_W - 28) / CANVAS_W) * 100}%`,
+                top: `${(35 / CANVAS_H) * 100}%`,
               }}
               className="absolute -translate-x-1/2 text-[11px] font-bold text-[#2b180a]"
             >
@@ -562,8 +549,8 @@ export const TornPaperMap: React.FC<TornPaperMapProps> = ({
             </div>
             <div
               style={{
-                left: `${((CANVAS_W - 30) / CANVAS_W) * 100}%`,
-                top: `${(74 / CANVAS_H) * 100}%`,
+                left: `${((CANVAS_W - 28) / CANVAS_W) * 100}%`,
+                top: `${(65 / CANVAS_H) * 100}%`,
               }}
               className="absolute -translate-x-1/2 text-[11px] font-bold text-[#2b180a]"
             >
@@ -705,18 +692,6 @@ export const TornPaperMap: React.FC<TornPaperMapProps> = ({
                 )}
               </svg>
             </div>
-          </div>
-
-          {/* Bottom Ink Legend Strip Inside the Torn Paper Margin */}
-          <div className="pointer-events-none absolute inset-x-[6%] bottom-[3.6%] flex flex-wrap items-center justify-between gap-x-3 gap-y-0.5 text-[10px] font-bold text-[#1f1208] sm:text-xs">
-            <span>
-              {activeOrder
-                ? `X Vermelho: Contrato #${activeOrder.orderNumber} (${activeOrder.townName})`
-                : 'Sem contrato ativo'}
-            </span>
-            <span>
-              <span className="text-[#084c61]">Marcador Azul: Você</span> · 1 ícone por habitat
-            </span>
           </div>
         </div>
       </div>

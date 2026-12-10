@@ -8,6 +8,8 @@ import {
 import type { AuthAccountSummary } from '../game/cloudSave';
 import { adaptControlPromptText } from '../game/inputMode';
 import type { HudSnapshot } from '../game/types';
+import { PixelBadgeIcon, PixelTrophyIcon } from './PixelBadgeIcon';
+import { PixelCelestialIcon } from './PixelCelestialIcon';
 import { PixelRaincoatIcon } from './PixelRaincoatIcon';
 import { PixelShopItemIcon } from './PixelShopItemIcon';
 
@@ -15,6 +17,7 @@ interface GameHudProps {
   hud: HudSnapshot;
   account: AuthAccountSummary | null;
   onOpenAuthModal: () => void;
+  onOpenAchievements: () => void;
   onLogout: () => void;
   onTogglePause: () => void;
   onToggleMute: () => void;
@@ -241,6 +244,7 @@ export const GameHud: React.FC<GameHudProps> = ({
   hud,
   account,
   onOpenAuthModal,
+  onOpenAchievements,
   onLogout,
   onTogglePause,
   onToggleOverlay,
@@ -392,8 +396,11 @@ export const GameHud: React.FC<GameHudProps> = ({
         {/* Top-Left: Time Cycle, Day & Quick Delivery Status */}
         <div className="ps1-hud-text flex max-w-xs flex-col gap-3 lg:max-w-sm">
           <div className="flex flex-col gap-1.5">
-            <div className="text-xl font-bold leading-normal">
-              {hud.clockText} · {hud.phase}
+            <div className="flex items-center gap-2 text-xl font-bold leading-normal">
+              <PixelCelestialIcon hourFloat={hud.hourFloat} day={hud.day} />
+              <span>
+                {hud.clockText} · {hud.phase}
+              </span>
             </div>
             <div className="text-base leading-normal">
               Dia {hud.day} · {hud.isMounted ? `Em Voo (${hud.altitude}m)` : 'A Pé'}
@@ -480,6 +487,24 @@ export const GameHud: React.FC<GameHudProps> = ({
                 <span>Entrar</span>
               </button>
             )}
+
+            <button
+              type="button"
+              tabIndex={-1}
+              title={`Conquistas e Distintivos (${hud.achievements.unlockedIds.length}/12)`}
+              aria-label="Conquistas e Distintivos"
+              onClick={(e) => {
+                e.currentTarget.blur();
+                onOpenAchievements();
+              }}
+              className="ps1-hud-btn flex cursor-pointer items-center gap-1 whitespace-nowrap px-1.5 py-0.5 text-sm font-bold text-[#ffd966] hover:scale-105"
+            >
+              <PixelTrophyIcon
+                size={18}
+                gold={hud.achievements.unlockedIds.length > 0}
+              />
+              <span>{hud.achievements.unlockedIds.length}/12</span>
+            </button>
 
             <button
               type="button"
@@ -573,6 +598,26 @@ export const GameHud: React.FC<GameHudProps> = ({
         {hud.isMounted && !hud.isBeingDragged && !isTouch && (
           <div className="ps1-hud-text text-base font-bold leading-snug">
             [E] DESMONTAR · [ESPAÇO] SUBIR · [CTRL] DESCER
+          </div>
+        )}
+        {hud.recentBadgeUnlock && (
+          <div
+            key={hud.recentBadgeUnlock.unlockSeq}
+            className="ps1-wood-box flex max-w-md items-center gap-3 border-[#ffd966] px-3.5 py-2 text-left"
+            role="status"
+            aria-live="polite"
+          >
+            <div className="flex h-9 w-9 shrink-0 items-center justify-center border border-[#ffd966] bg-[#2a170b]">
+              <PixelBadgeIcon id={hud.recentBadgeUnlock.id} unlocked size={26} />
+            </div>
+            <div className="min-w-0">
+              <div className="text-xs font-bold uppercase tracking-wider text-[#ffd966]">
+                Distintivo Desbloqueado
+              </div>
+              <div className="truncate text-sm font-bold text-white">
+                {hud.recentBadgeUnlock.title}
+              </div>
+            </div>
           </div>
         )}
         {hud.toastMessage && (

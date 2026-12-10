@@ -48,6 +48,17 @@ import {
   type ForestCritterRig,
   type ForestObstacleCircle,
 } from './faunaBuilder';
+import {
+  CELESTIAL_GRID_SIZE,
+  createCanvasPlotter,
+  paintPixelMoonBody,
+  paintPixelMoonHalo,
+  paintPixelSunBody,
+  paintPixelSunHalo,
+  resolveLunarPhaseForDay,
+  resolveSunToneForElevation,
+  type SunToneId,
+} from './celestialArt';
 import type {
   AabbCollider,
   GardenBedStatus,
@@ -153,6 +164,12 @@ export interface WorldRefs {
   moonGroup: THREE.Group;
   sunHaloMesh: THREE.Mesh;
   moonHaloMesh: THREE.Mesh;
+  syncCelestialSprites: (params: {
+    sunElevationY: number;
+    day: number;
+    elapsed: number;
+    rainIntensity: number;
+  }) => void;
   cabinLight: THREE.PointLight;
   firefliesPoints: THREE.Points;
   firefliesUniforms: {
@@ -2662,7 +2679,7 @@ export function buildWorld(mats: Ps1MaterialSet): WorldRefs {
   const starsPoints = new THREE.Points(starGeo, starMat);
   root.add(starsPoints);
 
-  // 12A. Pixelated Low-Poly PS1 Sun & Moon
+  // 12A. Artisanal Pixel-Art Sun & Moon Billboards (Pre-rendered Offscreen Canvases, Zero Smoothing)
   const makeCelestialPixelTex = (
     size: number,
     draw: (ctx: CanvasRenderingContext2D, s: number) => void
@@ -2680,119 +2697,154 @@ export function buildWorld(mats: Ps1MaterialSet): WorldRefs {
     tex.generateMipmaps = false;
     tex.colorSpace = THREE.SRGBColorSpace;
     tex.needsUpdate = true;
+    textures.push(tex);
     return tex;
   };
 
-  const sunTex = makeCelestialPixelTex(32, (ctx, s) => {
-    for (let y = 0; y < s; y++) {
-      for (let x = 0; x < s; x++) {
-        const dx = (x - 15.5) / 15.5;
-        const dy = (y - 15.5) / 15.5;
-        const r = Math.hypot(dx, dy);
-        const flare = ((x * 7 + y * 13) % 11) > 7 ? 0.1 : 0;
-        if (r + flare < 0.48) ctx.fillStyle = '#fff9c4';
-        else if (r + flare < 0.78) ctx.fillStyle = '#ffd059';
-        else ctx.fillStyle = '#f28c28';
-        ctx.fillRect(x, y, 1, 1);
-      }
-    }
-  });
-  const sunHaloTex = makeCelestialPixelTex(32, (ctx, s) => {
-    for (let y = 0; y < s; y++) {
-      for (let x = 0; x < s; x++) {
-        const dx = x - 15.5;
-        const dy = y - 15.5;
-        const r = Math.hypot(dx, dy) / 15.5;
-        const angle = Math.atan2(dy, dx);
-        const rayBoost = Math.pow(Math.max(0, Math.cos(angle * 4)), 4) * 0.28;
-        const dither = (x + y) % 2 === 0;
-        if (r < 0.56 + rayBoost && (r < 0.48 || dither)) {
-          ctx.fillStyle = r < 0.62 ? '#ffe580' : '#ffb347';
-          ctx.fillRect(x, y, 1, 1);
-        }
-      }
-    }
-  });
+  const SUN_TONES: readonly SunToneId[] = ['horizon_deep', 'sunset', 'golden', 'midday'];
+  const sunBodyTextures: Record<SunToneId, [THREE.CanvasTexture, THREE.CanvasTexture]> = {
+    horizon_deep: [null!, null!],
+    sunset: [null!, null!],
+    golden: [null!, null!],
+    midday: [null!, null!],
+  };
+  const sunHaloTextures: Record<SunToneId, [THREE.CanvasTexture, THREE.CanvasTexture]> = {
+    horizon_deep: [null!, null!],
+    sunset: [null!, null!],
+    golden: [null!, null!],
+    midday: [null!, null!],
+  };
 
-  const moonTex = makeCelestialPixelTex(32, (ctx, s) => {
-    for (let y = 0; y < s; y++) {
-      for (let x = 0; x < s; x++) {
-        const cx1 = Math.hypot(x - 10, y - 11);
-        const cx2 = Math.hypot(x - 21, y - 18);
-        const cx3 = Math.hypot(x - 15, y - 24);
-        const grain = ((x * 11 + y * 19) % 17) / 17;
-        if (cx1 < 4.5 || cx2 < 5.2 || cx3 < 3.4) {
-          ctx.fillStyle = grain > 0.45 ? '#7588b5' : '#61729e';
-        } else if (grain > 0.68) {
-          ctx.fillStyle = '#f2f7ff';
-        } else if (grain > 0.3) {
-          ctx.fillStyle = '#cbd9f5';
-        } else {
-          ctx.fillStyle = '#a4b7de';
-        }
-        ctx.fillRect(x, y, 1, 1);
-      }
+  for (const tone of SUN_TONES) {
+    for (const frame of [0, 1] as const) {
+      sunBodyTextures[tone][frame] = makeCelestialPixelTex(CELESTIAL_GRID_SIZE, (ctx, s) => {
+        paintPixelSunBody(createCanvasPlotter(ctx, s, s), tone, frame, s);
+      });
+      sunHaloTextures[tone][frame] = makeCelestialPixelTex(CELESTIAL_GRID_SIZE, (ctx, s) => {
+        paintPixelSunHalo(createCanvasPlotter(ctx, s, s), tone, frame, s);
+      });
     }
-  });
-  const moonHaloTex = makeCelestialPixelTex(32, (ctx, s) => {
-    for (let y = 0; y < s; y++) {
-      for (let x = 0; x < s; x++) {
-        const r = Math.hypot(x - 15.5, y - 15.5) / 15.5;
-        const dither = (x + y) % 2 === 0 && (x % 2 === 0 || y % 2 === 0);
-        if (r < 0.72 && r > 0.42 && dither) {
-          ctx.fillStyle = '#9bb8f5';
-          ctx.fillRect(x, y, 1, 1);
-        }
-      }
+  }
+
+  const moonTextureCache = new Map<
+    string,
+    { body: THREE.CanvasTexture; halo: THREE.CanvasTexture }
+  >();
+  const getMoonTextures = (day: number, frame: 0 | 1) => {
+    const phase = resolveLunarPhaseForDay(day);
+    const key = `${phase.index}_${frame}`;
+    let entry = moonTextureCache.get(key);
+    if (!entry) {
+      const body = makeCelestialPixelTex(CELESTIAL_GRID_SIZE, (ctx, s) => {
+        paintPixelMoonBody(createCanvasPlotter(ctx, s, s), phase, frame, s);
+      });
+      const halo = makeCelestialPixelTex(CELESTIAL_GRID_SIZE, (ctx, s) => {
+        paintPixelMoonHalo(createCanvasPlotter(ctx, s, s), phase, frame, s);
+      });
+      entry = { body, halo };
+      moonTextureCache.set(key, entry);
     }
-  });
-  textures.push(sunTex, sunHaloTex, moonTex, moonHaloTex);
+    return { phase, ...entry };
+  };
+
+  const initialMoon = getMoonTextures(1, 0);
 
   const sunGroup = new THREE.Group();
   const sunBodyMat = trackMat(
     new THREE.MeshBasicMaterial({
-      map: sunTex,
+      map: sunBodyTextures.midday[0],
+      alphaTest: 0.5,
       fog: false,
       dithering: false,
     })
   );
   const sunHaloMat = trackMat(
     new THREE.MeshBasicMaterial({
-      map: sunHaloTex,
-      alphaTest: 0.5,
-      side: THREE.DoubleSide,
+      map: sunHaloTextures.midday[0],
+      transparent: true,
+      opacity: 0.72,
+      alphaTest: 0.05,
       depthWrite: false,
       fog: false,
       dithering: false,
     })
   );
-  const sunBody = new THREE.Mesh(trackGeo(new THREE.DodecahedronGeometry(7.2, 0)), sunBodyMat);
-  const sunHaloMesh = new THREE.Mesh(trackGeo(new THREE.CircleGeometry(14.5, 8)), sunHaloMat);
-  sunGroup.add(sunBody, sunHaloMesh);
+  const sunBody = new THREE.Mesh(trackGeo(new THREE.PlaneGeometry(29.5, 29.5)), sunBodyMat);
+  const sunHaloMesh = new THREE.Mesh(trackGeo(new THREE.PlaneGeometry(34, 34)), sunHaloMat);
+  sunHaloMesh.position.z = -0.35;
+  sunGroup.add(sunHaloMesh, sunBody);
   root.add(sunGroup);
 
   const moonGroup = new THREE.Group();
   const moonBodyMat = trackMat(
     new THREE.MeshBasicMaterial({
-      map: moonTex,
+      map: initialMoon.body,
+      alphaTest: 0.5,
       fog: false,
       dithering: false,
     })
   );
   const moonHaloMat = trackMat(
     new THREE.MeshBasicMaterial({
-      map: moonHaloTex,
-      alphaTest: 0.5,
-      side: THREE.DoubleSide,
+      map: initialMoon.halo,
+      transparent: true,
+      opacity: 0.62,
+      alphaTest: 0.05,
       depthWrite: false,
       fog: false,
       dithering: false,
     })
   );
-  const moonBody = new THREE.Mesh(trackGeo(new THREE.DodecahedronGeometry(6.2, 0)), moonBodyMat);
-  const moonHaloMesh = new THREE.Mesh(trackGeo(new THREE.CircleGeometry(11.2, 8)), moonHaloMat);
-  moonGroup.add(moonBody, moonHaloMesh);
+  const moonBody = new THREE.Mesh(trackGeo(new THREE.PlaneGeometry(26, 26)), moonBodyMat);
+  const moonHaloMesh = new THREE.Mesh(trackGeo(new THREE.PlaneGeometry(31, 31)), moonHaloMat);
+  moonHaloMesh.position.z = -0.35;
+  moonGroup.add(moonHaloMesh, moonBody);
   root.add(moonGroup);
+
+  let lastSunTexKey = '';
+  let lastMoonTexKey = '';
+  const syncCelestialSprites = ({
+    sunElevationY,
+    day,
+    elapsed,
+    rainIntensity,
+  }: {
+    sunElevationY: number;
+    day: number;
+    elapsed: number;
+    rainIntensity: number;
+  }) => {
+    const sunTone = resolveSunToneForElevation(sunElevationY);
+    const sunFrame: 0 | 1 = Math.floor(elapsed * 2.1) % 2 === 0 ? 0 : 1;
+    const sunKey = `${sunTone}_${sunFrame}`;
+    if (sunKey !== lastSunTexKey) {
+      lastSunTexKey = sunKey;
+      sunBodyMat.map = sunBodyTextures[sunTone][sunFrame];
+      sunHaloMat.map = sunHaloTextures[sunTone][sunFrame];
+    }
+
+    const rainAtten = Math.max(0.28, 1 - rainIntensity * 0.62);
+    const sunTintScale = Math.max(0.55, 1 - rainIntensity * 0.42);
+    sunBodyMat.color.setRGB(sunTintScale, sunTintScale, sunTintScale);
+    const sunPulse = 0.94 + 0.06 * Math.sin(elapsed * 2.2);
+    const baseSunHaloOpacity = sunTone === 'horizon_deep' ? 0.64 : 0.78;
+    sunHaloMat.opacity = baseSunHaloOpacity * rainAtten * sunPulse;
+
+    const moonFrame: 0 | 1 = Math.floor(elapsed * 1.35) % 2 === 0 ? 0 : 1;
+    const moonEntry = getMoonTextures(day, moonFrame);
+    const moonKey = `${moonEntry.phase.index}_${moonFrame}`;
+    if (moonKey !== lastMoonTexKey) {
+      lastMoonTexKey = moonKey;
+      moonBodyMat.map = moonEntry.body;
+      moonHaloMat.map = moonEntry.halo;
+    }
+
+    const moonTintScale = Math.max(0.45, 1 - rainIntensity * 0.52);
+    moonBodyMat.color.setRGB(moonTintScale, moonTintScale, moonTintScale);
+    const moonPulse = 0.93 + 0.07 * Math.sin(elapsed * 1.35);
+    const baseMoonHaloOpacity = 0.36 + moonEntry.phase.illumination * 0.36;
+    moonHaloMat.opacity = baseMoonHaloOpacity * rainAtten * moonPulse;
+  };
 
   // 12B. Pixelated Forest Fireflies (yellow-green & bluish particles floating slowly among trees & clearings, zero scene lighting)
   const fireflyCoords: Array<{ x: number; y: number; z: number; isBlue: boolean; phase: number }> = [];
@@ -2945,6 +2997,7 @@ export function buildWorld(mats: Ps1MaterialSet): WorldRefs {
     moonGroup,
     sunHaloMesh,
     moonHaloMesh,
+    syncCelestialSprites,
     cabinLight,
     firefliesPoints,
     firefliesUniforms,

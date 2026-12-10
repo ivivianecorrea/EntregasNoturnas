@@ -109,6 +109,60 @@
         "createdAt",
         "updatedAt"
       ]
+    },
+    "UserAchievements": {
+      "title": "UserAchievements",
+      "description": "Account-level unlockable badges and cumulative exploration/alchemy stats for an authenticated player.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "description": "Owner Firebase Auth UID.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "schemaVersion": {
+          "type": "integer",
+          "description": "Achievements schema version (1)."
+        },
+        "unlockedCount": {
+          "type": "integer",
+          "description": "Count of unlocked badges (0..12)."
+        },
+        "unlockedIds": {
+          "type": "array",
+          "description": "Allowlisted array of unlocked badge IDs."
+        },
+        "unlockedAt": {
+          "type": "object",
+          "description": "Map of badge ID to unlock epoch timestamp in ms."
+        },
+        "stats": {
+          "type": "object",
+          "description": "Cumulative exploration and alchemy counters/lists for badge evaluation."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the achievements document was created."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when achievements were last updated."
+        }
+      },
+      "required": [
+        "ownerId",
+        "schemaVersion",
+        "unlockedCount",
+        "unlockedIds",
+        "unlockedAt",
+        "stats",
+        "createdAt",
+        "updatedAt"
+      ]
     }
   },
   "firestore": {
@@ -123,6 +177,12 @@
         "$ref": "#/entities/GameSave"
       },
       "description": "Owner-only game save slot ('main') storing cloud progress."
+    },
+    "/users/{userId}/achievements/{achievementDocId}": {
+      "schema": {
+        "$ref": "#/entities/UserAchievements"
+      },
+      "description": "Owner-only account achievements and unlockable badges document ('main')."
     }
   }
 }

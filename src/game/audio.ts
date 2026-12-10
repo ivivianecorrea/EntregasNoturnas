@@ -1961,6 +1961,18 @@ export class GameAudio {
     this.playTone(580, 0.035, 'sine', 0.018);
   }
 
+  public playBadgeUnlock() {
+    const fanfare: Array<{ freq: number; dur: number; delay: number }> = [
+      { freq: 523.25, dur: 0.09, delay: 0 },
+      { freq: 659.25, dur: 0.09, delay: 80 },
+      { freq: 783.99, dur: 0.1, delay: 160 },
+      { freq: 1046.5, dur: 0.24, delay: 250 },
+    ];
+    fanfare.forEach((n) => {
+      setTimeout(() => this.playTone(n.freq, n.dur, 'square', 0.055), n.delay);
+    });
+  }
+
   private stopAndDisconnect(node: { stop?: () => void; disconnect: () => void } | null) {
     if (!node) return;
     if (node.stop) {
