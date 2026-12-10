@@ -1,8 +1,14 @@
 export type TimePhase = 'Manhã' | 'Tarde' | 'Anoitecer' | 'Noite' | 'Madrugada';
 
-export type LeftHandItem = 'none' | 'parcel_box';
+export type LeftHandItem =
+  | 'none'
+  | 'parcel_box'
+  | 'potion'
+  | 'empty_flask'
+  | 'ingredient'
+  | 'watering_can';
 
-export type ActiveOverlayScreen = 'none' | 'list' | 'map';
+export type ActiveOverlayScreen = 'none' | 'list' | 'map' | 'backpack';
 
 export type LanternMode = 'strong' | 'low' | 'off';
 
@@ -140,7 +146,7 @@ export type InteractableKind =
   | 'critter'
   | 'order_board'
   | 'cauldron'
-  | 'potion_shelf'
+  | 'empty_flask_basket'
   | 'packing_station'
   | 'oil_barrel'
   | 'bed'
@@ -173,9 +179,6 @@ export interface GameSettings {
 export type ActiveStationModal =
   | 'none'
   | 'order_board'
-  | 'cauldron'
-  | 'potion_shelf'
-  | 'packing_station'
   | 'plant_bed';
 
 export type ActiveDialogue =
@@ -233,6 +236,25 @@ export interface HudSnapshot {
   hasWateringCan: boolean;
   gardenBeds: GardenBedStatus[];
   leftHandItem: LeftHandItem;
+  equippedPotionId: PotionId | null;
+  equippedIngredientId: IngredientId | null;
+  holdingEmptyFlask: boolean;
+  holdingWateringCan: boolean;
+  backpackOpen: boolean;
+  backpackEmpty: boolean;
+  backpackHoveredItem: {
+    name: string;
+    count: number;
+    screenX: number;
+    screenY: number;
+  } | null;
+  cauldronIngredients: IngredientId[];
+  cauldronState: 'empty' | 'brewing' | 'ready' | 'spoiled';
+  cauldronReadyPotionId: PotionId | null;
+  packingBenchPotionId: PotionId | null;
+  cabinOilCharges: number;
+  maxCabinOilCharges: number;
+  carryingPurchasedOilBarrel: boolean;
   isCarryingBox: boolean;
   isMounted: boolean;
   isRidingDragonfly: boolean;

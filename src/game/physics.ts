@@ -21,6 +21,7 @@ export const GRAVITY = 18.5;
 export const COYOTE_TIME = 0.11;
 export const JUMP_BUFFER_TIME = 0.12;
 export const SAFE_DISMOUNT_ALTITUDE = 4.2;
+export const DRAGONFLY_MAX_FLY_HEIGHT = 6.0;
 export const CAMERA_NEAR_PLANE = 0.05;
 export const PLAYER_MOUNT_EYE_HEIGHT = 1.26;
 export const DRAGONFLY_MOUNT_FORWARD_OFFSET = 0.28;
@@ -227,10 +228,12 @@ export function sanitizeMountedTakeoffState(
   body: PlayerBodyState,
   colliders: AabbCollider[],
   takeoffBoost = 1,
-  maxAltitude = 26
+  maxAltitude = DRAGONFLY_MAX_FLY_HEIGHT
 ): void {
   const safeBoost = Number.isFinite(takeoffBoost) ? Math.max(0.5, Math.min(takeoffBoost, 3)) : 1;
-  const safeMaxAlt = Number.isFinite(maxAltitude) ? Math.max(6, maxAltitude) : 26;
+  const safeMaxAlt = Number.isFinite(maxAltitude)
+    ? Math.max(4.5, Math.min(DRAGONFLY_MAX_FLY_HEIGHT, maxAltitude))
+    : DRAGONFLY_MAX_FLY_HEIGHT;
   const rawX = Number.isFinite(body.x) ? body.x : PIER_CENTER.x;
   const rawZ = Number.isFinite(body.z) ? body.z : PIER_CENTER.z;
   const preliminaryY = Number.isFinite(body.y) ? body.y : floorHeightAt(PIER_CENTER.x, PIER_CENTER.z);
@@ -294,7 +297,7 @@ export function stepPlayerMovement(
   dt: number,
   colliders: AabbCollider[],
   stamina: number
-): { stamina: number; jumped: boolean; landed: boolean } {
+): { stamina: number; jumped: boolean; landed: boolean; hitCeiling: boolean } {
   const clampedDt = Number.isFinite(dt) ? Math.min(Math.max(dt, 0), 0.05) : 0;
 
   if (body.isMounted) {
@@ -328,7 +331,23 @@ export function stepPlayerMovement(
     body.vx += (nx * flySpeed - body.vx) * dampFactor;
     body.vz += (nz * flySpeed - body.vz) * dampFactor;
 
-    const targetVy = input.ascend * 7.5 * agilityUpgrade;
+    const maxFlyHeight = Math.max(
+      4.5,
+      Math.min(DRAGONFLY_MAX_FLY_HEIGHT, input.dragonflyMaxAltitude ?? DRAGONFLY_MAX_FLY_HEIGHT)
+    );
+    const groundBefore = floorHeightAt(body.x, body.z);
+    const relAltBefore = body.y - groundBefore;
+    const softZone = 1.15;
+    let effectiveAscend = input.ascend;
+    if (input.ascend > 0) {
+      if (relAltBefore >= maxFlyHeight) {
+        effectiveAscend = 0;
+      } else if (relAltBefore > maxFlyHeight - softZone) {
+        effectiveAscend = input.ascend * ((maxFlyHeight - relAltBefore) / softZone);
+      }
+    }
+
+    const targetVy = effectiveAscend * 7.5 * agilityUpgrade;
     body.vy += (targetVy - body.vy) * (1 - Math.exp(-7.0 * agilityUpgrade * clampedDt));
 
     const nextX = body.x + body.vx * clampedDt;
@@ -351,17 +370,27 @@ export function stepPlayerMovement(
 
     const ground = floorHeightAt(body.x, body.z);
     const minFlyY = ground + 0.9;
-    const maxFlyY = ground + (input.dragonflyMaxAltitude ?? 26);
+    const maxFlyY = ground + maxFlyHeight;
     const rawY = body.y + body.vy * clampedDt;
     if (rawY <= minFlyY) {
       body.y = minFlyY;
       if (body.vy < 0) body.vy = 0;
     } else if (rawY >= maxFlyY) {
-      body.y = maxFlyY;
-      if (body.vy > 0) body.vy = 0;
+      // Smoothly level along terrain contours without an abrupt ceiling slam
+      if (body.y > maxFlyY + 0.05) {
+        body.y = body.y + (maxFlyY - body.y) * (1 - Math.exp(-6.5 * clampedDt));
+      } else {
+        body.y = maxFlyY;
+      }
+      if (body.vy > 0) {
+        body.vy *= Math.exp(-12 * clampedDt);
+        if (body.vy < 0.05) body.vy = 0;
+      }
     } else {
       body.y = rawY;
     }
+    const hitCeiling = input.ascend > 0 && (body.y >= maxFlyY - 0.14 || rawY >= maxFlyY - 0.05);
+
     body.grounded = false;
     body.walkDistance += Math.hypot(body.vx, body.vz) * clampedDt;
     // Dragonfly flight never consumes player stamina; allow calm recovery while flying
@@ -369,7 +398,7 @@ export function stepPlayerMovement(
     if (body.staminaExhausted && flightStamina >= STAMINA_RECOVERY_THRESHOLD) {
       body.staminaExhausted = false;
     }
-    return { stamina: flightStamina, jumped: false, landed: false };
+    return { stamina: flightStamina, jumped: false, landed: false, hitCeiling };
   }
 
   // On-foot FPP physics
@@ -474,7 +503,7 @@ export function stepPlayerMovement(
     body.walkDistance += Math.hypot(body.vx, body.vz) * clampedDt;
   }
 
-  return { stamina: nextStamina, jumped, landed };
+  return { stamina: nextStamina, jumped, landed, hitCeiling: false };
 }
 
 export function createInitialDeliveries(day = 1): DeliveryOrder[] {

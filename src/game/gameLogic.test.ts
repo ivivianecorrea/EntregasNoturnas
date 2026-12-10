@@ -3,21 +3,29 @@ import assert from 'node:assert/strict';
 import {
   abandonActiveOrder,
   canStartHealPotion,
+  countShelfPotions,
   createEmptyIngredients,
   createEmptyPackedBoxes,
   createEmptyPotions,
+  createEmptyShelfSlots,
   createOrdersForDay,
   createOrdersPreservingActiveContract,
+  evaluateCauldronMix,
+  findFirstEmptyShelfSlot,
   getDeliveryHudStatus,
   getPackedBoxLabel,
   HEAL_ANIM_DURATION,
   HEAL_POTION_AMOUNT,
+  MAX_CAULDRON_INGREDIENTS,
   packPotionIntoBox,
+  placePotionInShelfSlot,
   previewCraft,
   selectOrderContract,
+  SHELF_SLOT_COUNT,
   stepHealingPotionAnim,
   storePotionInShelf,
   takePotionFromShelfInventory,
+  takePotionFromShelfSlot,
 } from './alchemy';
 import {
   advanceGardenBedNight,
@@ -73,6 +81,7 @@ import {
   computeMountedDragonflyPose,
   createInitialDeliveries,
   createStaticColliders,
+  DRAGONFLY_MAX_FLY_HEIGHT,
   DRAGONFLY_MOUNT_FORWARD_OFFSET,
   DRAGONFLY_MOUNT_SCALE,
   DRAGONFLY_MOUNT_Y_OFFSET,
@@ -456,8 +465,10 @@ import {
   getMaxPotionsForUpgrade,
   getRecipientDialogue,
   hasFragileProtection,
+  MAX_CABIN_OIL_CHARGES,
   MAX_OIL_FLASKS,
   MAX_UPGRADE_LEVEL,
+  OIL_BARREL_CARGO_COST,
   purchaseShopOffer,
   SHOP_CATALOG,
 } from './townCatalog';
@@ -1027,7 +1038,7 @@ test('MAX_OIL_FLASKS caps oil at 2/2 in shops; all 5 town upgrades level 1-3 and
 
   const tunedMods = getDragonflyFlightModifiers(upgrades);
   assert.ok(tunedMods.speedMult >= 1.75);
-  assert.ok(tunedMods.maxAltitude > 28);
+  assert.equal(tunedMods.maxAltitude, DRAGONFLY_MAX_FLY_HEIGHT);
 
   // Exclusive rare ingredients (1 per city) + cauldron catalyst recipes
   for (const [shopId, offerId, ingId] of [
@@ -1051,11 +1062,12 @@ test('MAX_OIL_FLASKS caps oil at 2/2 in shops; all 5 town upgrades level 1-3 and
   assert.equal(sealRes.ok, true);
   assert.equal(hasFragileProtection(sealRes.upgrades), true);
 
-  // Higher altitude cap works in stepPlayerMovement
+  // Canopy-bounded altitude cap works smoothly in stepPlayerMovement
   const colliders = createStaticColliders();
+  const baseFloor = floorHeightAt(0, 20);
   const flyer: PlayerBodyState = {
     x: 0,
-    y: 25,
+    y: baseFloor + 2.0,
     z: 20,
     vx: 0,
     vy: 0,
@@ -1068,8 +1080,9 @@ test('MAX_OIL_FLASKS caps oil at 2/2 in shops; all 5 town upgrades level 1-3 and
     walkDistance: 0,
     isMounted: true,
   };
-  for (let i = 0; i < 60; i++) {
-    stepPlayerMovement(
+  let sawCeilingHit = false;
+  for (let i = 0; i < 120; i++) {
+    const stepRes = stepPlayerMovement(
       flyer,
       {
         forward: 0,
@@ -1086,8 +1099,15 @@ test('MAX_OIL_FLASKS caps oil at 2/2 in shops; all 5 town upgrades level 1-3 and
       colliders,
       100
     );
+    if (stepRes.hitCeiling) sawCeilingHit = true;
   }
-  assert.ok(flyer.y > 28, `Expected upgraded dragonfly ceiling > 28m, got ${flyer.y}`);
+  const relAlt = flyer.y - floorHeightAt(flyer.x, flyer.z);
+  assert.equal(sawCeilingHit, true);
+  assert.ok(
+    relAlt <= DRAGONFLY_MAX_FLY_HEIGHT + 0.05 && relAlt >= DRAGONFLY_MAX_FLY_HEIGHT - 0.3,
+    `Expected dragonfly to level out smoothly at maxFlyHeight (~${DRAGONFLY_MAX_FLY_HEIGHT}m), got ${relAlt.toFixed(2)}m`
+  );
+  assert.ok(flyer.vy <= 0.5, `Expected upward velocity to taper smoothly near ceiling, got vy=${flyer.vy}`);
 });
 
 test('cabin potion shelf stores and retrieves potions between backpack and shelf inventory', () => {
@@ -1251,11 +1271,11 @@ test('mounted dragonfly slides smoothly on trunk/wall colliders, ceiling, and gr
     isMounted: true,
   };
 
-  // Fly straight into trunk collider & climb into ceiling: must stay mounted and slide around trunk
-  for (let i = 0; i < 120; i++) {
+  // Fly straight into trunk collider & climb into ceiling: must stay mounted, slide around trunk, and stay below canopy
+  for (let i = 0; i < 180; i++) {
     stepPlayerMovement(
       body,
-      { forward: 1, strafe: 0.2, sprint: true, jumpJustPressed: false, jumpHeld: false, ascend: 1, dragonflyMaxAltitude: 26 },
+      { forward: 1, strafe: 0.2, sprint: true, jumpJustPressed: false, jumpHeld: false, ascend: 1, dragonflyMaxAltitude: DRAGONFLY_MAX_FLY_HEIGHT },
       1 / 60,
       colliders,
       100
@@ -1263,7 +1283,7 @@ test('mounted dragonfly slides smoothly on trunk/wall colliders, ceiling, and gr
     assert.equal(body.isMounted, true);
   }
   assert.equal(canSafelyDismount(body.x, body.y, body.z), false);
-  assert.ok(body.y <= floorHeightAt(body.x, body.z) + 26.01);
+  assert.ok(body.y <= floorHeightAt(body.x, body.z) + DRAGONFLY_MAX_FLY_HEIGHT + 0.05);
 
   // Dive down into ground skim: must stay mounted, clamp safely above ground, and allow safe dismount
   for (let i = 0; i < 180; i++) {
@@ -1581,7 +1601,7 @@ test('HUD delivery tracker transitions cleanly through states 0 -> 1 -> 2 -> 3 -
   });
   assert.equal(s2.state, 2);
   assert.equal(s2.contractLine, `Contrato #1: ${firstOrder.potionName}`);
-  assert.equal(s2.stepLine, 'Vá até a estação de embalagem para lacrar a caixa.');
+  assert.equal(s2.stepLine, 'Coloque a poção na caixa da bancada [E] e lacre para entrega.');
 
   // Estado 3: Caixa embalada pronta/carregada
   const s3 = getDeliveryHudStatus({
@@ -2075,4 +2095,118 @@ test('healing potion drink animation runs 0.8-1.0s before deducting potion charg
   assert.equal(done.nextPotions, 1);
   assert.equal(done.nextHealth, 50 + HEAL_POTION_AMOUNT);
 });
+
+test('diegetic 3D potion shelf supports per-slot placement, specific bottle pickup, and capacity checks', () => {
+  let slots = createEmptyShelfSlots();
+  assert.equal(slots.length, SHELF_SLOT_COUNT);
+  assert.equal(findFirstEmptyShelfSlot(slots), 0);
+
+  let crafted = {
+    ...createEmptyPotions(),
+    elixir_orvalho: 2,
+    tonico_nevoa: 1,
+  };
+
+  // Placing an Elixir into slot 4 moves 1 from backpack to slot 4
+  const placed1 = placePotionInShelfSlot(4, 'elixir_orvalho', crafted, slots);
+  assert.equal(placed1.ok, true);
+  crafted = placed1.craftedPotions;
+  slots = placed1.shelfSlots;
+  assert.equal(slots[4], 'elixir_orvalho');
+  assert.equal(crafted.elixir_orvalho, 1);
+
+  // Placing another potion onto occupied slot 4 is rejected
+  const blockedOverlap = placePotionInShelfSlot(4, 'tonico_nevoa', crafted, slots);
+  assert.equal(blockedOverlap.ok, false);
+  assert.equal(slots[4], 'elixir_orvalho');
+  assert.equal(crafted.tonico_nevoa, 1);
+
+  // Placing Tônico de Névoa into slot 9 succeeds and updates aggregate shelf count
+  const placed2 = placePotionInShelfSlot(9, 'tonico_nevoa', crafted, slots);
+  assert.equal(placed2.ok, true);
+  crafted = placed2.craftedPotions;
+  slots = placed2.shelfSlots;
+  assert.deepEqual(countShelfPotions(slots), {
+    elixir_orvalho: 1,
+    tonico_nevoa: 1,
+    essencia_cinzas: 0,
+  });
+
+  // Taking specifically from slot 9 returns Tônico de Névoa and empties only slot 9
+  const taken2 = takePotionFromShelfSlot(9, crafted, slots);
+  assert.equal(taken2.ok, true);
+  assert.equal(taken2.potionId, 'tonico_nevoa');
+  crafted = taken2.craftedPotions;
+  slots = taken2.shelfSlots;
+  assert.equal(slots[9], null);
+  assert.equal(slots[4], 'elixir_orvalho');
+  assert.equal(crafted.tonico_nevoa, 1);
+
+  // Taking from an empty slot fails cleanly
+  const takenEmpty = takePotionFromShelfSlot(9, crafted, slots);
+  assert.equal(takenEmpty.ok, false);
+  assert.equal(takenEmpty.potionId, null);
+
+  // Full shelf returns -1 for findFirstEmptyShelfSlot
+  const fullSlots = Array.from({ length: SHELF_SLOT_COUNT }, () => 'essencia_cinzas' as const);
+  assert.equal(findFirstEmptyShelfSlot(fullSlots), -1);
+});
+
+test('3D cauldron evaluateCauldronMix handles up to 3 ingredients, rare catalyst bonus, and spoiled state', () => {
+  assert.equal(MAX_CAULDRON_INGREDIENTS, 3);
+  assert.equal(evaluateCauldronMix([]).state, 'empty');
+
+  const step1 = evaluateCauldronMix(['flor_orvalho']);
+  assert.equal(step1.state, 'brewing');
+  assert.equal(step1.craftResult, null);
+
+  const ready2 = evaluateCauldronMix(['flor_orvalho', 'cogumelo_vidro']);
+  assert.equal(ready2.state, 'ready');
+  assert.equal(ready2.craftResult?.potionId, 'elixir_orvalho');
+  assert.equal(ready2.bonusExtraBottle, false);
+
+  const readyOil = evaluateCauldronMix(['oleo_luminoso', 'resina']);
+  assert.equal(readyOil.state, 'ready');
+  assert.equal(readyOil.craftResult?.kind, 'lantern_oil');
+
+  const readyHeal = evaluateCauldronMix(['resina', 'folha_cinza']);
+  assert.equal(readyHeal.state, 'ready');
+  assert.equal(readyHeal.craftResult?.kind, 'field_tonic');
+  assert.ok((readyHeal.craftResult?.healthPotionGain ?? 0) >= 1);
+
+  // Adding a 3rd rare catalyst upgrades a valid 2-ingredient order recipe into a 2x bonus brew
+  const bonus3 = evaluateCauldronMix(['flor_orvalho', 'cogumelo_vidro', 'esporo_dourado']);
+  assert.equal(bonus3.state, 'ready');
+  assert.equal(bonus3.craftResult?.potionId, 'elixir_orvalho');
+  assert.equal(bonus3.bonusExtraBottle, true);
+
+  // Adding a mismatched 3rd ingredient spoils the brew (must be emptied with [F])
+  const spoiled3 = evaluateCauldronMix(['flor_orvalho', 'cogumelo_vidro', 'folha_cinza']);
+  assert.equal(spoiled3.state, 'spoiled');
+  assert.equal(spoiled3.craftResult, null);
+});
+
+test('Barril de Óleo cargo is sold across all 3 towns and blocks duplicate carrying until unloaded', () => {
+  assert.equal(MAX_CABIN_OIL_CHARGES, 10);
+  const upgrades = createInitialUpgrades();
+  const consumables = createInitialConsumables();
+
+  for (const shopId of ['lantern_atelier', 'flask_cork_shop', 'travel_apothecary'] as const) {
+    const hasOffer = SHOP_CATALOG[shopId].offers.some((o) => o.id === 'oil_barrel_cargo');
+    assert.equal(hasOffer, true, `${shopId} should sell Barril de Óleo`);
+
+    const bought = purchaseShopOffer(shopId, 'oil_barrel_cargo', 100, upgrades, consumables, {
+      carryingPurchasedOilBarrel: false,
+    });
+    assert.equal(bought.ok, true);
+    assert.equal(bought.purchasedOilBarrel, true);
+    assert.equal(bought.barkCoins, 100 - OIL_BARREL_CARGO_COST);
+
+    const blockedDup = purchaseShopOffer(shopId, 'oil_barrel_cargo', 100, upgrades, consumables, {
+      carryingPurchasedOilBarrel: true,
+    });
+    assert.equal(blockedDup.ok, false);
+  }
+});
+
 

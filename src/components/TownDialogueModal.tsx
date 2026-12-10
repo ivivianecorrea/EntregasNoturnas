@@ -135,6 +135,7 @@ export const TownDialogueModal: React.FC<TownDialogueModalProps> = ({
                   maxOilFlasks: hud.maxOilFlasks,
                   ingredientsCount: totalIngredients,
                   maxIngredients: hud.maxIngredients,
+                  carryingPurchasedOilBarrel: hud.carryingPurchasedOilBarrel,
                 };
                 return shop.offers.map((offer) => {
                   const available = offer.isAvailable(hud.upgrades, hud.consumables, shopCtx);
@@ -147,6 +148,7 @@ export const TownDialogueModal: React.FC<TownDialogueModalProps> = ({
                     (offer.id === 'atelier_oil_refill' ||
                       offer.id === 'mirror_oil_refill' ||
                       offer.id === 'willow_oil_refill');
+                  const isBarrelCarried = !available && offer.id === 'oil_barrel_cargo';
                   const isBagFull = !available && offer.id.startsWith('rare_');
 
                   return (
@@ -207,6 +209,8 @@ export const TownDialogueModal: React.FC<TownDialogueModalProps> = ({
                         >
                           {isMaxed
                             ? 'MÁXIMO'
+                            : isBarrelCarried
+                            ? 'Na Carga'
                             : isOilFull
                             ? `Limite (${hud.oilFlasks}/${hud.maxOilFlasks})`
                             : isBagFull

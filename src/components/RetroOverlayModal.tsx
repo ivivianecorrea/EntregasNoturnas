@@ -9,7 +9,7 @@ import { TornPaperMap } from './TornPaperMap';
 interface RetroOverlayModalProps {
   hud: HudSnapshot;
   onClose: () => void;
-  onSwitchOverlay: (overlay: 'list' | 'map') => void;
+  onSwitchOverlay: (overlay: 'list' | 'map' | 'backpack') => void;
   onToggleCarryBox: () => void;
 }
 
@@ -19,7 +19,7 @@ export const RetroOverlayModal: React.FC<RetroOverlayModalProps> = ({
   onSwitchOverlay,
   onToggleCarryBox,
 }) => {
-  if (hud.activeOverlay === 'none') return null;
+  if (hud.activeOverlay === 'none' || hud.activeOverlay === 'backpack') return null;
 
   const totalLoosePotions = (Object.values(hud.craftedPotions) as number[]).reduce(
     (a, b) => a + b,
@@ -184,3 +184,4 @@ export const RetroOverlayModal: React.FC<RetroOverlayModalProps> = ({
     />
   );
 };
+

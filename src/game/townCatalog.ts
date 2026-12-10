@@ -1,4 +1,5 @@
 import { INGREDIENT_NAMES, TOWN_A, TOWN_B, TOWN_C, TOWN_NAMES } from './alchemy';
+import { DRAGONFLY_MAX_FLY_HEIGHT } from './physics';
 import type {
   DeliveryOrder,
   IngredientId,
@@ -9,6 +10,8 @@ import type {
 } from './types';
 
 export const MAX_OIL_FLASKS = 2;
+export const MAX_CABIN_OIL_CHARGES = 10;
+export const OIL_BARREL_CARGO_COST = 55;
 export const MAX_UPGRADE_LEVEL = 3;
 
 export interface ShopPurchaseContext {
@@ -16,6 +19,7 @@ export interface ShopPurchaseContext {
   maxOilFlasks?: number;
   ingredientsCount?: number;
   maxIngredients?: number;
+  carryingPurchasedOilBarrel?: boolean;
 }
 
 export interface ShopItemOffer {
@@ -104,6 +108,17 @@ function rareIngredientStatusLabel(ctx?: ShopPurchaseContext): string {
   return 'Raro exclusivo';
 }
 
+const OIL_BARREL_CARGO_OFFER: ShopItemOffer = {
+  id: 'oil_barrel_cargo',
+  name: 'Barril de Óleo',
+  cost: OIL_BARREL_CARGO_COST,
+  effectText:
+    'Leve na libélula até a cabana para reabastecer o Barril Solar para 10/10 cargas',
+  isAvailable: (_u, _c, ctx) => !ctx?.carryingPurchasedOilBarrel,
+  statusLabel: (_u, _c, ctx) =>
+    ctx?.carryingPurchasedOilBarrel ? 'Já carregando 1 barril' : 'Reabastece 10/10 na cabana',
+};
+
 export const SHOP_CATALOG: Record<ShopId, ShopDefinition> = {
   lantern_atelier: {
     id: 'lantern_atelier',
@@ -136,6 +151,7 @@ export const SHOP_CATALOG: Record<ShopId, ShopDefinition> = {
         isAvailable: (_u, _c, ctx) => isOilSlotAvailable(ctx),
         statusLabel: (_u, _c, ctx) => oilSlotStatusLabel(ctx),
       },
+      OIL_BARREL_CARGO_OFFER,
       {
         id: 'rare_esporo_dourado',
         name: INGREDIENT_NAMES.esporo_dourado,
@@ -211,6 +227,7 @@ export const SHOP_CATALOG: Record<ShopId, ShopDefinition> = {
         isAvailable: (_u, _c, ctx) => isOilSlotAvailable(ctx),
         statusLabel: (_u, _c, ctx) => oilSlotStatusLabel(ctx),
       },
+      OIL_BARREL_CARGO_OFFER,
       {
         id: 'rare_lagrima_espelho',
         name: INGREDIENT_NAMES.lagrima_espelho,
@@ -283,6 +300,7 @@ export const SHOP_CATALOG: Record<ShopId, ShopDefinition> = {
         isAvailable: (_u, _c, ctx) => isOilSlotAvailable(ctx),
         statusLabel: (_u, _c, ctx) => oilSlotStatusLabel(ctx),
       },
+      OIL_BARREL_CARGO_OFFER,
       {
         id: 'rare_seiva_salgueiro',
         name: INGREDIENT_NAMES.seiva_salgueiro,
@@ -406,7 +424,7 @@ export function getDragonflyFlightModifiers(upgrades: PlayerUpgrades): {
     speedMult: 1 + upgrades.dragonflySpeedLevel * 0.25,
     agilityMult: 1 + upgrades.dragonflyAgilityLevel * 0.3,
     takeoffBoost: 1 + upgrades.dragonflyAgilityLevel * 0.35,
-    maxAltitude: 26 + upgrades.dragonflySpeedLevel * 6,
+    maxAltitude: DRAGONFLY_MAX_FLY_HEIGHT,
     flightOilEfficiencyMult: Math.max(0.55, 1 - upgrades.dragonflySpeedLevel * 0.15),
   };
 }
@@ -421,6 +439,7 @@ export interface PurchaseResult {
   immediateOilFill: number;
   ingredientGain: { id: IngredientId; amount: number } | null;
   healthGain: number;
+  purchasedOilBarrel: boolean;
 }
 
 export function purchaseShopOffer(
@@ -441,6 +460,7 @@ export function purchaseShopOffer(
     immediateOilFill: 0,
     ingredientGain: null as { id: IngredientId; amount: number } | null,
     healthGain: 0,
+    purchasedOilBarrel: false,
   };
 
   if (!shop || !offer) {
@@ -455,10 +475,13 @@ export function purchaseShopOffer(
       offerId === 'atelier_oil_refill' ||
       offerId === 'mirror_oil_refill' ||
       offerId === 'willow_oil_refill';
+    const isBarrelOffer = offerId === 'oil_barrel_cargo';
     const isRareOffer = offerId.startsWith('rare_');
     return {
       ok: false,
-      message: isOilOffer
+      message: isBarrelOffer
+        ? 'Você já está transportando um Barril de Óleo até a cabana.'
+        : isOilOffer
         ? `Limite máximo de Óleo de Lampião atingido (${ctx?.oilFlasks ?? MAX_OIL_FLASKS}/${ctx?.maxOilFlasks ?? MAX_OIL_FLASKS}).`
         : isRareOffer
         ? `Mochila de ingredientes cheia (${ctx?.ingredientsCount ?? 0}/${ctx?.maxIngredients ?? 18}).`
@@ -480,6 +503,7 @@ export function purchaseShopOffer(
   let immediateOilFill = 0;
   let ingredientGain: { id: IngredientId; amount: number } | null = null;
   let healthGain = 0;
+  let purchasedOilBarrel = false;
 
   switch (offerId) {
     case 'lantern_capacity':
@@ -491,6 +515,9 @@ export function purchaseShopOffer(
     case 'willow_oil_refill':
       oilFlasksGain = 1;
       immediateOilFill = 35;
+      break;
+    case 'oil_barrel_cargo':
+      purchasedOilBarrel = true;
       break;
     case 'bag_expansion':
       nextUpgrades.bagLevel = Math.min(MAX_UPGRADE_LEVEL, nextUpgrades.bagLevel + 1);
@@ -540,7 +567,9 @@ export function purchaseShopOffer(
 
   return {
     ok: true,
-    message: `${offer.name} adquirido!`,
+    message: purchasedOilBarrel
+      ? 'Barril de Óleo carregado na libélula! Leve até o barril da cabana.'
+      : `${offer.name} adquirido!`,
     barkCoins: barkCoins - offer.cost,
     upgrades: nextUpgrades,
     consumables: nextConsumables,
@@ -548,6 +577,7 @@ export function purchaseShopOffer(
     immediateOilFill,
     ingredientGain,
     healthGain,
+    purchasedOilBarrel,
   };
 }
 

@@ -24,6 +24,13 @@ import {
 } from './physics';
 import type { Ps1MaterialSet } from './ps1Materials';
 import {
+  drawPixelSprite,
+  HEAL_TONIC_SPRITE,
+  INGREDIENT_SPRITES,
+  POTION_SPRITES,
+} from './ingredientSprites';
+import { createPotionModelKit } from './potionModels';
+import {
   distanceToAnyRoad,
   MIRROR_PUDDLES,
   NARROW_BRIDGES,
@@ -44,7 +51,6 @@ import type {
   InteractableInfo,
   PlantIngredientId,
   PotionId,
-  PotionInventory,
   TownId,
 } from './types';
 
@@ -97,6 +103,7 @@ export interface WorldRefs {
   dragonflyWings: THREE.Mesh[];
   dragonflyRestPos: THREE.Vector3;
   dragonflyParcelGroup: THREE.Group;
+  dragonflyOilBarrelGroup: THREE.Group;
   updateDragonflyParcelTexture: (townName: string, potionName: string, reinforced?: boolean) => void;
   dragonflyReinAnchorL: THREE.Object3D;
   dragonflyReinAnchorR: THREE.Object3D;
@@ -109,8 +116,26 @@ export interface WorldRefs {
   signposts: CrossroadsSignpost[];
   crossroadsMistMesh: THREE.Mesh;
   cauldronBrew: THREE.Mesh;
+  syncCauldronVisual: (
+    brewHex: number,
+    emissiveHex: number,
+    state: 'empty' | 'brewing' | 'ready' | 'spoiled',
+    count: number
+  ) => void;
+  spawnCauldronSplash: (colorHex: number, isReady: boolean) => void;
+  updateCauldronParticles: (
+    dt: number,
+    state: 'empty' | 'brewing' | 'ready' | 'spoiled',
+    glowHex?: number
+  ) => void;
+  syncPackingCrate: (potionId: PotionId | null, sealedVisual: boolean) => void;
   oilLevelMesh: THREE.Mesh;
-  syncPotionShelf: (shelfPotions: PotionInventory) => void;
+  syncPotionShelf: (shelfSlots: (PotionId | null)[], highlightedSlot?: number | null) => void;
+  getNearestFreeShelfSlotForHit: (
+    hitPointWorld: THREE.Vector3,
+    shelfSlots: (PotionId | null)[],
+    preferredTier?: number
+  ) => number | null;
   starsPoints: THREE.Points;
   firefliesPoints: THREE.Points;
   firefliesUniforms: {
@@ -442,28 +467,289 @@ export function buildWorld(mats: Ps1MaterialSet): WorldRefs {
     radius: 3.4,
   });
 
-  // Interior Prop B: Caldeirão (Alchemy Cauldron Workbench)
+  // Shared potion & empty flask kit for cabin stations
+  const potionKit = createPotionModelKit(mats.uniforms);
+
+  // Interior Prop B: Cartaz de Receitas na Parede (pixelado rústico acima do caldeirão)
+  const posterCanvas = document.createElement('canvas');
+  posterCanvas.width = 160;
+  posterCanvas.height = 112;
+  const pCtx = posterCanvas.getContext('2d')!;
+  pCtx.imageSmoothingEnabled = false;
+  // Wood frame & warm aged parchment
+  pCtx.fillStyle = '#4f321e';
+  pCtx.fillRect(0, 0, 160, 112);
+  pCtx.fillStyle = '#e5d4af';
+  pCtx.fillRect(4, 4, 152, 104);
+  pCtx.strokeStyle = '#9d8258';
+  pCtx.lineWidth = 2;
+  pCtx.strokeRect(6, 6, 148, 100);
+  // Corner tacks
+  pCtx.fillStyle = '#6b221a';
+  pCtx.fillRect(8, 8, 3, 3);
+  pCtx.fillRect(149, 8, 3, 3);
+  // Header
+  pCtx.fillStyle = '#3c2516';
+  pCtx.font = 'bold 8px monospace';
+  pCtx.fillText('RECEITAS DO CALDEIRAO', 16, 16);
+  pCtx.fillStyle = '#8b6f47';
+  pCtx.fillRect(12, 19, 136, 1);
+
+  const drawPlus = (px: number, py: number) => {
+    pCtx.fillStyle = '#472c1b';
+    pCtx.fillRect(px + 2, py, 2, 6);
+    pCtx.fillRect(px, py + 2, 6, 2);
+  };
+  const drawArrow = (ax: number, ay: number) => {
+    pCtx.fillStyle = '#5c2d1e';
+    pCtx.fillRect(ax, ay + 2, 6, 2);
+    pCtx.fillRect(ax + 4, ay, 2, 6);
+    pCtx.fillRect(ax + 6, ay + 1, 2, 4);
+  };
+
+  const posterRows: Array<{
+    ingA: keyof typeof INGREDIENT_SPRITES;
+    ingB: keyof typeof INGREDIENT_SPRITES;
+    resSprite: typeof POTION_SPRITES.elixir_orvalho;
+    label: string;
+  }> = [
+    {
+      ingA: 'flor_orvalho',
+      ingB: 'cogumelo_vidro',
+      resSprite: POTION_SPRITES.elixir_orvalho,
+      label: 'ORVALHO',
+    },
+    {
+      ingA: 'cogumelo_vidro',
+      ingB: 'folha_cinza',
+      resSprite: POTION_SPRITES.tonico_nevoa,
+      label: 'NEVOA',
+    },
+    {
+      ingA: 'flor_orvalho',
+      ingB: 'folha_cinza',
+      resSprite: POTION_SPRITES.essencia_cinzas,
+      label: 'CINZAS',
+    },
+    {
+      ingA: 'oleo_luminoso',
+      ingB: 'resina',
+      resSprite: INGREDIENT_SPRITES.oleo_luminoso,
+      label: 'OLEO',
+    },
+    {
+      ingA: 'resina',
+      ingB: 'flor_orvalho',
+      resSprite: HEAL_TONIC_SPRITE,
+      label: 'CURA [Q]',
+    },
+  ];
+  posterRows.forEach((row, idx) => {
+    const ry = 22 + idx * 17;
+    drawPixelSprite(pCtx, INGREDIENT_SPRITES[row.ingA], 10, ry, 1);
+    drawPlus(29, ry + 5);
+    drawPixelSprite(pCtx, INGREDIENT_SPRITES[row.ingB], 38, ry, 1);
+    drawArrow(57, ry + 5);
+    drawPixelSprite(pCtx, row.resSprite, 69, ry, 1);
+    pCtx.fillStyle = '#332014';
+    pCtx.font = 'bold 8px monospace';
+    pCtx.fillText(row.label, 90, ry + 11);
+  });
+
+  const posterTex = new THREE.CanvasTexture(posterCanvas);
+  posterTex.minFilter = THREE.NearestFilter;
+  posterTex.magFilter = THREE.NearestFilter;
+  posterTex.generateMipmaps = false;
+  posterTex.colorSpace = THREE.SRGBColorSpace;
+  textures.push(posterTex);
+
+  const posterMesh = new THREE.Mesh(
+    trackGeo(new THREE.BoxGeometry(1.66, 1.16, 0.06)),
+    mats.makeMat({ map: posterTex }, { affineScale: 0.35 })
+  );
+  posterMesh.position.set(-2.22, 2.08, -3.26);
+  cabinGroup.add(posterMesh);
+
+  // Interior Prop B2: Caldeirão 3D (Alchemy Cauldron Workbench + Splash/Steam Particles)
   const cauldronGroup = new THREE.Group();
-  const benchTable = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(1.6, 0.85, 1.0)), mats.cabinWallMat);
-  benchTable.position.set(-2.3, 0.62, -2.35);
+  const benchTable = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(1.78, 0.85, 1.04)), mats.cabinWallMat);
+  benchTable.position.set(-2.26, 0.62, -2.35);
   cauldronGroup.add(benchTable);
 
   const cauldronBase = new THREE.Mesh(trackGeo(new THREE.CylinderGeometry(0.4, 0.3, 0.52, 8)), mats.stoneMat);
-  cauldronBase.position.set(-2.3, 1.3, -2.35);
+  cauldronBase.position.set(-2.62, 1.3, -2.35);
   cauldronGroup.add(cauldronBase);
 
   const brewMat = mats.makeMat({
-    color: 0x4df59c,
-    emissive: 0x1fc472,
-    emissiveIntensity: 1.45,
+    color: 0x3b2c22,
+    emissive: 0x16110e,
+    emissiveIntensity: 0.25,
   });
   const cauldronBrew = new THREE.Mesh(trackGeo(new THREE.CylinderGeometry(0.32, 0.32, 0.08, 8)), brewMat);
-  cauldronBrew.position.set(-2.3, 1.54, -2.35);
+  cauldronBrew.position.set(-2.62, 1.46, -2.35);
+  cauldronBrew.scale.set(0.92, 0.65, 0.92);
   cauldronGroup.add(cauldronBrew);
 
-  const cauldronProxy = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(2.0, 1.8, 1.6)), hitProxyMat);
-  cauldronProxy.position.set(-2.3, 1.0, -2.35);
+  const cauldronProxy = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(1.06, 1.72, 1.28)), hitProxyMat);
+  cauldronProxy.position.set(-2.62, 1.0, -2.35);
   cauldronGroup.add(cauldronProxy);
+
+  // Cauldron particle system (splash + bubbles + magical sparks)
+  const CAULDRON_PARTICLES = 28;
+  const cParticlePos = new Float32Array(CAULDRON_PARTICLES * 3);
+  const cParticleCol = new Float32Array(CAULDRON_PARTICLES * 3);
+  const cParticleVel = Array.from({ length: CAULDRON_PARTICLES }, () => new THREE.Vector3());
+  const cParticleLife = new Float32Array(CAULDRON_PARTICLES);
+  const cParticleMaxLife = new Float32Array(CAULDRON_PARTICLES).fill(1);
+  for (let i = 0; i < CAULDRON_PARTICLES; i++) {
+    cParticlePos[i * 3 + 1] = -999;
+  }
+  const cParticleGeo = trackGeo(new THREE.BufferGeometry());
+  cParticleGeo.setAttribute('position', new THREE.BufferAttribute(cParticlePos, 3));
+  cParticleGeo.setAttribute('color', new THREE.BufferAttribute(cParticleCol, 3));
+
+  const cSparkCanvas = document.createElement('canvas');
+  cSparkCanvas.width = 8;
+  cSparkCanvas.height = 8;
+  const csCtx = cSparkCanvas.getContext('2d')!;
+  csCtx.fillStyle = '#ffffff';
+  csCtx.fillRect(2, 1, 4, 6);
+  csCtx.fillRect(1, 2, 6, 4);
+  const cSparkTex = new THREE.CanvasTexture(cSparkCanvas);
+  cSparkTex.minFilter = THREE.NearestFilter;
+  cSparkTex.magFilter = THREE.NearestFilter;
+  textures.push(cSparkTex);
+
+  const cParticleMat = trackMat(
+    new THREE.PointsMaterial({
+      size: 0.085,
+      map: cSparkTex,
+      vertexColors: true,
+      transparent: true,
+      alphaTest: 0.35,
+      depthWrite: false,
+      sizeAttenuation: true,
+    })
+  );
+  const cauldronParticles = new THREE.Points(cParticleGeo, cParticleMat);
+  cauldronParticles.frustumCulled = false;
+  cauldronGroup.add(cauldronParticles);
+
+  let ambientParticleTimer = 0;
+  const tmpColor = new THREE.Color();
+
+  const spawnCauldronParticleSlot = (
+    idx: number,
+    vx: number,
+    vy: number,
+    vz: number,
+    life: number,
+    colorHex: number
+  ) => {
+    const angle = Math.random() * Math.PI * 2;
+    const rad = Math.random() * 0.2;
+    cParticlePos[idx * 3] = -2.62 + Math.cos(angle) * rad;
+    cParticlePos[idx * 3 + 1] = 1.56;
+    cParticlePos[idx * 3 + 2] = -2.35 + Math.sin(angle) * rad;
+    cParticleVel[idx].set(vx, vy, vz);
+    cParticleLife[idx] = life;
+    cParticleMaxLife[idx] = life;
+    tmpColor.setHex(colorHex);
+    cParticleCol[idx * 3] = tmpColor.r;
+    cParticleCol[idx * 3 + 1] = tmpColor.g;
+    cParticleCol[idx * 3 + 2] = tmpColor.b;
+  };
+
+  const spawnCauldronSplash = (colorHex: number, isReady: boolean) => {
+    let spawned = 0;
+    for (let i = 0; i < CAULDRON_PARTICLES && spawned < 12; i++) {
+      if (cParticleLife[i] <= 0 || spawned < 6) {
+        const angle = Math.random() * Math.PI * 2;
+        const speedHoriz = (isReady ? 0.65 : 0.45) + Math.random() * 0.45;
+        spawnCauldronParticleSlot(
+          i,
+          Math.cos(angle) * speedHoriz,
+          (isReady ? 1.35 : 0.95) + Math.random() * 0.65,
+          Math.sin(angle) * speedHoriz,
+          0.55 + Math.random() * 0.4,
+          isReady && spawned % 2 === 0 ? 0xfff2a6 : colorHex
+        );
+        spawned++;
+      }
+    }
+    cParticleGeo.attributes.position.needsUpdate = true;
+    cParticleGeo.attributes.color.needsUpdate = true;
+  };
+
+  const updateCauldronParticles = (
+    dt: number,
+    state: 'empty' | 'brewing' | 'ready' | 'spoiled',
+    glowHex = 0x7df5b0
+  ) => {
+    if (state !== 'empty') {
+      ambientParticleTimer += dt;
+      const interval = state === 'ready' ? 0.1 : 0.24;
+      if (ambientParticleTimer >= interval) {
+        ambientParticleTimer = 0;
+        for (let i = 0; i < CAULDRON_PARTICLES; i++) {
+          if (cParticleLife[i] <= 0) {
+            const pColor =
+              state === 'ready'
+                ? Math.random() > 0.45
+                  ? glowHex
+                  : 0xfff1a8
+                : state === 'spoiled'
+                  ? 0x73805c
+                  : glowHex;
+            spawnCauldronParticleSlot(
+              i,
+              (Math.random() - 0.5) * 0.16,
+              state === 'ready' ? 0.62 + Math.random() * 0.35 : 0.32 + Math.random() * 0.22,
+              (Math.random() - 0.5) * 0.16,
+              state === 'ready' ? 0.75 : 0.55,
+              pColor
+            );
+            break;
+          }
+        }
+      }
+    }
+
+    let dirty = false;
+    for (let i = 0; i < CAULDRON_PARTICLES; i++) {
+      if (cParticleLife[i] > 0) {
+        cParticleLife[i] -= dt;
+        if (cParticleLife[i] <= 0) {
+          cParticlePos[i * 3 + 1] = -999;
+        } else {
+          cParticleVel[i].y -= dt * 1.15;
+          cParticlePos[i * 3] += cParticleVel[i].x * dt;
+          cParticlePos[i * 3 + 1] += cParticleVel[i].y * dt;
+          cParticlePos[i * 3 + 2] += cParticleVel[i].z * dt;
+        }
+        dirty = true;
+      }
+    }
+    if (dirty) {
+      cParticleGeo.attributes.position.needsUpdate = true;
+      cParticleGeo.attributes.color.needsUpdate = true;
+    }
+  };
+
+  const syncCauldronVisual = (
+    brewHex: number,
+    emissiveHex: number,
+    state: 'empty' | 'brewing' | 'ready' | 'spoiled',
+    count: number
+  ) => {
+    brewMat.color.setHex(brewHex);
+    brewMat.emissive.setHex(emissiveHex);
+    brewMat.emissiveIntensity =
+      state === 'ready' ? 1.75 : state === 'brewing' ? 0.95 : state === 'spoiled' ? 0.4 : 0.2;
+    const fillScale = state === 'empty' ? 0.72 : 0.92 + Math.min(3, count) * 0.04;
+    cauldronBrew.scale.set(fillScale, state === 'empty' ? 0.5 : 1.0, fillScale);
+    cauldronBrew.position.y = state === 'empty' ? 1.44 : 1.52 + Math.min(3, count) * 0.015;
+  };
 
   tagInteractable(cauldronGroup, 'cauldron');
   cabinGroup.add(cauldronGroup);
@@ -472,14 +758,75 @@ export function buildWorld(mats: Ps1MaterialSet): WorldRefs {
     id: 'cauldron',
     kind: 'cauldron',
     label: 'Caldeirão do Alquimista',
-    hint: '[E] Misturar Ingredientes e Preparar Poções',
-    x: -2.3,
+    hint: 'Equipe um ingrediente [1] e aperte [E] para misturar',
+    x: -2.62,
     y: baseY + 1.2,
     z: -2.35,
     radius: 3.2,
   });
 
-  // Interior Prop C: Barril de Óleo Solar
+  // Interior Prop B3: Cesto de Frascos Vazios 3D (Infinitos)
+  const basketGroup = new THREE.Group();
+  basketGroup.position.set(-1.74, 1.05, -2.26);
+  const basketStrawMat = mats.makeMat({ color: 0xba8f4a, map: mats.cabinWallMat.map });
+  const basketDarkMat = mats.makeMat({ color: 0x7c5726 });
+  const basketBottom = new THREE.Mesh(
+    trackGeo(new THREE.CylinderGeometry(0.24, 0.2, 0.05, 8)),
+    basketDarkMat
+  );
+  basketBottom.position.y = 0.025;
+  basketGroup.add(basketBottom);
+
+  const basketSideGeo = trackGeo(new THREE.BoxGeometry(0.16, 0.22, 0.035));
+  for (let s = 0; s < 8; s++) {
+    const a = (s / 8) * Math.PI * 2;
+    const wall = new THREE.Mesh(basketSideGeo, basketStrawMat);
+    wall.position.set(Math.sin(a) * 0.23, 0.13, Math.cos(a) * 0.23);
+    wall.rotation.y = a;
+    wall.rotation.x = 0.14;
+    basketGroup.add(wall);
+  }
+  const basketRim = new THREE.Mesh(
+    trackGeo(new THREE.TorusGeometry(0.245, 0.024, 5, 10)),
+    basketDarkMat
+  );
+  basketRim.rotation.x = Math.PI / 2;
+  basketRim.position.y = 0.23;
+  basketGroup.add(basketRim);
+
+  const flaskOffsets: Array<[number, number, number, number, number]> = [
+    [-0.08, 0.06, -0.05, 0.25, -0.2],
+    [0.08, 0.06, -0.04, -0.22, 0.26],
+    [0.0, 0.08, 0.06, 0.35, 0.1],
+    [-0.06, 0.11, 0.05, -0.45, -0.25],
+    [0.07, 0.1, 0.05, 0.2, 0.42],
+  ];
+  for (const [fx, fy, fz, rx, rz] of flaskOffsets) {
+    const flask = potionKit.createEmptyFlaskMesh({ scale: 0.7 }).group;
+    flask.position.set(fx, fy, fz);
+    flask.rotation.set(rx, Math.random() * 2, rz);
+    basketGroup.add(flask);
+  }
+
+  const basketProxy = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(0.64, 0.65, 0.64)), hitProxyMat);
+  basketProxy.position.y = 0.24;
+  basketGroup.add(basketProxy);
+
+  tagInteractable(basketGroup, 'empty_flask_basket');
+  cabinGroup.add(basketGroup);
+  interactableTargets.push(basketGroup);
+  interactables.push({
+    id: 'empty_flask_basket',
+    kind: 'empty_flask_basket',
+    label: 'Cesto de Frascos Vazios',
+    hint: '[E] Pegar Frasco Vazio',
+    x: -1.74,
+    y: baseY + 1.2,
+    z: -2.26,
+    radius: 3.1,
+  });
+
+  // Interior Prop C: Barril de Óleo Solar (10 cargas)
   const oilGroup = new THREE.Group();
   const oilStand = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(1.3, 0.5, 1.0)), mats.stoneMat);
   oilStand.position.set(2.35, 0.44, -2.35);
@@ -510,7 +857,7 @@ export function buildWorld(mats: Ps1MaterialSet): WorldRefs {
     id: 'oil_barrel',
     kind: 'oil_barrel',
     label: 'Barril de Óleo Solar',
-    hint: '[E] Reabastecer Óleo do Lampião',
+    hint: '[E] Encher Lampião / Pegar Óleo (10/10 cargas)',
     x: 2.35,
     y: baseY + 1.0,
     z: -2.35,
@@ -551,7 +898,7 @@ export function buildWorld(mats: Ps1MaterialSet): WorldRefs {
     radius: 3.0,
   });
 
-  // Interior Prop E: Estação de Embalagem (Bancada com caixas, palha, barbante e cera)
+  // Interior Prop E: Mesa de Embalagem 3D (caixa aberta interativa com palha, frasco interno e tampa/lacre)
   const packGroup = new THREE.Group();
   const packBench = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(1.35, 0.86, 1.75)), mats.cabinWallMat);
   packBench.position.set(2.45, 0.62, 1.3);
@@ -562,28 +909,67 @@ export function buildWorld(mats: Ps1MaterialSet): WorldRefs {
   const twineMat = mats.makeMat({ color: 0xc9b48d });
   const waxMat = mats.makeMat({ color: 0xb82c3a, emissive: 0x5c1018, emissiveIntensity: 0.45 });
 
-  const openCrate = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(0.48, 0.34, 0.48)), boxMat);
-  openCrate.position.set(2.38, 1.22, 0.95);
-  packGroup.add(openCrate);
+  // Hollow open crate on bench at (2.38, 1.05, 1.05)
+  const crateBase = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(0.48, 0.04, 0.48)), boxMat);
+  crateBase.position.set(2.38, 1.07, 1.05);
+  packGroup.add(crateBase);
 
-  const strawBed = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(0.4, 0.14, 0.4)), strawMat);
-  strawBed.position.set(2.38, 1.38, 0.95);
+  const strawBed = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(0.38, 0.045, 0.38)), strawMat);
+  strawBed.position.set(2.38, 1.11, 1.05);
   packGroup.add(strawBed);
 
-  const sealedBox = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(0.42, 0.32, 0.42)), boxMat);
-  sealedBox.position.set(2.5, 1.21, 1.62);
-  sealedBox.rotation.y = 0.22;
-  packGroup.add(sealedBox);
+  const crateWallNSGeo = trackGeo(new THREE.BoxGeometry(0.48, 0.28, 0.045));
+  const crateWallEWGeo = trackGeo(new THREE.BoxGeometry(0.045, 0.28, 0.39));
+  const wallN = new THREE.Mesh(crateWallNSGeo, boxMat);
+  wallN.position.set(2.38, 1.21, 0.8325);
+  const wallS = new THREE.Mesh(crateWallNSGeo, boxMat);
+  wallS.position.set(2.38, 1.21, 1.2675);
+  const wallW = new THREE.Mesh(crateWallEWGeo, boxMat);
+  wallW.position.set(2.1625, 1.21, 1.05);
+  const wallE = new THREE.Mesh(crateWallEWGeo, boxMat);
+  wallE.position.set(2.5975, 1.21, 1.05);
+  packGroup.add(wallN, wallS, wallW, wallE);
 
-  const waxSeal = new THREE.Mesh(trackGeo(new THREE.CylinderGeometry(0.08, 0.08, 0.04, 6)), waxMat);
-  waxSeal.position.set(2.5, 1.38, 1.62);
-  packGroup.add(waxSeal);
+  // Inner bottle slots inside the open crate
+  const cratePotionMeshes: Record<PotionId, THREE.Group> = {
+    elixir_orvalho: potionKit.createBottleMesh('elixir_orvalho', { scale: 0.96 }).group,
+    tonico_nevoa: potionKit.createBottleMesh('tonico_nevoa', { scale: 0.96 }).group,
+    essencia_cinzas: potionKit.createBottleMesh('essencia_cinzas', { scale: 0.96 }).group,
+  };
+  for (const pid of ['elixir_orvalho', 'tonico_nevoa', 'essencia_cinzas'] as PotionId[]) {
+    cratePotionMeshes[pid].position.set(2.38, 1.13, 1.05);
+    cratePotionMeshes[pid].visible = false;
+    packGroup.add(cratePotionMeshes[pid]);
+  }
+
+  // Sealed lid + twine + wax overlay shown briefly when sealing
+  const crateSealedOverlay = new THREE.Group();
+  crateSealedOverlay.position.set(2.38, 1.36, 1.05);
+  crateSealedOverlay.visible = false;
+  const crateLid = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(0.5, 0.045, 0.5)), boxMat);
+  const lidTwineX = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(0.52, 0.06, 0.045)), twineMat);
+  const lidTwineZ = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(0.045, 0.06, 0.52)), twineMat);
+  const lidWax = new THREE.Mesh(trackGeo(new THREE.CylinderGeometry(0.065, 0.072, 0.025, 6)), waxMat);
+  lidWax.position.set(0.09, 0.032, -0.09);
+  crateSealedOverlay.add(crateLid, lidTwineX, lidTwineZ, lidWax);
+  packGroup.add(crateSealedOverlay);
+
+  const syncPackingCrate = (potionId: PotionId | null, sealedVisual: boolean) => {
+    for (const pid of ['elixir_orvalho', 'tonico_nevoa', 'essencia_cinzas'] as PotionId[]) {
+      cratePotionMeshes[pid].visible = !sealedVisual && pid === potionId;
+    }
+    crateSealedOverlay.visible = sealedVisual;
+  };
 
   const twineSpool = new THREE.Mesh(trackGeo(new THREE.CylinderGeometry(0.09, 0.09, 0.18, 6)), twineMat);
-  twineSpool.position.set(2.1, 1.14, 1.48);
+  twineSpool.position.set(2.12, 1.14, 1.72);
   packGroup.add(twineSpool);
 
-  const packProxy = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(1.65, 1.7, 2.0)), hitProxyMat);
+  const waxBlock = new THREE.Mesh(trackGeo(new THREE.CylinderGeometry(0.075, 0.08, 0.06, 6)), waxMat);
+  waxBlock.position.set(2.58, 1.08, 1.78);
+  packGroup.add(waxBlock);
+
+  const packProxy = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(1.55, 1.65, 1.9)), hitProxyMat);
   packProxy.position.set(2.45, 1.0, 1.3);
   packGroup.add(packProxy);
 
@@ -594,29 +980,38 @@ export function buildWorld(mats: Ps1MaterialSet): WorldRefs {
     id: 'packing_station',
     kind: 'packing_station',
     label: 'Estação de Embalagem',
-    hint: '[E] Embalar Poção com Palha, Barbante e Cera',
+    hint: 'Segure uma poção [1] e aperte [E] para colocar na caixa',
     x: 2.45,
     y: baseY + 1.1,
     z: 1.3,
     radius: 3.3,
   });
 
-  // Interior Prop F: Estante de Poções (rustic dark-wood bookcase near cauldron with dynamic 3D pixel bottles)
+  // Interior Prop F: Estante de Poções (diegetic 3D bookcase with 15 individual slot colliders & distinct bottle models)
   const shelfGroup = new THREE.Group();
   shelfGroup.position.set(-2.95, 0.2, -0.65);
   shelfGroup.rotation.y = Math.PI / 2;
+
+  const shelfFrameTag = (obj: THREE.Object3D, tierIdx?: number) => {
+    obj.userData.interactableId = 'potion_shelf_frame';
+    if (tierIdx !== undefined) {
+      obj.userData.shelfTier = tierIdx;
+    }
+  };
 
   const shelfBack = new THREE.Mesh(
     trackGeo(new THREE.BoxGeometry(1.3, 1.84, 0.07)),
     mats.barkMat
   );
   shelfBack.position.set(0, 0.94, -0.2);
+  shelfFrameTag(shelfBack);
   shelfGroup.add(shelfBack);
 
   const shelfPostGeo = trackGeo(new THREE.BoxGeometry(0.09, 1.88, 0.46));
   for (const sx of [-0.62, 0.62]) {
     const post = new THREE.Mesh(shelfPostGeo, mats.cabinWallMat);
     post.position.set(sx, 0.94, 0);
+    shelfFrameTag(post);
     shelfGroup.add(post);
   }
 
@@ -625,6 +1020,7 @@ export function buildWorld(mats: Ps1MaterialSet): WorldRefs {
     mats.cabinWallMat
   );
   shelfTop.position.set(0, 1.88, 0);
+  shelfFrameTag(shelfTop);
   shelfGroup.add(shelfTop);
 
   const shelfBase = new THREE.Mesh(
@@ -632,149 +1028,140 @@ export function buildWorld(mats: Ps1MaterialSet): WorldRefs {
     mats.cabinWallMat
   );
   shelfBase.position.set(0, 0.07, 0);
+  shelfFrameTag(shelfBase);
   shelfGroup.add(shelfBase);
 
   const plankGeo = trackGeo(new THREE.BoxGeometry(1.22, 0.06, 0.42));
   const tierYs = [1.4, 0.94, 0.48];
-  for (const ty of tierYs) {
+  tierYs.forEach((ty, tierIdx) => {
     const plank = new THREE.Mesh(plankGeo, mats.cabinWallMat);
     plank.position.set(0, ty, 0);
+    shelfFrameTag(plank, tierIdx);
     shelfGroup.add(plank);
+  });
+
+  const slotColliderGeo = trackGeo(new THREE.BoxGeometry(0.2, 0.34, 0.3));
+  const potionIds: PotionId[] = ['elixir_orvalho', 'tonico_nevoa', 'essencia_cinzas'];
+
+  interface ShelfSlotVisual {
+    slotIndex: number;
+    tierIdx: number;
+    localX: number;
+    baseY: number;
+    localZ: number;
+    anchor: THREE.Group;
+    collider: THREE.Mesh;
+    variants: Record<
+      PotionId,
+      {
+        group: THREE.Group;
+        setHighlighted: (highlighted: boolean) => void;
+      }
+    >;
   }
 
-  const makeBottlePixelTex = (liquidHex: string, rimHex: string) => {
-    const cv = document.createElement('canvas');
-    cv.width = 12;
-    cv.height = 16;
-    const ctx = cv.getContext('2d')!;
-    ctx.fillStyle = '#241811';
-    ctx.fillRect(0, 0, 12, 16);
-    // Cork & neck
-    ctx.fillStyle = '#8c5a2b';
-    ctx.fillRect(4, 0, 4, 3);
-    ctx.fillStyle = '#d7eef7';
-    ctx.fillRect(3, 3, 6, 3);
-    // Glass outline + glowing potion liquid
-    ctx.fillStyle = '#d7eef7';
-    ctx.fillRect(1, 6, 10, 9);
-    ctx.fillStyle = liquidHex;
-    ctx.fillRect(2, 7, 8, 7);
-    ctx.fillStyle = rimHex;
-    ctx.fillRect(3, 8, 2, 4);
-    ctx.fillStyle = '#18100a';
-    ctx.fillRect(2, 14, 8, 2);
-    const tex = new THREE.CanvasTexture(cv);
-    tex.minFilter = THREE.NearestFilter;
-    tex.magFilter = THREE.NearestFilter;
-    tex.generateMipmaps = false;
-    tex.colorSpace = THREE.SRGBColorSpace;
-    textures.push(tex);
-    return tex;
-  };
+  const shelfSlotVisuals: ShelfSlotVisual[] = [];
 
-  const bottleGeo = trackGeo(new THREE.BoxGeometry(0.14, 0.22, 0.14));
-  const neckGeo = trackGeo(new THREE.BoxGeometry(0.07, 0.06, 0.07));
-  const corkGeo = trackGeo(new THREE.BoxGeometry(0.06, 0.04, 0.06));
-  const corkMat = mats.makeMat({ color: 0x9e6a3b });
+  for (let tierIdx = 0; tierIdx < tierYs.length; tierIdx++) {
+    const shelfY = tierYs[tierIdx] + 0.03;
+    for (let col = 0; col < 5; col++) {
+      const slotIndex = tierIdx * 5 + col;
+      const xPos = -0.44 + col * 0.22;
+      const zPos = col % 2 === 0 ? 0.04 : -0.02;
+      const slotInteractId = `potion_shelf_slot_${slotIndex}`;
 
-  const shelfBottleSpecs: Array<{
-    potionId: PotionId;
-    shelfY: number;
-    color: number;
-    emissive: number;
-    texHex: string;
-    rimHex: string;
-  }> = [
-    {
-      potionId: 'elixir_orvalho',
-      shelfY: 1.43,
-      color: 0x68d8ff,
-      emissive: 0x1e8ab8,
-      texHex: '#3baee0',
-      rimHex: '#c8f5ff',
-    },
-    {
-      potionId: 'tonico_nevoa',
-      shelfY: 0.97,
-      color: 0xb97cff,
-      emissive: 0x6934b5,
-      texHex: '#8d52d9',
-      rimHex: '#ecd9ff',
-    },
-    {
-      potionId: 'essencia_cinzas',
-      shelfY: 0.51,
-      color: 0x5ac4a3,
-      emissive: 0x1f7359,
-      texHex: '#3da888',
-      rimHex: '#d1fff0',
-    },
-  ];
+      const anchor = new THREE.Group();
+      anchor.position.set(xPos, shelfY, zPos);
+      anchor.rotation.y = (col - 2) * 0.12;
+      shelfGroup.add(anchor);
 
-  const shelfBottleSlots: Record<PotionId, THREE.Group[]> = {
-    elixir_orvalho: [],
-    tonico_nevoa: [],
-    essencia_cinzas: [],
-  };
+      const variants = {} as ShelfSlotVisual['variants'];
+      for (const pid of potionIds) {
+        const bottle = potionKit.createBottleMesh(pid, {
+          scale: 1,
+          interactableId: slotInteractId,
+          shelfSlotIndex: slotIndex,
+        });
+        bottle.group.visible = false;
+        anchor.add(bottle.group);
+        variants[pid] = bottle;
+      }
 
-  for (const spec of shelfBottleSpecs) {
-    const bTex = makeBottlePixelTex(spec.texHex, spec.rimHex);
-    const bMat = mats.makeMat({
-      map: bTex,
-      color: spec.color,
-      emissive: spec.emissive,
-      emissiveIntensity: 0.85,
-    });
-    const neckMat = mats.makeMat({ color: 0xd4ebf2 });
+      const collider = new THREE.Mesh(slotColliderGeo, hitProxyMat);
+      collider.position.set(xPos, shelfY + 0.17, 0.02);
+      collider.userData.interactableId = slotInteractId;
+      collider.userData.shelfSlotIndex = slotIndex;
+      shelfGroup.add(collider);
 
-    for (let i = 0; i < 5; i++) {
-      const bottle = new THREE.Group();
-      const xPos = -0.44 + i * 0.22;
-      const zPos = i % 2 === 0 ? 0.05 : -0.05;
-      bottle.position.set(xPos, spec.shelfY, zPos);
-      bottle.rotation.y = (i - 2) * 0.14;
-
-      const body = new THREE.Mesh(bottleGeo, bMat);
-      body.position.y = 0.11;
-      const neck = new THREE.Mesh(neckGeo, neckMat);
-      neck.position.y = 0.24;
-      const cork = new THREE.Mesh(corkGeo, corkMat);
-      cork.position.y = 0.285;
-      bottle.add(body, neck, cork);
-      bottle.visible = false;
-
-      shelfGroup.add(bottle);
-      shelfBottleSlots[spec.potionId].push(bottle);
+      shelfSlotVisuals.push({
+        slotIndex,
+        tierIdx,
+        localX: xPos,
+        baseY: shelfY,
+        localZ: zPos,
+        anchor,
+        collider,
+        variants,
+      });
     }
   }
 
-  const syncPotionShelf = (shelfPotions: PotionInventory) => {
-    for (const pid of ['elixir_orvalho', 'tonico_nevoa', 'essencia_cinzas'] as PotionId[]) {
-      const count = shelfPotions[pid] ?? 0;
-      const slots = shelfBottleSlots[pid];
-      for (let i = 0; i < slots.length; i++) {
-        slots[i].visible = count > i;
+  const syncPotionShelf = (shelfSlots: (PotionId | null)[], highlightedSlot: number | null = null) => {
+    for (let i = 0; i < shelfSlotVisuals.length; i++) {
+      const slotVis = shelfSlotVisuals[i];
+      const pid = shelfSlots[i] ?? null;
+      const isHighlighted = pid !== null && highlightedSlot === i;
+
+      for (const variantId of potionIds) {
+        const v = slotVis.variants[variantId];
+        const active = variantId === pid;
+        v.group.visible = active;
+        v.setHighlighted(active && isHighlighted);
+      }
+
+      slotVis.anchor.position.y = slotVis.baseY + (isHighlighted ? 0.015 : 0);
+      slotVis.anchor.scale.setScalar(isHighlighted ? 1.09 : 1.0);
+
+      if (pid !== null) {
+        slotVis.collider.position.set(slotVis.localX, slotVis.baseY + 0.14, slotVis.localZ);
+        slotVis.collider.scale.set(0.9, 0.85, 0.72);
+      } else {
+        slotVis.collider.position.set(slotVis.localX, slotVis.baseY + 0.18, 0.02);
+        slotVis.collider.scale.set(1.05, 1.02, 1.05);
       }
     }
   };
 
-  const shelfProxy = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(1.5, 2.0, 0.85)), hitProxyMat);
-  shelfProxy.position.set(0, 1.0, 0.1);
-  shelfGroup.add(shelfProxy);
+  const _shelfLocalHit = new THREE.Vector3();
+  const getNearestFreeShelfSlotForHit = (
+    hitPointWorld: THREE.Vector3,
+    shelfSlots: (PotionId | null)[],
+    preferredTier?: number
+  ): number | null => {
+    _shelfLocalHit.copy(hitPointWorld);
+    shelfGroup.worldToLocal(_shelfLocalHit);
 
-  tagInteractable(shelfGroup, 'potion_shelf');
+    let bestIdx: number | null = null;
+    let bestScore = Infinity;
+
+    for (let i = 0; i < shelfSlotVisuals.length; i++) {
+      if (shelfSlots[i] !== null) continue;
+      const s = shelfSlotVisuals[i];
+      const dx = s.localX - _shelfLocalHit.x;
+      const dy = s.baseY + 0.12 - _shelfLocalHit.y;
+      const tierPenalty =
+        preferredTier !== undefined && s.tierIdx !== preferredTier ? 0.65 : 0;
+      const distSq = dx * dx + dy * dy * 1.4 + tierPenalty;
+      if (distSq < bestScore) {
+        bestScore = distSq;
+        bestIdx = i;
+      }
+    }
+    return bestIdx;
+  };
+
   cabinGroup.add(shelfGroup);
   interactableTargets.push(shelfGroup);
-  interactables.push({
-    id: 'potion_shelf',
-    kind: 'potion_shelf',
-    label: 'Estante de Poções',
-    hint: '[E] Guardar ou Retirar Poções',
-    x: -2.95,
-    y: baseY + 1.0,
-    z: -0.65,
-    radius: 3.1,
-  });
 
   // Porch Prop: Suporte fixo + Regador ao lado da porta de entrada da casa
   const wateringCanStand = new THREE.Group();
@@ -1174,6 +1561,35 @@ export function buildWorld(mats: Ps1MaterialSet): WorldRefs {
   dfWaxSeal.position.set(0.075, 0.12, -0.075);
   dragonflyParcelGroup.add(dfCrateBody, dfStrawRim, dfTwineA, dfTwineB, dfLabelTop, dfWaxSeal);
   dragonflyGroup.add(dragonflyParcelGroup);
+
+  // Side-saddle purchased Barril de Óleo cargo (shown while transporting town barrel back to cabin)
+  const dragonflyOilBarrelGroup = new THREE.Group();
+  dragonflyOilBarrelGroup.position.set(0.46, 0.22, -0.68);
+  dragonflyOilBarrelGroup.visible = false;
+  const dfBarrelBody = new THREE.Mesh(
+    trackGeo(new THREE.CylinderGeometry(0.18, 0.18, 0.42, 8)),
+    mats.brassMat
+  );
+  dfBarrelBody.rotation.x = Math.PI / 2;
+  const dfBarrelHoopA = new THREE.Mesh(
+    trackGeo(new THREE.CylinderGeometry(0.195, 0.195, 0.045, 8)),
+    mats.barkMat
+  );
+  dfBarrelHoopA.rotation.x = Math.PI / 2;
+  dfBarrelHoopA.position.z = 0.13;
+  const dfBarrelHoopB = new THREE.Mesh(
+    trackGeo(new THREE.CylinderGeometry(0.195, 0.195, 0.045, 8)),
+    mats.barkMat
+  );
+  dfBarrelHoopB.rotation.x = Math.PI / 2;
+  dfBarrelHoopB.position.z = -0.13;
+  const dfBarrelGlow = new THREE.Mesh(
+    trackGeo(new THREE.BoxGeometry(0.08, 0.16, 0.08)),
+    oilGlassMat
+  );
+  dfBarrelGlow.position.set(0.14, 0.08, 0);
+  dragonflyOilBarrelGroup.add(dfBarrelBody, dfBarrelHoopA, dfBarrelHoopB, dfBarrelGlow);
+  dragonflyGroup.add(dragonflyOilBarrelGroup);
 
   // Stretched low-poly rope reins rendered in world space while mounted (no hands)
   const dragonflyReinsGroup = new THREE.Group();
@@ -2097,6 +2513,7 @@ export function buildWorld(mats: Ps1MaterialSet): WorldRefs {
     dragonflyWings,
     dragonflyRestPos,
     dragonflyParcelGroup,
+    dragonflyOilBarrelGroup,
     updateDragonflyParcelTexture,
     dragonflyReinAnchorL,
     dragonflyReinAnchorR,
@@ -2109,8 +2526,13 @@ export function buildWorld(mats: Ps1MaterialSet): WorldRefs {
     signposts,
     crossroadsMistMesh,
     cauldronBrew,
+    syncCauldronVisual,
+    spawnCauldronSplash,
+    updateCauldronParticles,
+    syncPackingCrate,
     oilLevelMesh,
     syncPotionShelf,
+    getNearestFreeShelfSlotForHit,
     starsPoints,
     firefliesPoints,
     firefliesUniforms,
@@ -2118,6 +2540,7 @@ export function buildWorld(mats: Ps1MaterialSet): WorldRefs {
     treeColliders,
     chimneySmokeOrigin: new THREE.Vector3(CABIN_CENTER.x - 2.3, baseY + 6.2, CABIN_CENTER.z - 2.1),
     dispose: () => {
+      potionKit.dispose();
       geometries.forEach((g) => g.dispose());
       extraMaterials.forEach((m) => m.dispose());
       textures.forEach((t) => t.dispose());

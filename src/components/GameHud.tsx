@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { getDeliveryHudStatus } from '../game/alchemy';
+import { getDeliveryHudStatus, INGREDIENT_NAMES, POTION_NAMES } from '../game/alchemy';
 import type { HudSnapshot } from '../game/types';
 import { PixelShopItemIcon } from './PixelShopItemIcon';
 
@@ -8,7 +8,8 @@ interface GameHudProps {
   onTogglePause: () => void;
   onToggleMute: () => void;
   onToggleHeadBob: () => void;
-  onToggleOverlay: (overlay: 'list' | 'map') => void;
+  onToggleOverlay: (overlay: 'list' | 'map' | 'backpack') => void;
+  onToggleWateringCan: () => void;
   onToggleCarryBox: () => void;
   onUseHealingPotion: () => void;
   onToggleLanternMode: () => void;
@@ -30,19 +31,19 @@ const BAR_PALETTE: Record<
   }
 > = {
   health: {
-    trackClass: 'bg-[#1a0707]/90',
-    fill: '#d92626',
-    highlight: '#f25c5c',
+    trackClass: 'bg-black/65',
+    fill: '#ffffff',
+    highlight: '#ffffff',
   },
   stamina: {
-    trackClass: 'bg-[#07180c]/90',
-    fill: '#2ca84f',
-    highlight: '#5cd17a',
+    trackClass: 'bg-black/65',
+    fill: '#ffffff',
+    highlight: '#ffffff',
   },
   oil: {
-    trackClass: 'bg-[#1a1205]/90',
-    fill: '#e6a817',
-    highlight: '#ffd452',
+    trackClass: 'bg-black/65',
+    fill: '#ffffff',
+    highlight: '#ffffff',
   },
 };
 
@@ -62,7 +63,7 @@ const PixelStatBar: React.FC<{
         <span>{label}</span>
       </div>
       <div
-        className={`h-5 w-full border-2 border-black p-[2px] shadow-[2px_2px_0px_#000000] sm:h-6 ${palette.trackClass}`}
+        className={`h-5 w-full border-2 border-white p-[2px] shadow-[2px_2px_0px_#000000] sm:h-6 ${palette.trackClass}`}
         role="progressbar"
         aria-label={label}
         aria-valuemin={0}
@@ -191,6 +192,7 @@ export const GameHud: React.FC<GameHudProps> = ({
   hud,
   onTogglePause,
   onToggleOverlay,
+  onToggleWateringCan,
   onToggleCarryBox,
   onUseHealingPotion,
   onToggleLanternMode,
@@ -201,6 +203,10 @@ export const GameHud: React.FC<GameHudProps> = ({
   onRequestLock,
 }) => {
   const totalPackedBoxes = Object.values(hud.packedBoxes).reduce((a, b) => a + b, 0);
+  const totalLoosePotions = (Object.values(hud.craftedPotions) as number[]).reduce(
+    (a, b) => a + b,
+    0
+  );
   const activeContract = hud.activeContractOrderId
     ? hud.deliveries.find((d) => d.id === hud.activeContractOrderId && !d.delivered) ?? null
     : null;
@@ -211,7 +217,8 @@ export const GameHud: React.FC<GameHudProps> = ({
   const modalOpen =
     hud.activeStation !== 'none' ||
     hud.activeDialogue !== null ||
-    hud.activeOverlay !== 'none';
+    hud.activeOverlay !== 'none' ||
+    hud.backpackOpen;
 
   const healthPct = Math.max(0, Math.min(100, (hud.health / Math.max(1, hud.maxHealth)) * 100));
   const [displayedHealthPct, setDisplayedHealthPct] = useState(healthPct);
@@ -294,7 +301,7 @@ export const GameHud: React.FC<GameHudProps> = ({
       {/* TOP BAR (Totally Transparent, White Text + Hard Black Shadow) */}
       <div className="flex items-start justify-between gap-6">
         {/* Top-Left: Time Cycle, Day & Quick Delivery Status */}
-        <div className="ps1-hud-text max-w-md">
+        <div className="ps1-hud-text max-w-xs lg:max-w-sm">
           <div className="text-xl font-bold leading-snug">
             {hud.clockText} · {hud.phase}
           </div>
@@ -330,28 +337,6 @@ export const GameHud: React.FC<GameHudProps> = ({
           )}
         </div>
 
-        {/* Top-Center: Transient Toast & Pointer Lock Prompt */}
-        <div className="flex flex-col items-center gap-2 text-center">
-          {hud.toastMessage && (
-            <div className="ps1-hud-text max-w-xl text-base font-bold leading-snug">
-              {hud.toastMessage}
-            </div>
-          )}
-          {!hud.isPointerLocked && !modalOpen && (
-            <button
-              type="button"
-              tabIndex={-1}
-              onClick={(e) => {
-                e.currentTarget.blur();
-                onRequestLock();
-              }}
-              className="ps1-hud-btn pointer-events-auto cursor-pointer text-base font-bold"
-            >
-              &gt; Clique na tela para travar o mouse (ou arraste / setas)
-            </button>
-          )}
-        </div>
-
         {/* Top-Right: Single Pixel Gear Settings Button + Bark Coins right underneath */}
         <div className="pointer-events-auto flex flex-col items-end gap-1.5">
           <button
@@ -377,26 +362,80 @@ export const GameHud: React.FC<GameHudProps> = ({
         </div>
       </div>
 
-      {/* CENTER RETICLE & INTERACTION PROMPT (Transparent, White Text + Hard Shadow) */}
-      <div className="pointer-events-none fixed left-1/2 top-1/2 flex -translate-x-1/2 -translate-y-1/2 flex-col items-center">
-        <div
-          className={`bg-white shadow-[2px_2px_0px_#000000] transition-transform duration-150 ${
-            hud.activePrompt?.available ? 'h-2.5 w-2.5 scale-125' : 'h-1.5 w-1.5'
-          }`}
-        />
-        {hud.activePrompt && (
-          <div className="ps1-hud-text mt-4 text-center text-base">
-            <div className="font-bold leading-snug">{hud.activePrompt.label}</div>
-            <div className="font-bold leading-snug">{hud.activePrompt.hint}</div>
+      {/* TOP-CENTER: Mounted Flight Controls + Transient Toast & Pointer Lock Prompt */}
+      <div className="pointer-events-none fixed inset-x-0 top-4 z-20 flex flex-col items-center gap-1.5 px-4 text-center sm:top-6">
+        {hud.isMounted && !hud.isBeingDragged && (
+          <div className="ps1-hud-text text-base font-bold leading-snug">
+            [E] DESMONTAR · [ESPAÇO] SUBIR · [CTRL] DESCER
           </div>
+        )}
+        {hud.toastMessage && (
+          <div className="ps1-hud-text max-w-xl text-base font-bold leading-snug">
+            {hud.toastMessage}
+          </div>
+        )}
+        {!hud.isPointerLocked && !modalOpen && (
+          <button
+            type="button"
+            tabIndex={-1}
+            onClick={(e) => {
+              e.currentTarget.blur();
+              onRequestLock();
+            }}
+            className="ps1-hud-btn pointer-events-auto cursor-pointer text-base font-bold"
+          >
+            &gt; Clique na tela para travar o mouse (ou arraste / setas)
+          </button>
         )}
       </div>
 
+      {/* CENTER RETICLE & INTERACTION PROMPT (Transparent, White Text + Hard Shadow) */}
+      {!hud.backpackOpen && (
+        <div className="pointer-events-none fixed left-1/2 top-1/2 flex -translate-x-1/2 -translate-y-1/2 flex-col items-center">
+          <div
+            className={`bg-white shadow-[2px_2px_0px_#000000] transition-transform duration-150 ${
+              hud.activePrompt?.available ? 'h-2.5 w-2.5 scale-125' : 'h-1.5 w-1.5'
+            }`}
+          />
+          {hud.activePrompt && (
+            <div className="ps1-hud-text mt-4 text-center text-base">
+              {hud.activePrompt.label && (
+                <div className="font-bold leading-snug">{hud.activePrompt.label}</div>
+              )}
+              {hud.activePrompt.hint && (
+                <div className="font-bold leading-snug">{hud.activePrompt.hint}</div>
+              )}
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* 3D BACKPACK HOVER TOOLTIP & CONTROLS HINT */}
+      {hud.backpackOpen && hud.backpackHoveredItem && (
+        <div
+          className="ps1-hud-text pointer-events-none fixed z-30 -translate-x-1/2 -translate-y-full whitespace-nowrap text-base font-bold"
+          style={{
+            left: `${Math.round(hud.backpackHoveredItem.screenX)}px`,
+            top: `${Math.round(hud.backpackHoveredItem.screenY)}px`,
+          }}
+        >
+          {hud.backpackHoveredItem.name} (x{hud.backpackHoveredItem.count})
+        </div>
+      )}
+
+      {hud.backpackOpen && (
+        <div className="ps1-hud-text pointer-events-none fixed bottom-24 left-1/2 z-20 -translate-x-1/2 whitespace-nowrap text-center text-sm font-bold">
+          {hud.backpackEmpty
+            ? 'Mochila vazia · [1 / Esc] Fechar'
+            : '[Clique] Equipar item · [1 / Esc] Fechar'}
+        </div>
+      )}
+
       {/* BOTTOM CLUSTER (Totally Transparent, White Text + Hard Shadow) */}
       <div className="flex items-end justify-between gap-6">
-        {/* Bottom-Left: Line 1 (Vida Bar + [1/Q] Cura) -> Line 2 (Cansaço Bar) -> Line 3 ([2] Lista & [3] Mapa) */}
+        {/* Bottom-Left: Line 1 (Vida Bar + [Q] Cura) -> Line 2 (Cansaço Bar) -> Line 3 ([1] Mochila, [2] Lista & [3] Mapa) */}
         <div className="flex flex-col gap-2">
-          {/* Linha 1: Barra de Vida + [1/Q] Cura ao lado direito na mesma linha */}
+          {/* Linha 1: Barra de Vida + [Q] Cura ao lado direito na mesma linha */}
           <div className="flex items-end gap-3">
             <PixelStatBar
               label="Vida"
@@ -414,7 +453,7 @@ export const GameHud: React.FC<GameHudProps> = ({
               }}
               className="ps1-hud-btn pointer-events-auto cursor-pointer whitespace-nowrap pb-0.5 text-base font-bold leading-none"
             >
-              [1/Q] Cura ({hud.potionsCarried}/{hud.maxPotions})
+              [Q] Cura ({hud.potionsCarried}/{hud.maxPotions})
             </button>
           </div>
 
@@ -426,8 +465,21 @@ export const GameHud: React.FC<GameHudProps> = ({
             widthClass="w-36 sm:w-40"
           />
 
-          {/* Linha 3 (Base): [2] Lista e [3] Mapa */}
+          {/* Linha 3 (Base): [1] Mochila, [2] Lista e [3] Mapa */}
           <div className="pointer-events-auto mt-0.5 flex flex-wrap items-center gap-x-4 gap-y-1">
+            <button
+              type="button"
+              tabIndex={-1}
+              onClick={(e) => {
+                e.currentTarget.blur();
+                onToggleOverlay('backpack');
+              }}
+              className={`ps1-hud-btn cursor-pointer text-base font-bold ${
+                hud.backpackOpen ? 'underline decoration-2 underline-offset-4' : ''
+              }`}
+            >
+              {hud.backpackOpen ? '> ' : ''}[1] Mochila ({totalLoosePotions})
+            </button>
             <button
               type="button"
               tabIndex={-1}
@@ -469,10 +521,44 @@ export const GameHud: React.FC<GameHudProps> = ({
             hud.consumables.fairySweets > 0 ||
             hud.consumables.sprintTonics > 0 ||
             hud.hasWateringCan ||
+            hud.equippedPotionId !== null ||
+            hud.equippedIngredientId !== null ||
+            hud.holdingEmptyFlask ||
+            hud.carryingPurchasedOilBarrel ||
             totalPackedBoxes > 0) && (
             <div className="flex flex-wrap items-center justify-end gap-x-4 gap-y-1">
+              {hud.equippedPotionId && !hud.isCarryingBox && (
+                <span className="ps1-hud-text text-base font-bold">
+                  Em mãos: {POTION_NAMES[hud.equippedPotionId]}
+                </span>
+              )}
+              {hud.holdingEmptyFlask && !hud.isCarryingBox && (
+                <span className="ps1-hud-text text-base font-bold">Em mãos: Frasco Vazio</span>
+              )}
+              {hud.equippedIngredientId && !hud.isCarryingBox && (
+                <span className="ps1-hud-text text-base font-bold">
+                  Em mãos: {INGREDIENT_NAMES[hud.equippedIngredientId]}
+                </span>
+              )}
+              {hud.carryingPurchasedOilBarrel && (
+                <span className="ps1-hud-text text-base font-bold text-[#ffd98a]">
+                  Barril de Óleo na carga ({hud.cabinOilCharges}/{hud.maxCabinOilCharges})
+                </span>
+              )}
               {hud.hasWateringCan && (
-                <span className="ps1-hud-text text-base font-bold">Regador em mãos</span>
+                <button
+                  type="button"
+                  tabIndex={-1}
+                  onClick={(e) => {
+                    e.currentTarget.blur();
+                    onToggleWateringCan();
+                  }}
+                  className={`ps1-hud-btn cursor-pointer whitespace-nowrap text-base font-bold ${
+                    hud.holdingWateringCan ? 'underline decoration-2 underline-offset-4' : ''
+                  }`}
+                >
+                  {hud.holdingWateringCan ? '> ' : ''}[4] Regador
+                </button>
               )}
               {totalPackedBoxes > 0 && (
                 <button

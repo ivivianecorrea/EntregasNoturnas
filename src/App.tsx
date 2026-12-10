@@ -15,7 +15,12 @@ import {
 import { VesperaEngine } from './game/engine';
 import { createInitialGardenBeds } from './game/garden';
 import { START_HOUR } from './game/timeCycle';
-import { createInitialConsumables, createInitialUpgrades, MAX_OIL_FLASKS } from './game/townCatalog';
+import {
+  createInitialConsumables,
+  createInitialUpgrades,
+  MAX_CABIN_OIL_CHARGES,
+  MAX_OIL_FLASKS,
+} from './game/townCatalog';
 import type { HudSnapshot } from './game/types';
 
 const INITIAL_HUD: HudSnapshot = {
@@ -55,6 +60,20 @@ const INITIAL_HUD: HudSnapshot = {
   hasWateringCan: false,
   gardenBeds: createInitialGardenBeds(),
   leftHandItem: 'none',
+  equippedPotionId: null,
+  equippedIngredientId: null,
+  holdingEmptyFlask: false,
+  holdingWateringCan: false,
+  backpackOpen: false,
+  backpackEmpty: true,
+  backpackHoveredItem: null,
+  cauldronIngredients: [],
+  cauldronState: 'empty',
+  cauldronReadyPotionId: null,
+  packingBenchPotionId: null,
+  cabinOilCharges: MAX_CABIN_OIL_CHARGES,
+  maxCabinOilCharges: MAX_CABIN_OIL_CHARGES,
+  carryingPurchasedOilBarrel: false,
   isCarryingBox: false,
   isMounted: false,
   isRidingDragonfly: false,
@@ -143,6 +162,7 @@ export default function App() {
           onToggleMute={() => engineRef.current?.toggleMute()}
           onToggleHeadBob={() => engineRef.current?.toggleHeadBob()}
           onToggleOverlay={(overlay) => engineRef.current?.toggleOverlay(overlay)}
+          onToggleWateringCan={() => engineRef.current?.equipLeftHand('watering_can')}
           onToggleCarryBox={() => engineRef.current?.equipLeftHand('parcel_box')}
           onUseHealingPotion={() => engineRef.current?.useHealingPotion()}
           onToggleLanternMode={() => engineRef.current?.toggleLanternMode()}
@@ -169,11 +189,7 @@ export default function App() {
           onClose={() => engineRef.current?.closeStationModal()}
           onSelectOrder={(orderId) => engineRef.current?.selectActiveOrder(orderId)}
           onAbandonOrder={() => engineRef.current?.abandonActiveOrder()}
-          onCraft={(a, b) => engineRef.current?.craftInCauldron(a, b)}
-          onPackOrder={(orderId) => engineRef.current?.packOrderBox(orderId)}
           onPlantSeed={(seedId) => engineRef.current?.plantSeedInActiveBed(seedId)}
-          onStorePotion={(potionId) => engineRef.current?.storePotionOnShelf(potionId)}
-          onTakePotion={(potionId) => engineRef.current?.takePotionFromShelf(potionId)}
         />
       )}
 

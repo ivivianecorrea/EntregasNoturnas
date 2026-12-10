@@ -135,8 +135,8 @@ export function getDeliveryHudStatus(
         state: 2,
         contractLine,
         stepLine: isNight
-          ? 'Vá até a estação de embalagem para lacrar a caixa.'
-          : 'Aguarda o anoitecer · Embale a caixa na bancada.',
+          ? 'Coloque a poção na caixa da bancada [E] e lacre para entrega.'
+          : 'Aguarda o anoitecer · Coloque a poção na caixa da bancada.',
       };
     }
 
@@ -271,6 +271,118 @@ export function takePotionFromShelfInventory(
       [potionId]: shelfPotions[potionId] - 1,
     },
     message: `${POTION_NAMES[potionId]} retirada para sua mochila.`,
+  };
+}
+
+export const SHELF_SLOT_COUNT = 15;
+
+export function createEmptyShelfSlots(): (PotionId | null)[] {
+  return Array.from({ length: SHELF_SLOT_COUNT }, () => null);
+}
+
+export function countShelfPotions(slots: (PotionId | null)[]): PotionInventory {
+  const counts = createEmptyPotions();
+  for (const item of slots) {
+    if (item) {
+      counts[item] += 1;
+    }
+  }
+  return counts;
+}
+
+export function findFirstEmptyShelfSlot(slots: (PotionId | null)[]): number {
+  return slots.findIndex((s) => s === null);
+}
+
+export function placePotionInShelfSlot(
+  slotIndex: number,
+  potionId: PotionId,
+  craftedPotions: PotionInventory,
+  shelfSlots: (PotionId | null)[]
+): {
+  ok: boolean;
+  craftedPotions: PotionInventory;
+  shelfSlots: (PotionId | null)[];
+  message: string;
+} {
+  if (slotIndex < 0 || slotIndex >= shelfSlots.length) {
+    return {
+      ok: false,
+      craftedPotions,
+      shelfSlots,
+      message: 'Espaço inválido na estante.',
+    };
+  }
+  if (shelfSlots[slotIndex] !== null) {
+    return {
+      ok: false,
+      craftedPotions,
+      shelfSlots,
+      message: 'Este espaço na estante já está ocupado.',
+    };
+  }
+  if ((craftedPotions[potionId] ?? 0) <= 0) {
+    return {
+      ok: false,
+      craftedPotions,
+      shelfSlots,
+      message: `Você não tem ${POTION_NAMES[potionId]} na mochila para guardar.`,
+    };
+  }
+  const nextSlots = [...shelfSlots];
+  nextSlots[slotIndex] = potionId;
+  return {
+    ok: true,
+    craftedPotions: {
+      ...craftedPotions,
+      [potionId]: craftedPotions[potionId] - 1,
+    },
+    shelfSlots: nextSlots,
+    message: `${POTION_NAMES[potionId]} guardada na estante.`,
+  };
+}
+
+export function takePotionFromShelfSlot(
+  slotIndex: number,
+  craftedPotions: PotionInventory,
+  shelfSlots: (PotionId | null)[]
+): {
+  ok: boolean;
+  potionId: PotionId | null;
+  craftedPotions: PotionInventory;
+  shelfSlots: (PotionId | null)[];
+  message: string;
+} {
+  if (slotIndex < 0 || slotIndex >= shelfSlots.length) {
+    return {
+      ok: false,
+      potionId: null,
+      craftedPotions,
+      shelfSlots,
+      message: 'Espaço inválido na estante.',
+    };
+  }
+  const potionId = shelfSlots[slotIndex];
+  if (!potionId) {
+    return {
+      ok: false,
+      potionId: null,
+      craftedPotions,
+      shelfSlots,
+      message: 'Espaço vazio na estante.',
+    };
+  }
+  const nextSlots = [...shelfSlots];
+  nextSlots[slotIndex] = null;
+  return {
+    ok: true,
+    potionId,
+    craftedPotions: {
+      ...craftedPotions,
+      [potionId]: craftedPotions[potionId] + 1,
+    },
+    shelfSlots: nextSlots,
+    message: `${POTION_NAMES[potionId]} pega da estante.`,
   };
 }
 
@@ -614,6 +726,252 @@ export function previewCraft(a: IngredientId, b: IngredientId): CraftResult {
     healthPotionGain: 1,
     title: 'Extrato Puro de Ervas',
     description: '+1 frasco de cura [Q] e +20% óleo',
+  };
+}
+
+export const MAX_CAULDRON_INGREDIENTS = 3;
+
+export const INGREDIENT_BREW_HEX: Record<IngredientId, number> = {
+  flor_orvalho: 0x42b8e8,
+  cogumelo_vidro: 0x9c5ee8,
+  folha_cinza: 0x6ab88a,
+  oleo_luminoso: 0xf09d30,
+  resina: 0x5eb848,
+  esporo_dourado: 0xf5cc42,
+  lagrima_espelho: 0x68c4ff,
+  seiva_salgueiro: 0xd97336,
+};
+
+export interface CauldronMixEvaluation {
+  state: 'empty' | 'brewing' | 'ready' | 'spoiled';
+  ingredients: IngredientId[];
+  craftResult: CraftResult | null;
+  brewHex: number;
+  emissiveHex: number;
+  bonusExtraBottle: boolean;
+  statusLabel: string;
+}
+
+function blendRgbHex(colors: number[]): number {
+  if (colors.length === 0) return 0x3b2c22;
+  let r = 0;
+  let g = 0;
+  let b = 0;
+  for (const hex of colors) {
+    r += (hex >> 16) & 0xff;
+    g += (hex >> 8) & 0xff;
+    b += hex & 0xff;
+  }
+  const n = colors.length;
+  return (Math.round(r / n) << 16) | (Math.round(g / n) << 8) | Math.round(b / n);
+}
+
+function scaleHexColor(hex: number, factor: number): number {
+  const r = Math.min(255, Math.max(0, Math.round(((hex >> 16) & 0xff) * factor)));
+  const g = Math.min(255, Math.max(0, Math.round(((hex >> 8) & 0xff) * factor)));
+  const b = Math.min(255, Math.max(0, Math.round((hex & 0xff) * factor)));
+  return (r << 16) | (g << 8) | b;
+}
+
+function getReadyBrewColors(res: CraftResult): { brewHex: number; emissiveHex: number } {
+  if (res.kind === 'order_potion') {
+    if (res.potionId === 'elixir_orvalho') {
+      return { brewHex: 0x4ee0ff, emissiveHex: 0x1e8ec4 };
+    }
+    if (res.potionId === 'tonico_nevoa') {
+      return { brewHex: 0xb97cff, emissiveHex: 0x6c35bd };
+    }
+    return { brewHex: 0x56d9a6, emissiveHex: 0x1e805c };
+  }
+  if (res.kind === 'lantern_oil') {
+    return { brewHex: 0xffb347, emissiveHex: 0xc26510 };
+  }
+  return { brewHex: 0xff5263, emissiveHex: 0xa31a29 };
+}
+
+function resolveStrictTwoIngredientCraft(a: IngredientId, b: IngredientId): CraftResult | null {
+  if (a === b) return null;
+  const pair = [a, b].sort().join('+');
+  const has = (id: IngredientId) => a === id || b === id;
+  const hasPlant = has('flor_orvalho') || has('cogumelo_vidro') || has('folha_cinza');
+
+  if (pair === 'cogumelo_vidro+flor_orvalho') {
+    return previewCraft(a, b);
+  }
+  if (pair === 'cogumelo_vidro+folha_cinza') {
+    return previewCraft(a, b);
+  }
+  if (pair === 'flor_orvalho+folha_cinza') {
+    return previewCraft(a, b);
+  }
+  if (
+    (has('esporo_dourado') && hasPlant) ||
+    (has('lagrima_espelho') && hasPlant) ||
+    (has('seiva_salgueiro') && hasPlant)
+  ) {
+    return previewCraft(a, b);
+  }
+  if (pair === 'oleo_luminoso+resina') {
+    return previewCraft(a, b);
+  }
+  if (has('oleo_luminoso') && hasPlant) {
+    return previewCraft(a, b);
+  }
+  if (has('resina') && hasPlant) {
+    return previewCraft(a, b);
+  }
+  return null;
+}
+
+export function evaluateCauldronMix(items: IngredientId[]): CauldronMixEvaluation {
+  const list = items.slice(0, MAX_CAULDRON_INGREDIENTS);
+  if (list.length === 0) {
+    return {
+      state: 'empty',
+      ingredients: [],
+      craftResult: null,
+      brewHex: 0x3b2c22,
+      emissiveHex: 0x140d09,
+      bonusExtraBottle: false,
+      statusLabel: 'Caldeirão Vazio',
+    };
+  }
+
+  if (list.length === 1) {
+    const c = INGREDIENT_BREW_HEX[list[0]];
+    return {
+      state: 'brewing',
+      ingredients: list,
+      craftResult: null,
+      brewHex: c,
+      emissiveHex: scaleHexColor(c, 0.42),
+      bonusExtraBottle: false,
+      statusLabel: `Mistura (${list.length}/3) — adicione outro ingrediente`,
+    };
+  }
+
+  if (list.length === 2) {
+    const strict = resolveStrictTwoIngredientCraft(list[0], list[1]);
+    if (strict) {
+      const { brewHex, emissiveHex } = getReadyBrewColors(strict);
+      return {
+        state: 'ready',
+        ingredients: list,
+        craftResult: strict,
+        brewHex,
+        emissiveHex,
+        bonusExtraBottle: false,
+        statusLabel: `${strict.title} pronta!`,
+      };
+    }
+    const blended = blendRgbHex(list.map((id) => INGREDIENT_BREW_HEX[id]));
+    return {
+      state: 'brewing',
+      ingredients: list,
+      craftResult: null,
+      brewHex: blended,
+      emissiveHex: scaleHexColor(blended, 0.35),
+      bonusExtraBottle: false,
+      statusLabel: 'Mistura incompleta (2/3) — adicione outro ou esvazie [F]',
+    };
+  }
+
+  // 3 ingredients: check valid base pair + compatible catalyst/booster or oil amplification
+  const [i0, i1, i2] = list;
+  const triples: Array<[IngredientId, IngredientId, IngredientId]> = [
+    [i0, i1, i2],
+    [i0, i2, i1],
+    [i1, i2, i0],
+  ];
+
+  for (const [a, b, extra] of triples) {
+    const base = resolveStrictTwoIngredientCraft(a, b);
+    if (!base) continue;
+
+    if (base.kind === 'order_potion' && base.potionId) {
+      const [reqA, reqB] = POTION_RECIPES[base.potionId];
+      const matchingRare: Record<PotionId, IngredientId> = {
+        elixir_orvalho: 'esporo_dourado',
+        tonico_nevoa: 'lagrima_espelho',
+        essencia_cinzas: 'seiva_salgueiro',
+      };
+      if (extra === matchingRare[base.potionId]) {
+        const { brewHex, emissiveHex } = getReadyBrewColors(base);
+        return {
+          state: 'ready',
+          ingredients: list,
+          craftResult: {
+            ...base,
+            title: `${POTION_NAMES[base.potionId]} (Catalisada)`,
+          },
+          brewHex,
+          emissiveHex,
+          bonusExtraBottle: true,
+          statusLabel: `${POTION_NAMES[base.potionId]} catalisada (+1 frasco bônus)!`,
+        };
+      }
+      // Duplicate of one of the exact base plants (e.g. player accidentally dropped same plant twice then fixed on 3rd)
+      if ((a === reqA && b === reqB && (extra === reqA || extra === reqB)) || (a === reqB && b === reqA && (extra === reqA || extra === reqB))) {
+        const { brewHex, emissiveHex } = getReadyBrewColors(base);
+        return {
+          state: 'ready',
+          ingredients: list,
+          craftResult: base,
+          brewHex,
+          emissiveHex,
+          bonusExtraBottle: false,
+          statusLabel: `${base.title} pronta!`,
+        };
+      }
+    }
+
+    if (base.kind === 'lantern_oil' && (extra === 'oleo_luminoso' || extra === 'resina')) {
+      const boosted: CraftResult = {
+        ...base,
+        oilGain: (base.oilGain ?? 20) + 15,
+        oilFlaskGain: Math.min(2, (base.oilFlaskGain ?? 1) + 1),
+        title: 'Óleo Solar Concentrado',
+      };
+      const { brewHex, emissiveHex } = getReadyBrewColors(boosted);
+      return {
+        state: 'ready',
+        ingredients: list,
+        craftResult: boosted,
+        brewHex,
+        emissiveHex,
+        bonusExtraBottle: false,
+        statusLabel: 'Óleo Solar Concentrado pronto!',
+      };
+    }
+
+    if (base.kind === 'field_tonic' && extra === 'resina') {
+      const boosted: CraftResult = {
+        ...base,
+        healthPotionGain: (base.healthPotionGain ?? 1) + 1,
+        title: 'Poção de Cura Concentrada',
+      };
+      const { brewHex, emissiveHex } = getReadyBrewColors(boosted);
+      return {
+        state: 'ready',
+        ingredients: list,
+        craftResult: boosted,
+        brewHex,
+        emissiveHex,
+        bonusExtraBottle: false,
+        statusLabel: 'Poção de Cura Concentrada pronta!',
+      };
+    }
+  }
+
+  // Incompatible 3-ingredient mixture spoils into murky sludge requiring [F] empty
+  return {
+    state: 'spoiled',
+    ingredients: list,
+    craftResult: null,
+    brewHex: 0x4d3c2d,
+    emissiveHex: 0x17110b,
+    bonusExtraBottle: false,
+    statusLabel: 'Mistura estragada — [F] Esvaziar Caldeirão',
   };
 }
 

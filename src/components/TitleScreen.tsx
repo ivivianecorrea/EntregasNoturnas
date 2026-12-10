@@ -42,7 +42,7 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({ bestScore, onStart }) 
       </div>
 
       <div className="ps1-hud-text max-w-5xl self-start text-base font-bold">
-        WASD Mover · Shift Correr · Espaço Pular · E Interagir · F/Dir. Lampião · R Óleo · 2 Lista · 3 Mapa · 5 Caixa · Esc Pausar
+        WASD Mover · Shift Correr · Espaço Pular · E Interagir · F/Dir. Lampião · R Óleo · Q Cura · 1 Mochila · 2 Lista · 3 Mapa · 5 Caixa · Esc Pausar
       </div>
     </div>
   );

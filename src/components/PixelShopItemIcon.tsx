@@ -5,6 +5,7 @@ export type ShopSpriteId =
   | 'atelier_oil_refill'
   | 'mirror_oil_refill'
   | 'willow_oil_refill'
+  | 'oil_barrel_cargo'
   | 'bag_expansion'
   | 'reinforced_cloak'
   | 'copper_cauldron'
@@ -558,6 +559,35 @@ const SHOP_SPRITES: Record<ShopSpriteId, SpriteSpec> = {
       '..KAAOOOOOOAAK..',
       '..KAAOOOOOOAAK..',
       '...KKAAAAAAKK...',
+      '....KKKKKKKK....',
+      '................',
+    ],
+  },
+  oil_barrel_cargo: {
+    palette: {
+      K: '#160d07',
+      D: '#593317',
+      W: '#8c552b',
+      H: '#b87643',
+      B: '#d1a33a',
+      O: '#ff9d2e',
+      Y: '#ffe478',
+    },
+    rows: [
+      '................',
+      '....KKKKKKKK....',
+      '...KBBBBBBBBK...',
+      '..KWHHHHHHHHWK..',
+      '..KBBBBBBBBBBK..',
+      '.KWWWHHHHHHWWWK.',
+      '.KWWDDKYYKDDWWK.',
+      '.KWWDDKOOYDDWWK.',
+      '.KWWDDKKKKDDWWK.',
+      '.KBBBBBBBBBBBBK.',
+      '.KWWWWDDDDWWWWK.',
+      '..KBBBBBBBBBBK..',
+      '..KDDDDDDDDDDK..',
+      '...KBBBBBBBBK...',
       '....KKKKKKKK....',
       '................',
     ],

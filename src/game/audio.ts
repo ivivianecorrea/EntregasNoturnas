@@ -1266,6 +1266,105 @@ export class GameAudio {
     setTimeout(() => this.playTone(190, 0.12, 'triangle', 0.06), 60);
   }
 
+  public playCauldronBubble(ready: boolean, spoiled: boolean) {
+    if (spoiled) {
+      this.playTone(170, 0.16, 'sawtooth', 0.075);
+      setTimeout(() => this.playTone(125, 0.22, 'sawtooth', 0.07), 80);
+      return;
+    }
+    this.playTone(320, 0.09, 'sine', 0.06);
+    setTimeout(() => this.playTone(430, 0.09, 'sine', 0.055), 70);
+    setTimeout(() => this.playTone(ready ? 640 : 510, ready ? 0.16 : 0.08, 'triangle', 0.065), 145);
+    if (ready) {
+      setTimeout(() => this.playTone(860, 0.2, 'sine', 0.06), 240);
+    }
+  }
+
+  public playCauldronEmpty() {
+    this.playTone(240, 0.1, 'triangle', 0.055);
+    setTimeout(() => this.playTone(175, 0.14, 'sine', 0.055), 65);
+    setTimeout(() => this.playTone(125, 0.18, 'sine', 0.045), 140);
+  }
+
+  public playBottlingPotion() {
+    this.playTone(540, 0.08, 'sine', 0.06);
+    setTimeout(() => this.playTone(680, 0.11, 'triangle', 0.065), 75);
+    setTimeout(() => this.playTone(910, 0.16, 'sine', 0.07), 160);
+  }
+
+  public playBoxPack() {
+    this.playTone(260, 0.07, 'square', 0.045);
+    setTimeout(() => this.playTone(390, 0.09, 'triangle', 0.05), 65);
+  }
+
+  public playBoxSeal() {
+    this.playTone(310, 0.08, 'triangle', 0.06);
+    setTimeout(() => this.playTone(440, 0.09, 'triangle', 0.06), 75);
+    setTimeout(() => this.playTone(620, 0.14, 'sine', 0.07), 160);
+  }
+
+  public playOilBarrelRefill() {
+    const notes = [210, 260, 320, 410];
+    notes.forEach((f, idx) => {
+      setTimeout(() => this.playTone(f, 0.12, 'sine', 0.065), idx * 85);
+    });
+  }
+
+  public playWateringPour() {
+    const ctx = this.ensureContext();
+    if (!ctx) return;
+
+    const now = ctx.currentTime;
+    const duration = 0.88;
+
+    const src = ctx.createBufferSource();
+    src.buffer = this.createPinkNoiseBuffer(ctx, 1.0);
+
+    const bandpass = ctx.createBiquadFilter();
+    bandpass.type = 'bandpass';
+    bandpass.frequency.setValueAtTime(1450, now);
+    bandpass.frequency.exponentialRampToValueAtTime(840, now + duration);
+    bandpass.Q.value = 1.65;
+
+    const lowpass = ctx.createBiquadFilter();
+    lowpass.type = 'lowpass';
+    lowpass.frequency.value = 2200;
+
+    const gain = ctx.createGain();
+    gain.gain.setValueAtTime(0.001, now);
+    gain.gain.linearRampToValueAtTime(0.075, now + 0.14);
+    gain.gain.setValueAtTime(0.068, now + 0.56);
+    gain.gain.exponentialRampToValueAtTime(0.001, now + duration);
+
+    src.connect(bandpass);
+    bandpass.connect(lowpass);
+    lowpass.connect(gain);
+    gain.connect(ctx.destination);
+
+    src.start(now);
+    src.stop(now + duration + 0.02);
+
+    const dropNotes = [610, 760, 640, 840, 560];
+    dropNotes.forEach((freq, i) => {
+      setTimeout(() => this.playTone(freq, 0.065, 'sine', 0.022), 110 + i * 130);
+    });
+  }
+
+  public playBackpackOpen() {
+    this.playTone(210, 0.09, 'triangle', 0.055);
+    setTimeout(() => this.playTone(340, 0.08, 'sine', 0.045), 65);
+    setTimeout(() => this.playTone(480, 0.06, 'triangle', 0.04), 140);
+  }
+
+  public playBackpackClose() {
+    this.playTone(410, 0.06, 'triangle', 0.045);
+    setTimeout(() => this.playTone(250, 0.09, 'triangle', 0.05), 75);
+  }
+
+  public playBackpackHover() {
+    this.playTone(580, 0.035, 'sine', 0.018);
+  }
+
   private stopAndDisconnect(node: { stop?: () => void; disconnect: () => void } | null) {
     if (!node) return;
     if (node.stop) {

@@ -2,22 +2,26 @@ import * as THREE from 'three';
 import {
   abandonActiveOrder as abandonOrderContract,
   canStartHealPotion,
+  countShelfPotions,
   createEmptyIngredients,
   createEmptyPackedBoxes,
   createEmptyPotions,
   createEmptySeeds,
+  createEmptyShelfSlots,
   createOrdersForDay,
   createOrdersPreservingActiveContract,
+  evaluateCauldronMix,
+  findFirstEmptyShelfSlot,
   getPackedBoxLabel,
   HEAL_ANIM_DURATION,
   INGREDIENT_NAMES,
+  MAX_CAULDRON_INGREDIENTS,
   packPotionIntoBox,
+  placePotionInShelfSlot,
   POTION_NAMES,
-  previewCraft,
   selectOrderContract,
   stepHealingPotionAnim,
-  storePotionInShelf,
-  takePotionFromShelfInventory,
+  takePotionFromShelfSlot,
 } from './alchemy';
 import { GameAudio } from './audio';
 import { updateForestFaunaAnimations } from './faunaBuilder';
@@ -96,6 +100,7 @@ import {
   getMaxPotionsForUpgrade,
   getRecipientDialogue,
   hasFragileProtection,
+  MAX_CABIN_OIL_CHARGES,
   MAX_OIL_FLASKS,
   purchaseShopOffer,
   SHOP_CATALOG,
@@ -122,6 +127,10 @@ import type {
   ShopId,
   TownId,
 } from './types';
+import {
+  createBackpack3DRig,
+  type BackpackItemEntry,
+} from './backpack3d';
 import { createViewmodelRig } from './viewmodel';
 import {
   computeLightningFlashEnvelope,
@@ -133,6 +142,9 @@ import {
 import { buildWorld } from './worldBuilder';
 
 const BEST_SCORE_KEY = 'vespera_best_score_v1';
+const WATERING_ANIM_DURATION = 0.95;
+const BACKPACK_OPEN_DURATION = 0.40;
+const BACKPACK_CLOSE_DURATION = 0.36;
 
 function detectSoftwareGl(): boolean {
   const probe = document.createElement('canvas');
@@ -159,6 +171,7 @@ export class VesperaEngine {
   private ps1Uniforms = createPs1Uniforms();
   private materials = createPs1MaterialSet(this.ps1Uniforms);
   private world = buildWorld(this.materials);
+  private backpackRig = createBackpack3DRig(this.ps1Uniforms);
   private viewmodel = createViewmodelRig();
 
   private fog: THREE.Fog;
@@ -249,16 +262,34 @@ export class VesperaEngine {
   private ingredients = createEmptyIngredients();
   private seeds: PlantSeedInventory = createEmptySeeds();
   private craftedPotions = createEmptyPotions();
-  private shelfPotions = createEmptyPotions();
+  private shelfSlots: (PotionId | null)[] = createEmptyShelfSlots();
   private packedBoxes: PackedBoxInventory = createEmptyPackedBoxes();
   private activeParcelTownId: TownId | null = null;
   private takeoffGraceTimer = 0;
   private fragileBreakCooldown = 0;
+  private ceilingToastCooldown = 0;
   private dragonflyBankAngle = 0;
   private dragonflyParkBaseY = this.world.dragonflyRestPos.y;
   private hasWateringCan = false;
+  private wateringAnimTimer = 0;
   private gardenBeds: GardenBedStatus[] = createInitialGardenBeds();
   private leftHandItem: LeftHandItem = 'none';
+  private equippedPotionId: PotionId | null = null;
+  private equippedIngredientId: IngredientId | null = null;
+  private emptyFlasks = 0;
+  private backpackPhase: 'closed' | 'opening' | 'open' | 'closing' = 'closed';
+  private backpackAnimProgress = 0;
+  private backpackBasePitch = 0;
+  private backpackRestPos = new THREE.Vector3();
+  private backpackYaw = 0;
+  private backpackHoveredEntry: BackpackItemEntry | null = null;
+  private backpackEmpty = true;
+  private backpackMouseNdc = new THREE.Vector2(0, 0);
+  private cauldronIngredients: IngredientId[] = [];
+  private packingBenchPotionId: PotionId | null = null;
+  private packingSealedFlashTimer = 0;
+  private cabinOilCharges = MAX_CABIN_OIL_CHARGES;
+  private carryingPurchasedOilBarrel = false;
   private completedDeliveriesCount = 0;
   private activeContractOrderId: string | null = null;
   private deliveries: DeliveryOrder[] = createOrdersForDay(1, 1);
@@ -273,15 +304,20 @@ export class VesperaEngine {
     oilFlasks: number;
     potionsCarried: number;
     hasWateringCan: boolean;
+    emptyFlasks: number;
     completedDeliveriesCount: number;
     activeContractOrderId: string | null;
     deliveries: DeliveryOrder[];
     ingredients: ReturnType<typeof createEmptyIngredients>;
     seeds: PlantSeedInventory;
     craftedPotions: ReturnType<typeof createEmptyPotions>;
-    shelfPotions: ReturnType<typeof createEmptyPotions>;
+    shelfSlots: (PotionId | null)[];
     packedBoxes: PackedBoxInventory;
     gardenBeds: GardenBedStatus[];
+    cauldronIngredients: IngredientId[];
+    packingBenchPotionId: PotionId | null;
+    cabinOilCharges: number;
+    carryingPurchasedOilBarrel: boolean;
   } | null = null;
 
   private settings: GameSettings = {
@@ -332,6 +368,12 @@ export class VesperaEngine {
   private hitstopTimer = 0;
   private activePrompt: { label: string; hint: string; available: boolean } | null = null;
   private activeInteractable: InteractableInfo | null = null;
+  private highlightedShelfSlot: number | null = null;
+  private activeShelfTarget: {
+    kind: 'place' | 'take';
+    slotIndex: number;
+    potionId?: PotionId;
+  } | null = null;
 
   private readonly raycaster = new THREE.Raycaster();
   private readonly _ndcCenter = new THREE.Vector2(0, 0);
@@ -399,6 +441,7 @@ export class VesperaEngine {
     this.scene.add(this.playerLanternLight);
 
     this.scene.add(this.world.root);
+    this.scene.add(this.backpackRig.root);
 
     this.particleGeo = new THREE.BufferGeometry();
     for (let i = 0; i < this.particleCount; i++) {
@@ -498,6 +541,7 @@ export class VesperaEngine {
       this.activeBedId = null;
       this.activeDialogue = null;
       this.activeOverlay = 'none';
+      this.snapCloseBackpack3D();
       this.keysHeld.clear();
       this.isDraggingLook = false;
       this.audio.silenceDragonflyFlightAudio();
@@ -520,9 +564,15 @@ export class VesperaEngine {
     this.ingredients = createEmptyIngredients();
     this.seeds = createEmptySeeds();
     this.craftedPotions = createEmptyPotions();
-    this.shelfPotions = createEmptyPotions();
+    this.shelfSlots = createEmptyShelfSlots();
     this.packedBoxes = createEmptyPackedBoxes();
+    this.cauldronIngredients = [];
+    this.packingBenchPotionId = null;
+    this.packingSealedFlashTimer = 0;
+    this.cabinOilCharges = MAX_CABIN_OIL_CHARGES;
+    this.carryingPurchasedOilBarrel = false;
     this.hasWateringCan = false;
+    this.emptyFlasks = 0;
     this.completedDeliveriesCount = 0;
     this.gardenBeds = createInitialGardenBeds();
     this.resetForNewDay(false, false);
@@ -569,15 +619,21 @@ export class VesperaEngine {
     this.oilFlasks = snap.oilFlasks;
     this.potionsCarried = snap.potionsCarried;
     this.hasWateringCan = snap.hasWateringCan;
+    this.emptyFlasks = snap.emptyFlasks;
     this.completedDeliveriesCount = snap.completedDeliveriesCount;
     this.activeContractOrderId = snap.activeContractOrderId;
     this.deliveries = snap.deliveries.map((d) => ({ ...d }));
     this.ingredients = { ...snap.ingredients };
     this.seeds = { ...snap.seeds };
     this.craftedPotions = { ...snap.craftedPotions };
-    this.shelfPotions = { ...snap.shelfPotions };
+    this.shelfSlots = [...snap.shelfSlots];
     this.packedBoxes = { ...snap.packedBoxes };
     this.gardenBeds = snap.gardenBeds.map((b) => ({ ...b }));
+    this.cauldronIngredients = [...snap.cauldronIngredients];
+    this.packingBenchPotionId = snap.packingBenchPotionId;
+    this.packingSealedFlashTimer = 0;
+    this.cabinOilCharges = snap.cabinOilCharges;
+    this.carryingPurchasedOilBarrel = snap.carryingPurchasedOilBarrel;
     this.resetForNewDay(false, Boolean(snap.activeContractOrderId));
     this.setMode('playing');
     this.audio.startAmbience();
@@ -594,15 +650,20 @@ export class VesperaEngine {
       oilFlasks: this.oilFlasks,
       potionsCarried: this.potionsCarried,
       hasWateringCan: this.hasWateringCan,
+      emptyFlasks: this.emptyFlasks,
       completedDeliveriesCount: this.completedDeliveriesCount,
       activeContractOrderId: this.activeContractOrderId,
       deliveries: this.deliveries.map((d) => ({ ...d })),
       ingredients: { ...this.ingredients },
       seeds: { ...this.seeds },
       craftedPotions: { ...this.craftedPotions },
-      shelfPotions: { ...this.shelfPotions },
+      shelfSlots: [...this.shelfSlots],
       packedBoxes: { ...this.packedBoxes },
       gardenBeds: this.gardenBeds.map((b) => ({ ...b })),
+      cauldronIngredients: [...this.cauldronIngredients],
+      packingBenchPotionId: this.packingBenchPotionId,
+      cabinOilCharges: this.cabinOilCharges,
+      carryingPurchasedOilBarrel: this.carryingPurchasedOilBarrel,
     };
   }
 
@@ -614,6 +675,7 @@ export class VesperaEngine {
     this.activeBedId = null;
     this.activeDialogue = null;
     this.activeOverlay = 'none';
+    this.snapCloseBackpack3D();
     this.hourFloat = START_HOUR;
     this.maxHealth = getMaxHealthForUpgrade(this.upgrades);
     this.health = this.maxHealth;
@@ -621,6 +683,7 @@ export class VesperaEngine {
     this.body.staminaExhausted = false;
     this.sprintBoostTimer = 0;
     this.healAnimTimer = 0;
+    this.wateringAnimTimer = 0;
     this.maxLanternOil = getMaxLanternOilForUpgrade(this.upgrades);
     this.maxPotions = getMaxPotionsForUpgrade(this.upgrades);
     this.maxIngredients = getMaxIngredientStockForUpgrade(this.upgrades);
@@ -630,8 +693,18 @@ export class VesperaEngine {
     this.emberAnnounced = false;
     this.oilFlasks = Math.min(this.maxOilFlasks, Math.max(2, this.oilFlasks));
     this.potionsCarried = Math.min(this.maxPotions, Math.max(1, this.potionsCarried));
-    this.world.syncPotionShelf(this.shelfPotions);
+    this.highlightedShelfSlot = null;
+    this.activeShelfTarget = null;
+    this.world.syncPotionShelf(this.shelfSlots, null);
     this.leftHandItem = 'none';
+    this.equippedPotionId = null;
+    this.equippedIngredientId = null;
+    this.emptyFlasks = 0;
+    this.packingSealedFlashTimer = 0;
+    this.syncCauldronVisuals();
+    this.world.syncPackingCrate(this.packingBenchPotionId, false);
+    this.world.oilLevelMesh.scale.y = Math.max(0.06, this.cabinOilCharges / MAX_CABIN_OIL_CHARGES);
+    this.world.dragonflyOilBarrelGroup.visible = this.carryingPurchasedOilBarrel;
     this.activeParcelTownId = null;
     this.takeoffGraceTimer = 0;
     this.fragileBreakCooldown = 0;
@@ -752,8 +825,15 @@ export class VesperaEngine {
     this.emitHud();
   }
 
-  public toggleOverlay(overlay: 'list' | 'map') {
+  public toggleOverlay(overlay: 'list' | 'map' | 'backpack') {
     if (this.mode !== 'playing' || this.activeStation !== 'none' || this.activeDialogue !== null) return;
+    if (overlay === 'backpack') {
+      this.toggleBackpack3D();
+      return;
+    }
+    if (this.backpackPhase !== 'closed') {
+      this.snapCloseBackpack3D();
+    }
     if (this.activeOverlay === overlay) {
       this.closeOverlay();
       return;
@@ -774,6 +854,175 @@ export class VesperaEngine {
     this.emitHud();
   }
 
+  private isBackpackInteractiveOrAnimating(): boolean {
+    return this.backpackPhase !== 'closed';
+  }
+
+  private isPointInsideHorizontalCollider(x: number, z: number, testY: number): boolean {
+    for (const col of this.colliders) {
+      const minY = col.minY ?? -10;
+      if (testY > col.maxY || testY + 0.35 < minY) continue;
+      if (x >= col.minX - 0.32 && x <= col.maxX + 0.32 && z >= col.minZ - 0.32 && z <= col.maxZ + 0.32) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  private computeBackpackRestPlacement() {
+    const baseYaw = this.body.yaw;
+    const candidateOffsets: Array<{ dist: number; yawOff: number }> = [
+      { dist: 0.86, yawOff: 0 },
+      { dist: 0.68, yawOff: 0 },
+      { dist: 0.84, yawOff: 0.45 },
+      { dist: 0.84, yawOff: -0.45 },
+      { dist: 0.62, yawOff: 0.65 },
+      { dist: 0.62, yawOff: -0.65 },
+    ];
+    let chosenX = this.body.x - Math.sin(baseYaw) * 0.72;
+    let chosenZ = this.body.z - Math.cos(baseYaw) * 0.72;
+    let chosenYaw = baseYaw;
+    for (const c of candidateOffsets) {
+      const yaw = baseYaw + c.yawOff;
+      const tx = this.body.x - Math.sin(yaw) * c.dist;
+      const tz = this.body.z - Math.cos(yaw) * c.dist;
+      if (!this.isPointInsideHorizontalCollider(tx, tz, this.body.y + 0.12)) {
+        chosenX = tx;
+        chosenZ = tz;
+        chosenYaw = yaw;
+        break;
+      }
+    }
+    const rawFloor = floorHeightAt(chosenX, chosenZ);
+    const clampedY = THREE.MathUtils.clamp(rawFloor, this.body.y - 0.16, this.body.y + 0.12);
+    this.backpackRestPos.set(chosenX, clampedY, chosenZ);
+    this.backpackYaw = chosenYaw;
+  }
+
+  private syncBackpackContents() {
+    const entries = this.backpackRig.syncInventory({
+      craftedPotions: this.craftedPotions,
+      emptyFlasks: this.emptyFlasks,
+      ingredients: this.ingredients,
+      hasWateringCan: this.hasWateringCan,
+    });
+    this.backpackEmpty = entries.length === 0;
+  }
+
+  public toggleBackpack3D() {
+    if (this.mode !== 'playing' || this.activeStation !== 'none' || this.activeDialogue !== null) return;
+    if (this.backpackPhase === 'opening' || this.backpackPhase === 'open') {
+      this.closeBackpack3D();
+      return;
+    }
+    this.openBackpack3D();
+  }
+
+  public openBackpack3D() {
+    if (
+      this.mode !== 'playing' ||
+      this.activeStation !== 'none' ||
+      this.activeDialogue !== null ||
+      this.isBeingDragged
+    ) {
+      return;
+    }
+    if (this.body.isMounted) {
+      this.audio.playHurt();
+      this.showToast('Pouse e desça da libélula para abrir a mochila [1].');
+      return;
+    }
+    if (!this.body.grounded) {
+      this.audio.playHurt();
+      this.showToast('Apoie os pés no chão para abrir a mochila [1].');
+      return;
+    }
+
+    this.activeOverlay = 'none';
+    this.keysHeld.clear();
+    this.isDraggingLook = false;
+    this.pendingYawDelta = 0;
+    this.pendingPitchDelta = 0;
+    if (document.pointerLockElement === this.renderer.domElement) {
+      document.exitPointerLock?.();
+    }
+
+    if (this.backpackPhase === 'closed') {
+      this.backpackBasePitch = this.body.pitch;
+      this.backpackAnimProgress = 0;
+      this.computeBackpackRestPlacement();
+    }
+    this.syncBackpackContents();
+    this.backpackHoveredEntry = null;
+    this.backpackPhase = 'opening';
+    this.renderer.domElement.style.cursor = 'default';
+    this.audio.playBackpackOpen();
+    this.emitHud();
+  }
+
+  public closeBackpack3D() {
+    if (this.backpackPhase === 'closed' || this.backpackPhase === 'closing') return;
+    this.backpackPhase = 'closing';
+    this.backpackHoveredEntry = null;
+    this.renderer.domElement.style.cursor = '';
+    this.audio.playBackpackClose();
+    this.emitHud();
+  }
+
+  private snapCloseBackpack3D() {
+    if (this.backpackPhase === 'closed') return;
+    this.backpackPhase = 'closed';
+    this.backpackAnimProgress = 0;
+    this.backpackHoveredEntry = null;
+    this.backpackRig.root.visible = false;
+    this.renderer.domElement.style.cursor = '';
+  }
+
+  private updateBackpackHover() {
+    if (this.backpackPhase !== 'open' || this.backpackRig.hitTargets.length === 0) {
+      if (this.backpackHoveredEntry !== null) {
+        this.backpackHoveredEntry = null;
+        this.renderer.domElement.style.cursor = 'default';
+        this.emitHud();
+      }
+      return;
+    }
+    this.raycaster.setFromCamera(this.backpackMouseNdc, this.camera);
+    this.raycaster.far = 4.0;
+    const hits = this.raycaster.intersectObjects(this.backpackRig.hitTargets, false);
+    const nextEntry = hits.length > 0 ? this.backpackRig.getEntryByObject(hits[0].object) : null;
+    if (nextEntry?.key !== this.backpackHoveredEntry?.key) {
+      this.backpackHoveredEntry = nextEntry;
+      this.renderer.domElement.style.cursor = nextEntry ? 'pointer' : 'default';
+      if (nextEntry) {
+        this.audio.playBackpackHover();
+      }
+      this.emitHud();
+    }
+  }
+
+  private handleBackpackClickSelection() {
+    if (this.backpackPhase !== 'open' || !this.backpackHoveredEntry) return;
+    const entry = this.backpackHoveredEntry;
+    if (entry.kind === 'potion' && entry.potionId) {
+      this.equipPotionInHand(entry.potionId);
+    } else if (entry.kind === 'ingredient' && entry.ingredientId) {
+      this.equipIngredientInHand(entry.ingredientId);
+    } else if (entry.kind === 'empty_flask') {
+      this.equipEmptyFlaskInHand();
+    } else if (entry.kind === 'watering_can') {
+      if (this.hasWateringCan) {
+        this.leftHandItem = 'watering_can';
+        this.equippedPotionId = null;
+        this.equippedIngredientId = null;
+        this.wateringAnimTimer = 0;
+        this.audio.playTone(390, 0.07, 'triangle', 0.055);
+        this.showToast('Em mãos: Regador');
+      }
+    }
+    this.closeBackpack3D();
+  }
+
   public buyShopOffer(shopId: ShopId, offerId: string) {
     const res = purchaseShopOffer(
       shopId,
@@ -786,6 +1035,7 @@ export class VesperaEngine {
         maxOilFlasks: this.maxOilFlasks,
         ingredientsCount: this.getTotalIngredients(),
         maxIngredients: this.maxIngredients,
+        carryingPurchasedOilBarrel: this.carryingPurchasedOilBarrel,
       }
     );
     if (!res.ok) {
@@ -813,6 +1063,10 @@ export class VesperaEngine {
     }
     if (res.ingredientGain) {
       this.addIngredientClamped(res.ingredientGain.id, res.ingredientGain.amount);
+    }
+    if (res.purchasedOilBarrel) {
+      this.carryingPurchasedOilBarrel = true;
+      this.world.dragonflyOilBarrelGroup.visible = true;
     }
     this.world.shortcutMarkersGroup.visible = this.upgrades.mapShortcutsUnlocked;
     this.syncActiveParcelVisual();
@@ -862,6 +1116,109 @@ export class VesperaEngine {
       this.activeParcelTownId !== null &&
       this.packedBoxes[this.activeParcelTownId] > 0
     );
+  }
+
+  public isHoldingPotion(): boolean {
+    return (
+      this.leftHandItem === 'potion' &&
+      this.equippedPotionId !== null &&
+      this.craftedPotions[this.equippedPotionId] > 0
+    );
+  }
+
+  public isHoldingEmptyFlask(): boolean {
+    return this.leftHandItem === 'empty_flask';
+  }
+
+  public isHoldingIngredient(): boolean {
+    return (
+      this.leftHandItem === 'ingredient' &&
+      this.equippedIngredientId !== null &&
+      this.ingredients[this.equippedIngredientId] > 0
+    );
+  }
+
+  public isHoldingWateringCan(): boolean {
+    return this.hasWateringCan && this.leftHandItem === 'watering_can';
+  }
+
+  private syncEquippedPotion() {
+    if (this.leftHandItem === 'potion') {
+      if (!this.equippedPotionId || this.craftedPotions[this.equippedPotionId] <= 0) {
+        this.equippedPotionId = null;
+        this.leftHandItem = 'none';
+      }
+      this.equippedIngredientId = null;
+    } else if (this.leftHandItem === 'ingredient') {
+      if (!this.equippedIngredientId || this.ingredients[this.equippedIngredientId] <= 0) {
+        this.equippedIngredientId = null;
+        this.leftHandItem = 'none';
+      }
+      this.equippedPotionId = null;
+    } else if (this.leftHandItem === 'watering_can') {
+      if (!this.hasWateringCan) {
+        this.leftHandItem = 'none';
+      }
+      this.equippedPotionId = null;
+      this.equippedIngredientId = null;
+    } else {
+      this.equippedPotionId = null;
+      this.equippedIngredientId = null;
+    }
+  }
+
+  public equipPotionInHand(potionId: PotionId) {
+    if (this.craftedPotions[potionId] <= 0) {
+      this.audio.playHurt();
+      this.showToast(`Sem ${POTION_NAMES[potionId]} na mochila.`);
+      return;
+    }
+    this.leftHandItem = 'potion';
+    this.equippedPotionId = potionId;
+    this.equippedIngredientId = null;
+    this.wateringAnimTimer = 0;
+    this.activeOverlay = 'none';
+    this.keysHeld.clear();
+    this.audio.playTone(420, 0.07, 'triangle', 0.06);
+    this.showToast(`Em mãos: ${POTION_NAMES[potionId]}`);
+    this.emitHud();
+  }
+
+  public equipIngredientInHand(ingredientId: IngredientId) {
+    if (this.ingredients[ingredientId] <= 0) {
+      this.audio.playHurt();
+      this.showToast(`Sem ${INGREDIENT_NAMES[ingredientId]} na mochila.`);
+      return;
+    }
+    this.leftHandItem = 'ingredient';
+    this.equippedIngredientId = ingredientId;
+    this.equippedPotionId = null;
+    this.wateringAnimTimer = 0;
+    this.activeOverlay = 'none';
+    this.keysHeld.clear();
+    this.audio.playTone(460, 0.07, 'triangle', 0.055);
+    this.showToast(`Em mãos: ${INGREDIENT_NAMES[ingredientId]}`);
+    this.emitHud();
+  }
+
+  public equipEmptyFlaskInHand() {
+    this.emptyFlasks = Math.max(1, this.emptyFlasks);
+    this.leftHandItem = 'empty_flask';
+    this.equippedPotionId = null;
+    this.equippedIngredientId = null;
+    this.wateringAnimTimer = 0;
+    this.audio.playTone(520, 0.07, 'sine', 0.055);
+    this.showToast('Em mãos: Frasco Vazio');
+    this.emitHud();
+  }
+
+  public unequipHandItem() {
+    this.leftHandItem = 'none';
+    this.equippedPotionId = null;
+    this.equippedIngredientId = null;
+    this.wateringAnimTimer = 0;
+    this.audio.playTone(280, 0.05, 'triangle', 0.04);
+    this.emitHud();
   }
 
   private syncActiveParcelVisual() {
@@ -1056,6 +1413,7 @@ export class VesperaEngine {
       this.world.droppedParcelGroup.visible = false;
     }
     this.syncActiveParcelVisual();
+    this.syncEquippedPotion();
     this.audio.playInteract();
     this.showToast(res.message);
     this.emitHud();
@@ -1080,6 +1438,7 @@ export class VesperaEngine {
     this.packedBoxes = res.packedBoxes;
     this.activeParcelTownId = order.townId;
     this.leftHandItem = 'parcel_box';
+    this.equippedPotionId = null;
     this.syncActiveParcelVisual();
     this.audio.playDelivery();
     this.showToast(`${res.message} Caixa Embalada visível [5].`);
@@ -1229,88 +1588,140 @@ export class VesperaEngine {
     this.emitHud();
   }
 
-  public storePotionOnShelf(potionId: PotionId) {
-    const res = storePotionInShelf(potionId, this.craftedPotions, this.shelfPotions);
-    if (!res.ok) {
+  private syncCauldronVisuals() {
+    const evalMix = evaluateCauldronMix(this.cauldronIngredients);
+    this.world.syncCauldronVisual(
+      evalMix.brewHex,
+      evalMix.emissiveHex,
+      evalMix.state,
+      this.cauldronIngredients.length
+    );
+  }
+
+  private addIngredientToCauldron(id: IngredientId) {
+    if (this.ingredients[id] <= 0) {
+      this.syncEquippedPotion();
       this.audio.playHurt();
-      this.showToast(res.message);
+      this.showToast(`Sem ${INGREDIENT_NAMES[id]} na mochila.`);
       this.emitHud();
       return;
     }
-    this.craftedPotions = res.craftedPotions;
-    this.shelfPotions = res.shelfPotions;
-    this.world.syncPotionShelf(this.shelfPotions);
-    this.audio.playInteract();
-    this.showToast(res.message);
-    this.emitHud();
-  }
-
-  public takePotionFromShelf(potionId: PotionId) {
-    const res = takePotionFromShelfInventory(potionId, this.craftedPotions, this.shelfPotions);
-    if (!res.ok) {
+    if (this.cauldronIngredients.length >= MAX_CAULDRON_INGREDIENTS) {
       this.audio.playHurt();
-      this.showToast(res.message);
-      this.emitHud();
+      this.showToast('Caldeirão cheio (3/3). Aperte [F] para esvaziar ou engarrafe com Frasco Vazio!');
       return;
     }
-    this.craftedPotions = res.craftedPotions;
-    this.shelfPotions = res.shelfPotions;
-    this.world.syncPotionShelf(this.shelfPotions);
-    this.audio.playInteract();
-    this.showToast(res.message);
-    this.emitHud();
-  }
 
-  public craftInCauldron(a: IngredientId, b: IngredientId) {
-    if (a === b) {
-      if (this.ingredients[a] < 2) {
-        this.showToast(`Precisa de 2x ${INGREDIENT_NAMES[a]} para misturar.`);
-        return;
-      }
-      this.ingredients[a] -= 2;
+    this.ingredients[id] -= 1;
+    if (this.ingredients[id] <= 0) {
+      this.leftHandItem = 'none';
+      this.equippedIngredientId = null;
+    }
+
+    this.cauldronIngredients.push(id);
+    const evalMix = evaluateCauldronMix(this.cauldronIngredients);
+    this.syncCauldronVisuals();
+    this.world.spawnCauldronSplash(evalMix.brewHex, evalMix.state === 'ready');
+    this.audio.playCauldronBubble(evalMix.state === 'ready', evalMix.state === 'spoiled');
+
+    if (evalMix.state === 'ready' && evalMix.craftResult) {
+      this.showToast(
+        `${INGREDIENT_NAMES[id]} no caldeirão! ${evalMix.craftResult.title} pronto — pegue um Frasco Vazio no cesto e aperte [E] para engarrafar!`
+      );
+    } else if (evalMix.state === 'spoiled') {
+      this.showToast(
+        `${INGREDIENT_NAMES[id]} estragou a mistura! Aperte [F] olhando para o caldeirão para esvaziar.`
+      );
     } else {
-      if (this.ingredients[a] < 1 || this.ingredients[b] < 1) {
-        this.showToast('Ingredientes insuficientes para esta mistura.');
-        return;
-      }
-      this.ingredients[a] -= 1;
-      this.ingredients[b] -= 1;
+      this.showToast(
+        `${INGREDIENT_NAMES[id]} adicionado ao caldeirão (${this.cauldronIngredients.length}/${MAX_CAULDRON_INGREDIENTS}).`
+      );
+    }
+    this.emitHud();
+  }
+
+  private emptyCauldron() {
+    if (this.cauldronIngredients.length === 0) return;
+    this.cauldronIngredients = [];
+    this.syncCauldronVisuals();
+    this.audio.playCauldronEmpty();
+    this.showToast('Caldeirão esvaziado!');
+    this.emitHud();
+  }
+
+  private bottleReadyCauldron() {
+    const evalMix = evaluateCauldronMix(this.cauldronIngredients);
+    if (evalMix.state !== 'ready' || !evalMix.craftResult) return;
+    if (!this.isHoldingEmptyFlask()) {
+      this.audio.playHurt();
+      this.showToast('Pegue um Frasco Vazio no Cesto ao lado do caldeirão [E] para engarrafar!');
+      return;
     }
 
-    const res = previewCraft(a, b);
+    const res = evalMix.craftResult;
+    const readyHex = evalMix.brewHex;
+    this.emptyFlasks = Math.max(0, this.emptyFlasks - 1);
+    this.cauldronIngredients = [];
+    this.syncCauldronVisuals();
+    this.world.spawnCauldronSplash(readyHex, true);
+    this.audio.playBottlingPotion();
+
     if (res.kind === 'order_potion' && res.potionId) {
       this.craftedPotions[res.potionId] += 1;
+      // Empty flask in hand turns directly into the bottled ready potion in hand
+      this.leftHandItem = 'potion';
+      this.equippedPotionId = res.potionId;
+      this.equippedIngredientId = null;
+
+      let bonusTotal = evalMix.bonusExtraBottle ? 1 : 0;
       const extraChance = getCauldronExtraBottleChance(this.upgrades);
-      const gotExtraBottle = extraChance > 0 && Math.random() < extraChance;
-      if (gotExtraBottle) {
-        this.shelfPotions[res.potionId] += 1;
-        this.world.syncPotionShelf(this.shelfPotions);
+      if (extraChance > 0 && Math.random() < extraChance) {
+        bonusTotal += 1;
       }
-      this.audio.playDelivery();
+      let bonusOnShelf = 0;
+      let bonusInBag = 0;
+      for (let i = 0; i < bonusTotal; i++) {
+        const emptySlot = findFirstEmptyShelfSlot(this.shelfSlots);
+        if (emptySlot >= 0) {
+          this.shelfSlots[emptySlot] = res.potionId;
+          bonusOnShelf += 1;
+        } else {
+          this.craftedPotions[res.potionId] += 1;
+          bonusInBag += 1;
+        }
+      }
+      if (bonusOnShelf > 0) {
+        this.world.syncPotionShelf(this.shelfSlots, this.highlightedShelfSlot);
+      }
+      const bonusParts: string[] = [];
+      if (bonusOnShelf > 0) bonusParts.push(`+${bonusOnShelf} extra na Estante`);
+      if (bonusInBag > 0) bonusParts.push(`+${bonusInBag} extra na Mochila`);
       this.showToast(
-        gotExtraBottle
-          ? `${res.title} preparado! Caldeirão de Cobre gerou +1 ${POTION_NAMES[res.potionId]} extra na Estante!`
-          : `${res.title} preparado! (${res.description})`
+        bonusParts.length > 0
+          ? `${res.title} engarrafado em mãos! (${bonusParts.join(' · ')})`
+          : `${res.title} engarrafado diretamente na mão! Leve à Estante ou Caixa de Embalagem.`
       );
     } else if (res.kind === 'lantern_oil') {
+      this.leftHandItem = 'none';
+      this.equippedPotionId = null;
+      this.equippedIngredientId = null;
       if (res.oilGain) {
         this.lanternOil = Math.min(this.maxLanternOil, this.lanternOil + res.oilGain);
         this.emberAnnounced = false;
       }
+      let addedFlasks = 0;
       if (res.oilFlaskGain) {
-        const addedFlasks = this.addOilFlasksClamped(res.oilFlaskGain);
-        if (addedFlasks < res.oilFlaskGain) {
-          this.showToast(
-            `${res.title} criado! (+${addedFlasks} frasco; bolsa de óleo em ${this.oilFlasks}/${this.maxOilFlasks})`
-          );
-          this.audio.playInteract();
-          this.emitHud();
-          return;
-        }
+        addedFlasks = this.addOilFlasksClamped(res.oilFlaskGain);
       }
-      this.audio.playInteract();
-      this.showToast(`${res.title} criado! (${res.description})`);
+      this.showToast(
+        res.oilFlaskGain && addedFlasks < res.oilFlaskGain
+          ? `${res.title} engarrafado! (+${addedFlasks} frasco; bolsa em ${this.oilFlasks}/${this.maxOilFlasks})`
+          : `${res.title} engarrafado! (${res.description})`
+      );
     } else {
+      this.leftHandItem = 'none';
+      this.equippedPotionId = null;
+      this.equippedIngredientId = null;
       if (res.healthPotionGain) {
         this.potionsCarried = Math.min(this.maxPotions, this.potionsCarried + res.healthPotionGain);
       }
@@ -1318,9 +1729,102 @@ export class VesperaEngine {
         this.lanternOil = Math.min(this.maxLanternOil, this.lanternOil + res.oilGain);
         this.emberAnnounced = false;
       }
-      this.audio.playInteract();
-      this.showToast(`${res.title} criado!`);
+      this.showToast(`${res.title} engarrafado na bolsa de cura [Q]!`);
     }
+    this.emitHud();
+  }
+
+  private retrievePotionFromPackingCrate() {
+    if (!this.packingBenchPotionId) return;
+    const pid = this.packingBenchPotionId;
+    this.packingBenchPotionId = null;
+    this.packingSealedFlashTimer = 0;
+    this.craftedPotions[pid] += 1;
+    this.world.syncPackingCrate(null, false);
+    if (this.leftHandItem === 'none') {
+      this.leftHandItem = 'potion';
+      this.equippedPotionId = pid;
+      this.equippedIngredientId = null;
+    }
+    this.audio.playInteract();
+    this.showToast(`${POTION_NAMES[pid]} retirada da caixa.`);
+    this.emitHud();
+  }
+
+  private handlePackingBenchInteract() {
+    if (this.packingBenchPotionId === null) {
+      if (!this.isHoldingPotion() || !this.equippedPotionId) {
+        this.audio.playHurt();
+        this.showToast('Segure uma poção pela Mochila [1] ou Estante para colocar na caixa aberta.');
+        return;
+      }
+      const pid = this.equippedPotionId;
+      this.craftedPotions[pid] -= 1;
+      this.packingBenchPotionId = pid;
+      this.packingSealedFlashTimer = 0;
+      this.leftHandItem = 'none';
+      this.equippedPotionId = null;
+      this.equippedIngredientId = null;
+      this.world.syncPackingCrate(pid, false);
+      this.audio.playBoxPack();
+      this.showToast(`${POTION_NAMES[pid]} colocada na caixa aberta! Aperte [E] para lacrar.`);
+      this.emitHud();
+      return;
+    }
+
+    const benchPid = this.packingBenchPotionId;
+    const activeOrder = this.activeContractOrderId
+      ? this.deliveries.find((d) => d.id === this.activeContractOrderId && !d.delivered)
+      : undefined;
+
+    if (
+      !activeOrder ||
+      activeOrder.potionId !== benchPid ||
+      this.packedBoxes[activeOrder.townId] > 0
+    ) {
+      // Take the bottle back if there is no matching contract or box already packed
+      this.retrievePotionFromPackingCrate();
+      if (!activeOrder) {
+        this.showToast(
+          `${POTION_NAMES[benchPid]} retirada. Aceite um pedido no Mural antes de lacrar!`
+        );
+      } else if (activeOrder.potionId !== benchPid) {
+        this.showToast(
+          `${POTION_NAMES[benchPid]} retirada — o contrato ativo pede ${activeOrder.potionName}.`
+        );
+      }
+      return;
+    }
+
+    // Seal crate into packed box using packPotionIntoBox contract rules
+    const tempPotions = {
+      ...this.craftedPotions,
+      [benchPid]: this.craftedPotions[benchPid] + 1,
+    };
+    const res = packPotionIntoBox(
+      activeOrder,
+      tempPotions,
+      this.packedBoxes,
+      this.activeContractOrderId
+    );
+    if (!res.ok) {
+      this.audio.playHurt();
+      this.showToast(res.message);
+      this.emitHud();
+      return;
+    }
+    this.craftedPotions = res.craftedPotions;
+    this.packedBoxes = res.packedBoxes;
+    this.packingBenchPotionId = null;
+    this.packingSealedFlashTimer = 1.05;
+    this.world.syncPackingCrate(null, true);
+    this.activeParcelTownId = activeOrder.townId;
+    this.leftHandItem = 'parcel_box';
+    this.equippedPotionId = null;
+    this.equippedIngredientId = null;
+    this.syncActiveParcelVisual();
+    this.audio.playBoxSeal();
+    this.showToast(`${res.message} Caixa Embalada em mãos [5]!`);
     this.emitHud();
   }
 
@@ -1372,12 +1876,45 @@ export class VesperaEngine {
   public equipLeftHand(item: LeftHandItem) {
     if (item === 'none') {
       this.leftHandItem = 'none';
+      this.equippedPotionId = null;
+      this.equippedIngredientId = null;
+      this.wateringAnimTimer = 0;
+      this.emitHud();
+      return;
+    }
+    if (item === 'potion' || item === 'ingredient') {
+      this.toggleOverlay('backpack');
+      return;
+    }
+    if (item === 'empty_flask') {
+      this.equipEmptyFlaskInHand();
+      return;
+    }
+    if (item === 'watering_can') {
+      if (!this.hasWateringCan) {
+        this.audio.playHurt();
+        this.showToast('Pegue o Regador ao lado da porta da cabana.');
+        return;
+      }
+      if (this.leftHandItem === 'watering_can') {
+        this.leftHandItem = 'none';
+        this.wateringAnimTimer = 0;
+        this.audio.playTone(280, 0.05, 'triangle', 0.04);
+        this.showToast('Regador guardado na bolsa.');
+      } else {
+        this.leftHandItem = 'watering_can';
+        this.equippedPotionId = null;
+        this.equippedIngredientId = null;
+        this.wateringAnimTimer = 0;
+        this.audio.playTone(390, 0.07, 'triangle', 0.055);
+        this.showToast('Em mãos: Regador');
+      }
       this.emitHud();
       return;
     }
     const packedIds = this.getPackedTownIds();
     if (packedIds.length === 0) {
-      this.showToast('Nenhuma Caixa Embalada na bolsa. Embale na Estação de Embalagem!');
+      this.showToast('Nenhuma Caixa Embalada na bolsa. Embale na Mesa de Embalagem!');
       return;
     }
     if (this.leftHandItem === 'parcel_box') {
@@ -1401,6 +1938,9 @@ export class VesperaEngine {
         this.activeParcelTownId = this.activeInteractable.townId;
       }
       this.leftHandItem = 'parcel_box';
+      this.equippedPotionId = null;
+      this.equippedIngredientId = null;
+      this.wateringAnimTimer = 0;
       this.syncActiveParcelVisual();
     }
     this.audio.playTone(320, 0.06, 'triangle', 0.05);
@@ -1412,7 +1952,8 @@ export class VesperaEngine {
       this.mode !== 'playing' ||
       this.activeStation !== 'none' ||
       this.activeDialogue !== null ||
-      this.activeOverlay !== 'none'
+      this.activeOverlay !== 'none' ||
+      this.backpackPhase !== 'closed'
     )
       return;
     const canvas = this.renderer.domElement;
@@ -1490,10 +2031,38 @@ export class VesperaEngine {
       return;
     }
 
+    if (this.backpackPhase === 'opening' || this.backpackPhase === 'open') {
+      if (code === 'Escape' || code === 'Digit1') {
+        e.preventDefault();
+        this.closeBackpack3D();
+      } else if (code === 'Digit2') {
+        e.preventDefault();
+        this.snapCloseBackpack3D();
+        this.toggleOverlay('list');
+      } else if (code === 'Digit3') {
+        e.preventDefault();
+        this.snapCloseBackpack3D();
+        this.toggleOverlay('map');
+      }
+      return;
+    }
+
+    if (this.backpackPhase === 'closing') {
+      if (code === 'Digit1') {
+        e.preventDefault();
+        this.openBackpack3D();
+      }
+      return;
+    }
+
     if (this.activeOverlay !== 'none') {
       if (code === 'Escape' || code === 'KeyE') {
         e.preventDefault();
         this.closeOverlay();
+      } else if (code === 'Digit1') {
+        e.preventDefault();
+        this.closeOverlay();
+        this.toggleBackpack3D();
       } else if (code === 'Digit2') {
         e.preventDefault();
         this.toggleOverlay('list');
@@ -1535,21 +2104,32 @@ export class VesperaEngine {
           this.interactJustPressed = true;
         }
       }
-      if (code === 'KeyF') this.toggleLanternMode();
+      if (code === 'KeyF') {
+        if (
+          !this.body.isMounted &&
+          this.activeInteractable?.kind === 'cauldron' &&
+          this.cauldronIngredients.length > 0
+        ) {
+          this.emptyCauldron();
+        } else if (
+          !this.body.isMounted &&
+          this.activeInteractable?.kind === 'packing_station' &&
+          this.packingBenchPotionId !== null
+        ) {
+          this.retrievePotionFromPackingCrate();
+        } else {
+          this.toggleLanternMode();
+        }
+      }
       if (code === 'KeyR') this.useOilFlaskJustPressed = true;
-      if (code === 'KeyQ' || code === 'Digit1') this.usePotionJustPressed = true;
+      if (code === 'KeyQ') this.usePotionJustPressed = true;
+      if (code === 'Digit1') this.toggleBackpack3D();
       if (code === 'KeyG') this.useSoundFlaskJustPressed = true;
       if (code === 'KeyT') this.useSweetJustPressed = true;
       if (code === 'KeyV') this.useSprintTonicJustPressed = true;
       if (code === 'Digit2') this.toggleOverlay('list');
       if (code === 'Digit3') this.toggleOverlay('map');
-      if (code === 'Digit4') {
-        this.showToast(
-          this.hasWateringCan
-            ? 'Regador guardado na bolsa: aperte [E] perto de um canteiro seco para regar.'
-            : 'Pegue o Regador ao lado da porta da cabana.'
-        );
-      }
+      if (code === 'Digit4') this.equipLeftHand('watering_can');
       if (code === 'Digit5') this.equipLeftHand('parcel_box');
     }
     this.keysHeld.add(code);
@@ -1580,6 +2160,13 @@ export class VesperaEngine {
     e.preventDefault();
   };
 
+  private updateBackpackNdcFromMouse(e: MouseEvent) {
+    const rect = this.renderer.domElement.getBoundingClientRect();
+    if (rect.width <= 0 || rect.height <= 0) return;
+    this.backpackMouseNdc.x = ((e.clientX - rect.left) / rect.width) * 2 - 1;
+    this.backpackMouseNdc.y = -((e.clientY - rect.top) / rect.height) * 2 + 1;
+  }
+
   private handleMouseDown = (e: MouseEvent) => {
     if (
       this.mode !== 'playing' ||
@@ -1588,6 +2175,14 @@ export class VesperaEngine {
       this.activeOverlay !== 'none'
     )
       return;
+    if (this.backpackPhase !== 'closed') {
+      if (e.button === 0 && this.backpackPhase === 'open') {
+        this.updateBackpackNdcFromMouse(e);
+        this.updateBackpackHover();
+        this.handleBackpackClickSelection();
+      }
+      return;
+    }
     this.audio.startAmbience();
     if (e.button === 2) {
       e.preventDefault();
@@ -1610,6 +2205,13 @@ export class VesperaEngine {
       this.activeOverlay !== 'none'
     )
       return;
+    if (this.backpackPhase !== 'closed') {
+      this.updateBackpackNdcFromMouse(e);
+      if (this.backpackPhase === 'open') {
+        this.updateBackpackHover();
+      }
+      return;
+    }
     if (this.isPointerLocked || this.isDraggingLook) {
       const sens = 0.0024;
       this.pendingYawDelta -= e.movementX * sens;
@@ -1701,11 +2303,21 @@ export class VesperaEngine {
     this.updateAtmosphere();
     this.syncPs1LightUniforms();
 
-    // Pass 1: Render low-res PS1 3D world + carried Caixa Embalada (only when isCarryingBox === true)
+    // Pass 1: Render low-res PS1 3D world + carried item viewmodel
     this.renderer.setRenderTarget(this.ps1RenderTarget);
     this.renderer.clear();
     this.renderer.render(this.scene, this.camera);
-    if (this.mode === 'playing' && this.isCarryingBox()) {
+    if (
+      this.mode === 'playing' &&
+      !this.body.isMounted &&
+      this.backpackPhase !== 'opening' &&
+      this.backpackPhase !== 'open' &&
+      (this.isCarryingBox() ||
+        this.isHoldingPotion() ||
+        this.isHoldingEmptyFlask() ||
+        this.isHoldingIngredient() ||
+        this.isHoldingWateringCan())
+    ) {
       this.renderer.clearDepth();
       this.renderer.render(this.viewmodel.scene, this.viewmodel.camera);
     }
@@ -1840,7 +2452,16 @@ export class VesperaEngine {
     this.world.npcGroups.forEach((npc) => {
       npc.group.position.y = npc.baseY + Math.sin(this.elapsed * 2.1 + npc.phase) * 0.04;
     });
-    this.world.cauldronBrew.position.y = 1.54 + Math.sin(this.elapsed * 3.0) * 0.025;
+    const cauldronEval = evaluateCauldronMix(this.cauldronIngredients);
+    const baseBrewY = this.cauldronIngredients.length === 0 ? 1.44 : 1.54;
+    this.world.cauldronBrew.position.y = baseBrewY + Math.sin(this.elapsed * 3.0) * 0.015;
+    this.world.updateCauldronParticles(dt, cauldronEval.state, cauldronEval.brewHex);
+    if (this.packingSealedFlashTimer > 0) {
+      this.packingSealedFlashTimer = Math.max(0, this.packingSealedFlashTimer - dt);
+      if (this.packingSealedFlashTimer === 0) {
+        this.world.syncPackingCrate(this.packingBenchPotionId, false);
+      }
+    }
   }
 
   private updateParticles(dt: number) {
@@ -1864,7 +2485,7 @@ export class VesperaEngine {
       this.activeDialogue !== null ||
       this.activeOverlay !== 'none'
     ) {
-      // Freeze player movement while reading 2D overlays, Mural, Cauldron, or Town/Shop dialogue
+      // Freeze player movement while reading 2D overlays, Mural, or Town/Shop dialogue
       this.audio.silenceDragonflyFlightAudio();
       if (this.activeOverlay === 'map') {
         this.hudEmitTimer += dt;
@@ -1872,6 +2493,119 @@ export class VesperaEngine {
           this.hudEmitTimer = 0;
           this.emitHud();
         }
+      }
+      return;
+    }
+
+    if (this.backpackPhase !== 'closed') {
+      this.audio.silenceDragonflyFlightAudio();
+      this.body.vx = 0;
+      this.body.vz = 0;
+      this.jumpJustPressed = false;
+      this.interactJustPressed = false;
+      this.pendingYawDelta = 0;
+      this.pendingPitchDelta = 0;
+      this.activePrompt = null;
+
+      if (this.backpackPhase === 'opening') {
+        this.backpackAnimProgress = Math.min(
+          1,
+          this.backpackAnimProgress + dt / BACKPACK_OPEN_DURATION
+        );
+        if (this.backpackAnimProgress >= 1) {
+          this.backpackPhase = 'open';
+          this.updateBackpackHover();
+          this.emitHud();
+        }
+      } else if (this.backpackPhase === 'closing') {
+        this.backpackAnimProgress = Math.max(
+          0,
+          this.backpackAnimProgress - dt / BACKPACK_CLOSE_DURATION
+        );
+        if (this.backpackAnimProgress <= 0) {
+          this.backpackPhase = 'closed';
+          this.backpackRig.root.visible = false;
+          this.body.pitch = this.backpackBasePitch;
+          this.renderer.domElement.style.cursor = '';
+          this.emitHud();
+        }
+      }
+
+      const p = this.backpackAnimProgress;
+      const crouchT = THREE.MathUtils.smoothstep(p, 0, 0.85);
+      const eyeHeight = THREE.MathUtils.lerp(PLAYER_EYE_HEIGHT, 0.88, crouchT);
+      const leanFwd = crouchT * 0.06;
+      const curPitch = THREE.MathUtils.lerp(this.backpackBasePitch, -0.66, crouchT);
+      const sinY = Math.sin(this.body.yaw);
+      const cosY = Math.cos(this.body.yaw);
+
+      this.camera.position.set(
+        this.body.x - sinY * leanFwd,
+        this.body.y + eyeHeight,
+        this.body.z - cosY * leanFwd
+      );
+      this.camera.rotation.set(curPitch, this.body.yaw, 0, 'YXZ');
+      this.camera.updateMatrixWorld();
+
+      this.backpackRig.setPose(
+        this.backpackRestPos,
+        this.backpackYaw,
+        p,
+        this.backpackHoveredEntry?.key ?? null,
+        this.elapsed
+      );
+
+      if (this.backpackPhase === 'open') {
+        this.updateBackpackHover();
+      }
+
+      const inCabinBag =
+        Math.hypot(this.body.x - CABIN_CENTER.x, this.body.z - CABIN_CENTER.z) < 4.5;
+      const atmoBag = computeAtmosphere(this.hourFloat);
+      const lightProfileBag = getLanternLightProfile(
+        this.lanternMode,
+        this.lanternOil,
+        atmoBag.lanternWarmth,
+        inCabinBag,
+        getLanternDrainMultiplier(this.upgrades),
+        this.upgrades.lanternLevel
+      );
+      const flickerBag = 0.92 + Math.sin(this.elapsed * 14) * 0.08;
+      this.playerLanternLight.position.set(
+        this.camera.position.x - sinY * 0.35 + cosY * 0.22,
+        Math.max(this.body.y + 0.42, this.camera.position.y - 0.55),
+        this.camera.position.z - cosY * 0.35 - sinY * 0.22
+      );
+      this.playerLanternLight.distance = lightProfileBag.radius;
+      this.playerLanternLight.intensity = lightProfileBag.intensity * flickerBag;
+      this.playerLanternLight.color.setHex(
+        lightProfileBag.effectiveState === 'ember' ? 0xff5a22 : 0xff9a3d
+      );
+
+      this.viewmodel.uniforms.uLanternColor.value.copy(this.playerLanternLight.color);
+      this.viewmodel.uniforms.uLanternIntensity.value =
+        lightProfileBag.effectiveState === 'off'
+          ? 0.08
+          : Math.min(2.2, lightProfileBag.intensity * 0.45) * flickerBag;
+      this.viewmodel.update(
+        this.elapsed,
+        this.body.walkDistance,
+        0,
+        false,
+        this.settings.headBobEnabled,
+        this.isCarryingBox(),
+        this.isHoldingPotion() ? this.equippedPotionId : null,
+        this.isHoldingEmptyFlask(),
+        this.isHoldingIngredient() ? this.equippedIngredientId : null,
+        this.isHoldingWateringCan(),
+        0,
+        this.settings.ps1JitterEnabled
+      );
+
+      this.hudEmitTimer += dt;
+      if (this.hudEmitTimer >= 0.08) {
+        this.hudEmitTimer = 0;
+        this.emitHud();
       }
       return;
     }
@@ -1952,11 +2686,16 @@ export class VesperaEngine {
     const sprint = this.keysHeld.has('ShiftLeft') || this.keysHeld.has('ShiftRight');
     const ascend =
       (this.keysHeld.has('Space') ? 1 : 0) -
-      (this.keysHeld.has('ControlLeft') || this.keysHeld.has('KeyC') ? 1 : 0);
+      (this.keysHeld.has('ControlLeft') ||
+      this.keysHeld.has('ControlRight') ||
+      this.keysHeld.has('KeyC')
+        ? 1
+        : 0);
 
     this.sprintBoostTimer = Math.max(0, this.sprintBoostTimer - dt);
     this.takeoffGraceTimer = Math.max(0, this.takeoffGraceTimer - dt);
     this.fragileBreakCooldown = Math.max(0, this.fragileBreakCooldown - dt);
+    this.ceilingToastCooldown = Math.max(0, this.ceilingToastCooldown - dt);
     const flightMods = getDragonflyFlightModifiers(this.upgrades);
 
     const struggleInput = this.struggleJustPressed || this.jumpJustPressed;
@@ -1982,6 +2721,16 @@ export class VesperaEngine {
     );
     this.stamina = moveRes.stamina;
     this.jumpJustPressed = false;
+
+    if (moveRes.hitCeiling) {
+      if (
+        this.ceilingToastCooldown <= 0 ||
+        this.toastMessage !== 'Você não consegue voar mais que isso'
+      ) {
+        this.showToast('Você não consegue voar mais que isso');
+        this.ceilingToastCooldown = 1.6;
+      }
+    }
 
     if (moveRes.jumped) this.audio.playJump();
     if (moveRes.landed) {
@@ -2070,6 +2819,10 @@ export class VesperaEngine {
         this.showToast(`Poção de cura bebida (+${gained} Vitalidade · restam ${this.potionsCarried})!`);
         this.emitHud();
       }
+    }
+
+    if (this.wateringAnimTimer > 0) {
+      this.wateringAnimTimer = Math.max(0, this.wateringAnimTimer - dt);
     }
 
     this.world.dragonflyGroup.visible = true;
@@ -2177,6 +2930,14 @@ export class VesperaEngine {
     );
 
     const carryingBox = this.isCarryingBox();
+    const heldPotion = this.isHoldingPotion() ? this.equippedPotionId : null;
+    const heldEmptyFlask = this.isHoldingEmptyFlask();
+    const heldIngredient = this.isHoldingIngredient() ? this.equippedIngredientId : null;
+    const heldWateringCan = this.isHoldingWateringCan();
+    const wateringPourProgress =
+      this.wateringAnimTimer > 0
+        ? Math.min(1, Math.max(0, 1 - this.wateringAnimTimer / WATERING_ANIM_DURATION))
+        : 0;
     this.viewmodel.uniforms.uLanternColor.value.copy(this.playerLanternLight.color);
     this.viewmodel.uniforms.uLanternIntensity.value =
       activeProfile.effectiveState === 'off'
@@ -2189,10 +2950,16 @@ export class VesperaEngine {
       this.body.isMounted,
       this.settings.headBobEnabled,
       carryingBox,
+      heldPotion,
+      heldEmptyFlask,
+      heldIngredient,
+      heldWateringCan,
+      wateringPourProgress,
       this.settings.ps1JitterEnabled
     );
 
-    this.world.oilLevelMesh.scale.y = Math.max(0.08, oilRatio);
+    this.world.oilLevelMesh.scale.y = Math.max(0.06, this.cabinOilCharges / MAX_CABIN_OIL_CHARGES);
+    this.world.dragonflyOilBarrelGroup.visible = this.carryingPurchasedOilBarrel;
 
     this.hudEmitTimer += dt;
     const hudInterval = this.isBeingDragged ? 0.045 : 0.12;
@@ -2966,21 +3733,104 @@ export class VesperaEngine {
   }
 
   private updateGazeInteractables() {
-    // 1. Direct center-crosshair raycast against tagged interactable meshes (including hit proxies)
+    // 1. Direct center-crosshair raycast against tagged interactable meshes (including per-slot shelf bottles)
     this.raycaster.setFromCamera(this._ndcCenter, this.camera);
     this.raycaster.far = 5.5;
     const hits = this.raycaster.intersectObjects(this.world.interactableTargets, true);
 
+    this.activeShelfTarget = null;
+    let nextHighlightedSlot: number | null = null;
     let best: InteractableInfo | null = null;
+
     for (const hit of hits) {
       const id = hit.object.userData.interactableId as string | undefined;
       if (!id) continue;
+
+      if (id.startsWith('potion_shelf_slot_') || id === 'potion_shelf_frame') {
+        if (hit.distance > 3.6 || this.body.isMounted) continue;
+
+        if (this.isHoldingPotion() && this.equippedPotionId) {
+          const slotIdx = hit.object.userData.shelfSlotIndex as number | undefined;
+          if (id.startsWith('potion_shelf_slot_') && slotIdx !== undefined) {
+            if (this.shelfSlots[slotIdx] === null) {
+              this.activeShelfTarget = { kind: 'place', slotIndex: slotIdx };
+              break;
+            }
+            // Looking straight at an already occupied bottle: stop raycast without placing over it
+            break;
+          }
+          const preferredTier = hit.object.userData.shelfTier as number | undefined;
+          const freeSlot = this.world.getNearestFreeShelfSlotForHit(
+            hit.point,
+            this.shelfSlots,
+            preferredTier
+          );
+          this.activeShelfTarget = {
+            kind: 'place',
+            slotIndex: freeSlot !== null ? freeSlot : -1,
+          };
+          break;
+        }
+
+        if (this.leftHandItem === 'none') {
+          const slotIdx = hit.object.userData.shelfSlotIndex as number | undefined;
+          if (id.startsWith('potion_shelf_slot_') && slotIdx !== undefined) {
+            const pid = this.shelfSlots[slotIdx];
+            if (pid !== null) {
+              nextHighlightedSlot = slotIdx;
+              this.activeShelfTarget = { kind: 'take', slotIndex: slotIdx, potionId: pid };
+              break;
+            }
+            continue;
+          }
+          // Hit wooden frame/plank while empty-handed -> prevent outdoor targets behind wall from leaking
+          break;
+        }
+
+        // Holding parcel box while looking at shelf
+        break;
+      }
+
       const candidate = this.world.interactables.find((it) => it.id === id);
       if (!candidate) continue;
       if (this.isInteractableSkipped(candidate)) continue;
       if (hit.distance <= candidate.radius + 1.4) {
         best = candidate;
         break;
+      }
+    }
+
+    if (nextHighlightedSlot !== this.highlightedShelfSlot) {
+      this.highlightedShelfSlot = nextHighlightedSlot;
+      this.world.syncPotionShelf(this.shelfSlots, this.highlightedShelfSlot);
+    }
+
+    if (this.activeShelfTarget) {
+      this.activeInteractable = null;
+      if (this.activeShelfTarget.kind === 'place' && this.equippedPotionId) {
+        const potionName = POTION_NAMES[this.equippedPotionId];
+        this.activePrompt =
+          this.activeShelfTarget.slotIndex >= 0
+            ? {
+                label: '',
+                hint: `[E] Guardar ${potionName}`,
+                available: true,
+              }
+            : {
+                label: 'Estante de Poções',
+                hint: 'Estante cheia (15/15 frascos)',
+                available: false,
+              };
+        return;
+      }
+      if (this.activeShelfTarget.kind === 'take' && this.activeShelfTarget.potionId) {
+        const potionName = POTION_NAMES[this.activeShelfTarget.potionId];
+        this.activePrompt = {
+          label: '',
+          hint: `[E] Pegar ${potionName}`,
+          available: true,
+        };
+        return;
       }
     }
 
@@ -3020,14 +3870,7 @@ export class VesperaEngine {
 
     if (this.body.isMounted && !best) {
       this.activeInteractable = null;
-      const safeToLand = canSafelyDismount(this.body.x, this.body.y, this.body.z);
-      this.activePrompt = {
-        label: safeToLand ? 'Voo Rasante (Pouso Seguro)' : 'Em Voo na Libélula',
-        hint: safeToLand
-          ? '[E] Pousar e Desmontar · [Espaço/C] Altitude'
-          : 'Desça com [C / Ctrl] até perto do chão para desmontar [E]',
-        available: safeToLand,
-      };
+      this.activePrompt = null;
       return;
     }
 
@@ -3133,6 +3976,144 @@ export class VesperaEngine {
         };
         return;
       }
+      if (best.kind === 'empty_flask_basket') {
+        this.activePrompt = this.isHoldingEmptyFlask()
+          ? {
+              label: 'Cesto de Frascos Vazios',
+              hint: 'Frasco vazio já em mãos · Leve ao Caldeirão',
+              available: false,
+            }
+          : {
+              label: 'Cesto de Frascos Vazios',
+              hint: '[E] Pegar Frasco Vazio',
+              available: true,
+            };
+        return;
+      }
+      if (best.kind === 'cauldron') {
+        const evalMix = evaluateCauldronMix(this.cauldronIngredients);
+        const count = this.cauldronIngredients.length;
+        if (evalMix.state === 'spoiled') {
+          this.activePrompt = {
+            label: 'Caldeirão · Mistura Estragada',
+            hint: '[F] Esvaziar Caldeirão',
+            available: true,
+          };
+          return;
+        }
+        if (evalMix.state === 'ready' && evalMix.craftResult) {
+          if (this.isHoldingEmptyFlask()) {
+            this.activePrompt = {
+              label: `Pronto: ${evalMix.craftResult.title}`,
+              hint: `[E] Engarrafar ${evalMix.craftResult.title} · [F] Esvaziar`,
+              available: true,
+            };
+            return;
+          }
+          if (
+            this.isHoldingIngredient() &&
+            this.equippedIngredientId &&
+            count < MAX_CAULDRON_INGREDIENTS
+          ) {
+            this.activePrompt = {
+              label: `Pronto: ${evalMix.craftResult.title} (${count}/3)`,
+              hint: `[E] Adicionar ${INGREDIENT_NAMES[this.equippedIngredientId]} · Ou pegue Frasco Vazio [E]`,
+              available: true,
+            };
+            return;
+          }
+          this.activePrompt = {
+            label: `Pronto: ${evalMix.craftResult.title}`,
+            hint: 'Pegue um Frasco Vazio no Cesto [E] para engarrafar · [F] Esvaziar',
+            available: false,
+          };
+          return;
+        }
+        if (
+          this.isHoldingIngredient() &&
+          this.equippedIngredientId &&
+          count < MAX_CAULDRON_INGREDIENTS
+        ) {
+          this.activePrompt = {
+            label: `Caldeirão (${count}/3)`,
+            hint: `[E] Adicionar ${INGREDIENT_NAMES[this.equippedIngredientId]}${count > 0 ? ' · [F] Esvaziar' : ''}`,
+            available: true,
+          };
+          return;
+        }
+        this.activePrompt = {
+          label: `Caldeirão do Alquimista (${count}/3)`,
+          hint: `Equipe um ingrediente na Mochila [1]${count > 0 ? ' · [F] Esvaziar Caldeirão' : ''}`,
+          available: false,
+        };
+        return;
+      }
+      if (best.kind === 'packing_station') {
+        if (this.packingBenchPotionId === null) {
+          if (this.isHoldingPotion() && this.equippedPotionId) {
+            this.activePrompt = {
+              label: 'Caixa Aberta na Bancada',
+              hint: `[E] Colocar ${POTION_NAMES[this.equippedPotionId]} na Caixa`,
+              available: true,
+            };
+            return;
+          }
+          this.activePrompt = {
+            label: 'Mesa de Embalagem',
+            hint: 'Segure uma poção [1] ou pegue na Estante para colocar na caixa',
+            available: false,
+          };
+          return;
+        }
+        const benchPid = this.packingBenchPotionId;
+        const activeOrder = this.activeContractOrderId
+          ? this.deliveries.find((d) => d.id === this.activeContractOrderId && !d.delivered)
+          : undefined;
+        const canSeal =
+          Boolean(activeOrder) &&
+          activeOrder!.potionId === benchPid &&
+          this.packedBoxes[activeOrder!.townId] <= 0;
+        if (canSeal && activeOrder) {
+          this.activePrompt = {
+            label: `Caixa com ${POTION_NAMES[benchPid]} (${activeOrder.townName})`,
+            hint: '[E] Lacrar Caixa · [F] Retirar Poção',
+            available: true,
+          };
+          return;
+        }
+        this.activePrompt = {
+          label: `Caixa com ${POTION_NAMES[benchPid]}`,
+          hint: !activeOrder
+            ? `[E] Retirar ${POTION_NAMES[benchPid]} (Aceite um contrato no Mural para lacrar)`
+            : `[E] Retirar ${POTION_NAMES[benchPid]} (Contrato ativo pede ${activeOrder.potionName})`,
+          available: true,
+        };
+        return;
+      }
+      if (best.kind === 'oil_barrel') {
+        if (this.carryingPurchasedOilBarrel) {
+          this.activePrompt = {
+            label: `Barril de Óleo Solar (${this.cabinOilCharges}/${MAX_CABIN_OIL_CHARGES})`,
+            hint: '[E] Reabastecer Barril da Cabana (Encher 10/10)',
+            available: true,
+          };
+          return;
+        }
+        if (this.cabinOilCharges > 0) {
+          this.activePrompt = {
+            label: 'Barril de Óleo Solar',
+            hint: `[E] Encher Lampião / Pegar Óleo (${this.cabinOilCharges}/${MAX_CABIN_OIL_CHARGES} cargas)`,
+            available: true,
+          };
+          return;
+        }
+        this.activePrompt = {
+          label: `Barril de Óleo Solar (0/${MAX_CABIN_OIL_CHARGES})`,
+          hint: 'Barril vazio — compre óleo nas cidades',
+          available: false,
+        };
+        return;
+      }
       if (best.kind === 'watering_can') {
         this.activePrompt = this.hasWateringCan
           ? {
@@ -3168,18 +4149,33 @@ export class VesperaEngine {
   private toggleWateringCanAtSpot() {
     const res = interactWateringCanSpot(this.hasWateringCan);
     this.hasWateringCan = res.hasWateringCan;
+    if (this.hasWateringCan) {
+      this.leftHandItem = 'watering_can';
+      this.equippedPotionId = null;
+      this.equippedIngredientId = null;
+      this.wateringAnimTimer = 0;
+    } else if (this.leftHandItem === 'watering_can') {
+      this.leftHandItem = 'none';
+      this.wateringAnimTimer = 0;
+    }
     this.syncAllGardenVisuals();
     this.audio.playInteract();
     this.showToast(res.message);
+    this.emitHud();
   }
 
   private returnWateringCan() {
     if (!this.hasWateringCan) return;
     const res = interactWateringCanSpot(true);
     this.hasWateringCan = res.hasWateringCan;
+    if (this.leftHandItem === 'watering_can') {
+      this.leftHandItem = 'none';
+      this.wateringAnimTimer = 0;
+    }
     this.syncAllGardenVisuals();
     this.audio.playInteract();
     this.showToast(res.message);
+    this.emitHud();
   }
 
   private isInteractableSkipped(item: InteractableInfo): boolean {
@@ -3263,6 +4259,65 @@ export class VesperaEngine {
       return;
     }
 
+    if (this.activeShelfTarget && !this.body.isMounted) {
+      if (this.activeShelfTarget.kind === 'place' && this.equippedPotionId) {
+        const slotIndex = this.activeShelfTarget.slotIndex;
+        if (slotIndex < 0) {
+          this.audio.playHurt();
+          this.showToast('A Estante de Poções está cheia (15/15 frascos).');
+          return;
+        }
+        const res = placePotionInShelfSlot(
+          slotIndex,
+          this.equippedPotionId,
+          this.craftedPotions,
+          this.shelfSlots
+        );
+        if (!res.ok) {
+          this.audio.playHurt();
+          this.showToast(res.message);
+          this.emitHud();
+          return;
+        }
+        this.craftedPotions = res.craftedPotions;
+        this.shelfSlots = res.shelfSlots;
+        this.leftHandItem = 'none';
+        this.equippedPotionId = null;
+        this.activeShelfTarget = null;
+        this.highlightedShelfSlot = null;
+        this.world.syncPotionShelf(this.shelfSlots, null);
+        this.audio.playInteract();
+        this.showToast(res.message);
+        this.emitHud();
+        return;
+      }
+
+      if (this.activeShelfTarget.kind === 'take') {
+        const res = takePotionFromShelfSlot(
+          this.activeShelfTarget.slotIndex,
+          this.craftedPotions,
+          this.shelfSlots
+        );
+        if (!res.ok || !res.potionId) {
+          this.audio.playHurt();
+          this.showToast(res.message);
+          this.emitHud();
+          return;
+        }
+        this.craftedPotions = res.craftedPotions;
+        this.shelfSlots = res.shelfSlots;
+        this.leftHandItem = 'potion';
+        this.equippedPotionId = res.potionId;
+        this.activeShelfTarget = null;
+        this.highlightedShelfSlot = null;
+        this.world.syncPotionShelf(this.shelfSlots, null);
+        this.audio.playInteract();
+        this.showToast(res.message);
+        this.emitHud();
+        return;
+      }
+    }
+
     if (!this.activeInteractable) return;
     const item = this.activeInteractable;
 
@@ -3330,8 +4385,13 @@ export class VesperaEngine {
         } else if (bed.stage === 'planted_dry') {
           const res = waterGardenBed(bed, this.hasWateringCan);
           if (res.ok) {
+            this.leftHandItem = 'watering_can';
+            this.equippedPotionId = null;
+            this.equippedIngredientId = null;
+            this.wateringAnimTimer = WATERING_ANIM_DURATION;
             this.syncAllGardenVisuals();
-            this.audio.playInteract();
+            this.audio.playWateringPour();
+            this.emitHud();
           } else {
             this.audio.playHurt();
           }
@@ -3380,25 +4440,84 @@ export class VesperaEngine {
         this.openStationModal('order_board');
         return;
       }
-      case 'cauldron': {
-        this.openStationModal('cauldron');
+      case 'empty_flask_basket': {
+        if (this.isHoldingEmptyFlask()) {
+          this.showToast('Você já está segurando um Frasco Vazio. Leve ao Caldeirão!');
+          break;
+        }
+        this.equipEmptyFlaskInHand();
         return;
       }
-      case 'potion_shelf': {
-        this.openStationModal('potion_shelf');
-        return;
+      case 'cauldron': {
+        const evalMix = evaluateCauldronMix(this.cauldronIngredients);
+        if (evalMix.state === 'spoiled') {
+          this.emptyCauldron();
+          return;
+        }
+        if (evalMix.state === 'ready' && this.isHoldingEmptyFlask()) {
+          this.bottleReadyCauldron();
+          return;
+        }
+        if (
+          this.isHoldingIngredient() &&
+          this.equippedIngredientId &&
+          this.cauldronIngredients.length < MAX_CAULDRON_INGREDIENTS
+        ) {
+          this.addIngredientToCauldron(this.equippedIngredientId);
+          return;
+        }
+        if (evalMix.state === 'ready' && evalMix.craftResult) {
+          this.audio.playHurt();
+          this.showToast(
+            `${evalMix.craftResult.title} está pronto! Pegue um Frasco Vazio no cesto [E] para engarrafar.`
+          );
+          break;
+        }
+        this.audio.playHurt();
+        this.showToast('Abra a Mochila [1] e equipe um ingrediente para jogar no caldeirão!');
+        break;
       }
       case 'packing_station': {
-        this.openStationModal('packing_station');
+        this.handlePackingBenchInteract();
         return;
       }
       case 'oil_barrel': {
+        if (this.carryingPurchasedOilBarrel) {
+          this.carryingPurchasedOilBarrel = false;
+          this.cabinOilCharges = MAX_CABIN_OIL_CHARGES;
+          this.world.dragonflyOilBarrelGroup.visible = false;
+          this.world.oilLevelMesh.scale.y = 1;
+          this.audio.playOilBarrelRefill();
+          this.showToast(
+            `Barril da cabana reabastecido completamente (${this.cabinOilCharges}/${MAX_CABIN_OIL_CHARGES} cargas)!`
+          );
+          break;
+        }
+        if (this.cabinOilCharges <= 0) {
+          this.audio.playHurt();
+          this.showToast('Barril vazio (0/10) — compre um Barril de Óleo nas cidades!');
+          break;
+        }
+        const needsLanternOil = this.lanternOil < this.maxLanternOil - 0.5;
+        const needsFlasks = this.oilFlasks < this.maxOilFlasks;
+        if (!needsLanternOil && !needsFlasks) {
+          this.audio.playTone(340, 0.06, 'sine', 0.045);
+          this.showToast(
+            `Lampião e frascos reserva já estão cheios (${this.cabinOilCharges}/${MAX_CABIN_OIL_CHARGES} cargas no barril).`
+          );
+          break;
+        }
+        this.cabinOilCharges -= 1;
         this.lanternOil = this.maxLanternOil;
         this.emberAnnounced = false;
-        this.oilFlasks = Math.min(this.maxOilFlasks, Math.max(2, this.oilFlasks));
+        this.oilFlasks = Math.min(this.maxOilFlasks, Math.max(2, this.oilFlasks + 1));
+        this.world.oilLevelMesh.scale.y = Math.max(
+          0.06,
+          this.cabinOilCharges / MAX_CABIN_OIL_CHARGES
+        );
         this.audio.playInteract();
         this.showToast(
-          `Óleo do lampião e frascos reserva reabastecidos (${this.oilFlasks}/${this.maxOilFlasks})!`
+          `Lampião e frascos (${this.oilFlasks}/${this.maxOilFlasks}) reabastecidos! Restam ${this.cabinOilCharges}/${MAX_CABIN_OIL_CHARGES} cargas no barril.`
         );
         break;
       }
@@ -3485,6 +4604,7 @@ export class VesperaEngine {
 
   private endGame(outcome: GameOutcome) {
     this.healAnimTimer = 0;
+    this.wateringAnimTimer = 0;
     this.outcome = outcome;
     if (this.score > this.bestScore) {
       this.bestScore = this.score;
@@ -3502,6 +4622,25 @@ export class VesperaEngine {
     const escalation = computeNightEscalation(this.hourFloat, this.day);
     const inCrossroadsFog = isInCrossroadsFog(this.body.x, this.body.z);
     const nextOrder = this.deliveries.find((d) => !d.delivered) ?? this.deliveries[0];
+    let backpackHoveredItem: HudSnapshot['backpackHoveredItem'] = null;
+    if (this.backpackPhase === 'open' && this.backpackHoveredEntry) {
+      const rect = this.renderer.domElement.getBoundingClientRect();
+      const pos = this.backpackRig.getItemScreenPos(
+        this.backpackHoveredEntry.key,
+        this.camera,
+        rect.width || window.innerWidth,
+        rect.height || window.innerHeight
+      );
+      if (pos) {
+        backpackHoveredItem = {
+          name: this.backpackHoveredEntry.name,
+          count: this.backpackHoveredEntry.count,
+          screenX: Math.round(rect.left + pos.x),
+          screenY: Math.round(rect.top + pos.y),
+        };
+      }
+    }
+
     this.onHudUpdate({
       mode: this.mode,
       outcome: this.outcome,
@@ -3533,12 +4672,27 @@ export class VesperaEngine {
       ingredients: { ...this.ingredients },
       seeds: { ...this.seeds },
       craftedPotions: { ...this.craftedPotions },
-      shelfPotions: { ...this.shelfPotions },
+      shelfPotions: countShelfPotions(this.shelfSlots),
       packedBoxes: { ...this.packedBoxes },
       activeParcelTownId: this.activeParcelTownId,
       hasWateringCan: this.hasWateringCan,
       gardenBeds: this.gardenBeds.map((b) => ({ ...b })),
       leftHandItem: this.leftHandItem,
+      equippedPotionId: this.isHoldingPotion() ? this.equippedPotionId : null,
+      equippedIngredientId: this.isHoldingIngredient() ? this.equippedIngredientId : null,
+      holdingEmptyFlask: this.isHoldingEmptyFlask(),
+      holdingWateringCan: this.isHoldingWateringCan(),
+      backpackOpen: this.backpackPhase === 'opening' || this.backpackPhase === 'open',
+      backpackEmpty: this.backpackEmpty,
+      backpackHoveredItem,
+      cauldronIngredients: [...this.cauldronIngredients],
+      cauldronState: evaluateCauldronMix(this.cauldronIngredients).state,
+      cauldronReadyPotionId:
+        evaluateCauldronMix(this.cauldronIngredients).craftResult?.potionId ?? null,
+      packingBenchPotionId: this.packingBenchPotionId,
+      cabinOilCharges: this.cabinOilCharges,
+      maxCabinOilCharges: MAX_CABIN_OIL_CHARGES,
+      carryingPurchasedOilBarrel: this.carryingPurchasedOilBarrel,
       isCarryingBox: this.isCarryingBox(),
       isMounted: this.body.isMounted,
       isRidingDragonfly: this.body.isMounted,
@@ -3612,6 +4766,7 @@ export class VesperaEngine {
     this.ps1RenderTarget.dispose();
     this.ps1PostPass.dispose();
     this.world.dispose();
+    this.backpackRig.dispose();
     this.viewmodel.dispose();
     this.materials.dispose();
     this.audio.dispose();
