@@ -4,6 +4,113 @@ import { TOWN_METADATA } from './townCatalog';
 
 export type FootstepSurface = 'wood' | 'grass' | 'stone';
 
+export type ItemCollectSoundVariant = 'herb' | 'critter' | 'tool' | 'parcel';
+export type PotionConsumeSoundVariant = 'heal' | 'sprint' | 'oil' | 'sound' | 'sweet';
+
+export interface RetroChipNote {
+  offset: number;
+  duration: number;
+  freq: number;
+  endFreq?: number;
+  wave: OscillatorType;
+  volume: number;
+}
+
+export function getRetroItemCollectSequence(
+  variant: ItemCollectSoundVariant = 'herb'
+): RetroChipNote[] {
+  switch (variant) {
+    case 'critter':
+      return [
+        { offset: 0, duration: 0.06, freq: 587.33, wave: 'square', volume: 0.06 },
+        { offset: 0.055, duration: 0.06, freq: 739.99, wave: 'square', volume: 0.06 },
+        { offset: 0.11, duration: 0.06, freq: 880.0, wave: 'square', volume: 0.065 },
+        { offset: 0.165, duration: 0.12, freq: 1174.66, wave: 'square', volume: 0.065 },
+      ];
+    case 'tool':
+      return [
+        { offset: 0, duration: 0.055, freq: 440.0, wave: 'square', volume: 0.055 },
+        { offset: 0.055, duration: 0.095, freq: 659.25, wave: 'square', volume: 0.06 },
+      ];
+    case 'parcel':
+      return [
+        { offset: 0, duration: 0.065, freq: 293.66, wave: 'triangle', volume: 0.075 },
+        { offset: 0.055, duration: 0.065, freq: 392.0, wave: 'square', volume: 0.055 },
+        { offset: 0.115, duration: 0.11, freq: 523.25, wave: 'square', volume: 0.06 },
+      ];
+    case 'herb':
+    default:
+      return [
+        { offset: 0, duration: 0.05, freq: 523.25, wave: 'square', volume: 0.055 },
+        { offset: 0.05, duration: 0.055, freq: 659.25, wave: 'square', volume: 0.06 },
+        { offset: 0.1, duration: 0.1, freq: 783.99, wave: 'square', volume: 0.06 },
+      ];
+  }
+}
+
+export function getRetroPotionConsumeSequence(
+  variant: PotionConsumeSoundVariant = 'heal'
+): RetroChipNote[] {
+  switch (variant) {
+    case 'sprint':
+      return [
+        { offset: 0, duration: 0.055, freq: 392.0, wave: 'square', volume: 0.06 },
+        { offset: 0.05, duration: 0.055, freq: 523.25, wave: 'square', volume: 0.06 },
+        { offset: 0.1, duration: 0.055, freq: 659.25, wave: 'square', volume: 0.065 },
+        { offset: 0.15, duration: 0.065, freq: 783.99, wave: 'square', volume: 0.065 },
+        { offset: 0.21, duration: 0.14, freq: 1046.5, wave: 'square', volume: 0.07 },
+      ];
+    case 'oil':
+      return [
+        { offset: 0, duration: 0.07, freq: 246.94, endFreq: 185.0, wave: 'triangle', volume: 0.075 },
+        { offset: 0.08, duration: 0.07, freq: 293.66, endFreq: 220.0, wave: 'triangle', volume: 0.075 },
+        { offset: 0.16, duration: 0.09, freq: 440.0, endFreq: 587.33, wave: 'square', volume: 0.055 },
+      ];
+    case 'sound':
+      return [
+        { offset: 0, duration: 0.08, freq: 659.25, endFreq: 987.77, wave: 'square', volume: 0.065 },
+        { offset: 0.09, duration: 0.11, freq: 987.77, endFreq: 783.99, wave: 'square', volume: 0.05 },
+        { offset: 0.21, duration: 0.14, freq: 783.99, endFreq: 523.25, wave: 'square', volume: 0.036 },
+      ];
+    case 'sweet':
+      return [
+        { offset: 0, duration: 0.055, freq: 880.0, wave: 'square', volume: 0.05 },
+        { offset: 0.055, duration: 0.055, freq: 1174.66, wave: 'square', volume: 0.055 },
+        { offset: 0.11, duration: 0.11, freq: 1318.51, wave: 'square', volume: 0.055 },
+      ];
+    case 'heal':
+    default:
+      return [
+        // 8-bit cork pop + stepped liquid gulps + sparkling heal arpeggio
+        { offset: 0.0, duration: 0.055, freq: 330.0, endFreq: 660.0, wave: 'square', volume: 0.055 },
+        { offset: 0.18, duration: 0.09, freq: 240.0, endFreq: 340.0, wave: 'triangle', volume: 0.08 },
+        { offset: 0.36, duration: 0.09, freq: 270.0, endFreq: 380.0, wave: 'triangle', volume: 0.08 },
+        { offset: 0.54, duration: 0.09, freq: 310.0, endFreq: 440.0, wave: 'triangle', volume: 0.08 },
+        { offset: 0.72, duration: 0.065, freq: 523.25, wave: 'square', volume: 0.055 },
+        { offset: 0.785, duration: 0.065, freq: 659.25, wave: 'square', volume: 0.06 },
+        { offset: 0.85, duration: 0.14, freq: 783.99, wave: 'square', volume: 0.065 },
+      ];
+  }
+}
+
+export function getRetroDragonflyBurstSequence(
+  kind: 'takeoff' | 'land'
+): RetroChipNote[] {
+  if (kind === 'takeoff') {
+    return [
+      { offset: 0, duration: 0.055, freq: 196.0, endFreq: 261.63, wave: 'square', volume: 0.055 },
+      { offset: 0.055, duration: 0.055, freq: 261.63, endFreq: 349.23, wave: 'square', volume: 0.06 },
+      { offset: 0.11, duration: 0.07, freq: 392.0, endFreq: 523.25, wave: 'square', volume: 0.06 },
+      { offset: 0.18, duration: 0.11, freq: 523.25, endFreq: 659.25, wave: 'triangle', volume: 0.07 },
+    ];
+  }
+  return [
+    { offset: 0, duration: 0.06, freq: 440.0, endFreq: 330.0, wave: 'square', volume: 0.055 },
+    { offset: 0.06, duration: 0.07, freq: 311.13, endFreq: 220.0, wave: 'square', volume: 0.05 },
+    { offset: 0.13, duration: 0.09, freq: 164.81, endFreq: 110.0, wave: 'triangle', volume: 0.075 },
+  ];
+}
+
 export interface NightAmbienceProfile {
   droneGain: number;
   windGain: number;
@@ -167,6 +274,46 @@ export function computeDragonflyFlightAudioParams(
   };
 }
 
+export interface DragonflyWingBeatParams {
+  intervalSec: number;
+  freqHz: number;
+  endFreqHz: number;
+  durationSec: number;
+  volume: number;
+  filterHz: number;
+}
+
+export function computeDragonflyWingBeatParams(
+  speed3d: number,
+  verticalSpeed: number,
+  boostActive: boolean,
+  beatParity = 0
+): DragonflyWingBeatParams {
+  const speedNorm = clamp(speed3d / 20, 0, 1.35);
+  const climbEffort = clamp(Math.abs(verticalSpeed) / 10, 0, 1);
+  const effort = clamp(
+    speedNorm * 0.65 + climbEffort * 0.25 + (boostActive ? 0.35 : 0),
+    0,
+    1.25
+  );
+
+  const intervalSec = clamp(0.138 - effort * 0.036, 0.092, 0.145);
+  const freqHz = 128 + effort * 34 + (beatParity % 2 === 0 ? 0 : 14);
+  const endFreqHz = freqHz * 0.68;
+  const durationSec = clamp(0.036 - effort * 0.005, 0.028, 0.038);
+  const volume = clamp(0.011 + effort * 0.007, 0.01, 0.019);
+  const filterHz = clamp(340 + effort * 150, 320, 520);
+
+  return {
+    intervalSec,
+    freqHz,
+    endFreqHz,
+    durationSec,
+    volume,
+    filterHz,
+  };
+}
+
 export interface Thunder3DAudioInput {
   kind: 'distant' | 'near';
   strikeX: number;
@@ -264,23 +411,15 @@ export class GameAudio {
   private windGain: GainNode | null = null;
   private windSource: AudioBufferSourceNode | null = null;
   private windLfo: OscillatorNode | null = null;
-  private cricketOsc: OscillatorNode | null = null;
-  private cricketLfo: OscillatorNode | null = null;
-  private cricketLfoGain: GainNode | null = null;
-  private cricketGain: GainNode | null = null;
   private creakTimer = 4.5;
   private nightAmbientTimer = 2.2;
   private stepParity = 0;
 
-  // Positional dragonfly wing-buzz audio nodes
-  private wingOsc: OscillatorNode | null = null;
-  private wingSubOsc: OscillatorNode | null = null;
+  // Positional dragonfly airy wing-flutter audio nodes (noise-only, no tonal buzzers)
   private wingNoiseSource: AudioBufferSourceNode | null = null;
   private wingNoiseFilter: BiquadFilterNode | null = null;
   private wingNoiseGain: GainNode | null = null;
   private wingFilter: BiquadFilterNode | null = null;
-  private wingLfo: OscillatorNode | null = null;
-  private wingLfoFilterGain: GainNode | null = null;
   private wingGain: GainNode | null = null;
   private wingPanner: PannerNode | null = null;
   private wingFallbackStereoPanner: StereoPannerNode | null = null;
@@ -303,6 +442,8 @@ export class GameAudio {
 
   private lastListenerPos = { x: 0, y: 0, z: 0 };
   private lastListenerFwd = { x: 0, y: 0, z: -1 };
+  private nextWingBeatTime = 0;
+  private wingBeatParity = 0;
 
   public setMuted(muted: boolean) {
     this.muted = muted;
@@ -314,9 +455,7 @@ export class GameAudio {
       this.windGain.gain.setTargetAtTime(muted ? 0 : 0.015, now, 0.12);
     }
     if (muted && this.ctx) {
-      if (this.cricketGain) {
-        this.cricketGain.gain.setTargetAtTime(0, now, 0.08);
-      }
+      this.nextWingBeatTime = 0;
       if (this.wingGain) {
         this.wingGain.gain.setTargetAtTime(0, now, 0.05);
       }
@@ -373,48 +512,26 @@ export class GameAudio {
 
   private ensureFlightAndWingNodes(ctx: AudioContext) {
     if (!this.wingGain) {
-      const wingOsc = ctx.createOscillator();
-      wingOsc.type = 'sawtooth';
-      wingOsc.frequency.value = 104;
-
-      const wingSubOsc = ctx.createOscillator();
-      wingSubOsc.type = 'triangle';
-      wingSubOsc.frequency.value = 208;
-      const subGain = ctx.createGain();
-      subGain.gain.value = 0.48;
-
       const wingNoiseSource = ctx.createBufferSource();
       wingNoiseSource.buffer = this.createPinkNoiseBuffer(ctx, 2.5);
       wingNoiseSource.loop = true;
 
       const wingNoiseFilter = ctx.createBiquadFilter();
       wingNoiseFilter.type = 'bandpass';
-      wingNoiseFilter.frequency.value = 460;
-      wingNoiseFilter.Q.value = 1.9;
+      wingNoiseFilter.frequency.value = 420;
+      wingNoiseFilter.Q.value = 1.4;
 
       const wingNoiseGain = ctx.createGain();
-      wingNoiseGain.gain.value = 0.024;
+      wingNoiseGain.gain.value = 0.24;
 
       const wingFilter = ctx.createBiquadFilter();
       wingFilter.type = 'lowpass';
-      wingFilter.frequency.value = 400;
-      wingFilter.Q.value = 1.4;
-
-      // Wingbeat LFO modulates lowpass cutoff for organic dragonfly flutter pulsation
-      const wingLfo = ctx.createOscillator();
-      wingLfo.type = 'sine';
-      wingLfo.frequency.value = 14;
-      const wingLfoFilterGain = ctx.createGain();
-      wingLfoFilterGain.gain.value = 135;
-      wingLfo.connect(wingLfoFilterGain);
-      wingLfoFilterGain.connect(wingFilter.frequency);
+      wingFilter.frequency.value = 540;
+      wingFilter.Q.value = 0.9;
 
       const wingGain = ctx.createGain();
       wingGain.gain.value = 0;
 
-      wingOsc.connect(wingFilter);
-      wingSubOsc.connect(subGain);
-      subGain.connect(wingFilter);
       wingNoiseSource.connect(wingNoiseFilter);
       wingNoiseFilter.connect(wingNoiseGain);
       wingNoiseGain.connect(wingFilter);
@@ -452,19 +569,12 @@ export class GameAudio {
         this.wingFallbackDistGain = distGain;
       }
 
-      wingOsc.start();
-      wingSubOsc.start();
       wingNoiseSource.start();
-      wingLfo.start();
 
-      this.wingOsc = wingOsc;
-      this.wingSubOsc = wingSubOsc;
       this.wingNoiseSource = wingNoiseSource;
       this.wingNoiseFilter = wingNoiseFilter;
       this.wingNoiseGain = wingNoiseGain;
       this.wingFilter = wingFilter;
-      this.wingLfo = wingLfo;
-      this.wingLfoFilterGain = wingLfoFilterGain;
       this.wingGain = wingGain;
     }
 
@@ -608,44 +718,6 @@ export class GameAudio {
       this.windLfo = lfo;
     }
 
-    if (!this.cricketOsc) {
-      // Distant low-poly nocturnal cricket shimmer bed (amplitude-modulated soft triangle tone)
-      const osc = ctx.createOscillator();
-      osc.type = 'triangle';
-      osc.frequency.value = 3380;
-
-      const filter = ctx.createBiquadFilter();
-      filter.type = 'bandpass';
-      filter.frequency.value = 3400;
-      filter.Q.value = 3.2;
-
-      const modGain = ctx.createGain();
-      modGain.gain.value = 0.5;
-
-      const lfo = ctx.createOscillator();
-      lfo.type = 'square';
-      lfo.frequency.value = 11.5;
-      const lfoGain = ctx.createGain();
-      lfoGain.gain.value = 0.45;
-      lfo.connect(lfoGain);
-      lfoGain.connect(modGain.gain);
-
-      const cricketGain = ctx.createGain();
-      cricketGain.gain.value = 0;
-
-      osc.connect(filter);
-      filter.connect(modGain);
-      modGain.connect(cricketGain);
-      cricketGain.connect(ctx.destination);
-
-      osc.start();
-      lfo.start();
-      this.cricketOsc = osc;
-      this.cricketLfo = lfo;
-      this.cricketLfoGain = lfoGain;
-      this.cricketGain = cricketGain;
-    }
-
     this.ensureFlightAndWingNodes(ctx);
   }
 
@@ -663,10 +735,6 @@ export class GameAudio {
       const targetWind = this.muted ? 0 : profile.windGain;
       this.windGain.gain.setTargetAtTime(targetWind, now, 0.35);
     }
-    if (this.cricketGain) {
-      const targetCricket = this.muted ? 0 : profile.cricketBedGain;
-      this.cricketGain.gain.setTargetAtTime(targetCricket, now, 0.4);
-    }
 
     if (!this.muted && nf > 0.2) {
       if (outdoors) {
@@ -682,19 +750,13 @@ export class GameAudio {
         this.nightAmbientTimer = outdoors ? 2.4 + Math.random() * 3.8 : 4.2 + Math.random() * 5.0;
         const roll = Math.random();
         if (outdoors) {
-          if (roll < 0.44) {
-            this.playNightCricketChirp();
-          } else if (roll < 0.72 && nf > 0.32) {
+          if (roll < 0.45 && nf > 0.32) {
             this.playNightOwlHoot();
           } else {
             this.playNightLeafRustle();
           }
         } else {
-          if (roll < 0.55) {
-            this.playNightCricketChirp(0.32);
-          } else {
-            this.playCabinWoodCreak();
-          }
+          this.playCabinWoodCreak();
         }
       }
     }
@@ -798,26 +860,33 @@ export class GameAudio {
       }
     }
 
-    if (this.wingOsc) {
-      this.wingOsc.frequency.setTargetAtTime(params.wingFreqHz, now, 0.08);
-    }
-    if (this.wingSubOsc) {
-      this.wingSubOsc.frequency.setTargetAtTime(params.wingSubFreqHz, now, 0.08);
-    }
-    if (this.wingLfo) {
-      this.wingLfo.frequency.setTargetAtTime(params.wingFlutterHz, now, 0.08);
-    }
     if (this.wingFilter) {
       this.wingFilter.frequency.setTargetAtTime(params.wingFilterHz, now, 0.08);
     }
-    if (this.wingLfoFilterGain) {
-      this.wingLfoFilterGain.gain.setTargetAtTime(input.mounted ? 185 : 120, now, 0.08);
-    }
     if (this.wingNoiseGain) {
-      this.wingNoiseGain.gain.setTargetAtTime(params.wingNoiseGain, now, 0.08);
+      this.wingNoiseGain.gain.setTargetAtTime(input.mounted ? 0.24 : 0, now, 0.08);
     }
     if (this.wingGain) {
-      this.wingGain.gain.setTargetAtTime(params.wingGain, now, 0.07);
+      this.wingGain.gain.setTargetAtTime(input.active && input.mounted ? params.wingGain * 0.45 : 0, now, 0.07);
+    }
+
+    if (input.active && input.mounted) {
+      if (this.nextWingBeatTime <= 0 || this.nextWingBeatTime < now - 0.16) {
+        this.nextWingBeatTime = now + 0.015;
+      }
+      if (this.nextWingBeatTime <= now + 0.03) {
+        const beatTime = Math.max(now, this.nextWingBeatTime);
+        const beatParams = computeDragonflyWingBeatParams(
+          input.speed3d,
+          input.verticalSpeed,
+          input.boostActive,
+          this.wingBeatParity++
+        );
+        this.playDragonflyWingBeatAt(ctx, beatTime, beatParams);
+        this.nextWingBeatTime = beatTime + beatParams.intervalSec;
+      }
+    } else {
+      this.nextWingBeatTime = 0;
     }
 
     if (this.flightWindFilter) {
@@ -831,7 +900,44 @@ export class GameAudio {
     }
   }
 
+  private playDragonflyWingBeatAt(
+    ctx: AudioContext,
+    when: number,
+    params: DragonflyWingBeatParams
+  ) {
+    const osc = ctx.createOscillator();
+    osc.type = 'square';
+    osc.frequency.setValueAtTime(params.freqHz, when);
+    osc.frequency.exponentialRampToValueAtTime(params.endFreqHz, when + params.durationSec);
+
+    const lp = ctx.createBiquadFilter();
+    lp.type = 'lowpass';
+    lp.frequency.setValueAtTime(params.filterHz, when);
+    lp.Q.value = 0.75;
+
+    const gain = ctx.createGain();
+    gain.gain.setValueAtTime(0.0004, when);
+    gain.gain.linearRampToValueAtTime(params.volume, when + 0.004);
+    gain.gain.exponentialRampToValueAtTime(0.0004, when + params.durationSec);
+
+    osc.connect(lp);
+    lp.connect(gain);
+    gain.connect(ctx.destination);
+    osc.onended = () => {
+      try {
+        osc.disconnect();
+        lp.disconnect();
+        gain.disconnect();
+      } catch {
+        // ignore
+      }
+    };
+    osc.start(when);
+    osc.stop(when + params.durationSec + 0.008);
+  }
+
   public silenceDragonflyFlightAudio() {
+    this.nextWingBeatTime = 0;
     if (!this.ctx) return;
     const now = this.ctx.currentTime;
     if (this.wingGain) {
@@ -1206,39 +1312,8 @@ export class GameAudio {
     return null;
   }
 
-  public playNightCricketChirp(volumeScale = 1.0) {
-    const ctx = this.ensureContext();
-    if (!ctx || this.muted) return;
-    const now = ctx.currentTime;
-    const baseFreq = 3050 + Math.random() * 580;
-    const pulses = 3 + Math.floor(Math.random() * 2);
-    const out = this.createStereoPannerOrPass(ctx, (Math.random() - 0.5) * 1.65);
-
-    for (let i = 0; i < pulses; i++) {
-      const start = now + i * 0.056;
-      const osc = ctx.createOscillator();
-      osc.type = 'triangle';
-      osc.frequency.setValueAtTime(baseFreq, start);
-      osc.frequency.exponentialRampToValueAtTime(baseFreq * 0.94, start + 0.032);
-
-      const bp = ctx.createBiquadFilter();
-      bp.type = 'bandpass';
-      bp.frequency.setValueAtTime(baseFreq, start);
-      bp.Q.value = 3.6;
-
-      const gain = ctx.createGain();
-      gain.gain.setValueAtTime(0.0004, start);
-      gain.gain.linearRampToValueAtTime(0.016 * volumeScale, start + 0.006);
-      gain.gain.exponentialRampToValueAtTime(0.0004, start + 0.034);
-
-      osc.connect(bp);
-      bp.connect(gain);
-      gain.connect(out);
-      osc.start(start);
-      osc.stop(start + 0.038);
-    }
-
-    this.scheduleDisconnect(out, 450);
+  public playNightCricketChirp(_volumeScale = 1.0) {
+    // High-pitched nocturnal cricket chirp disabled to avoid constant beeping noise.
   }
 
   public playNightOwlHoot() {
@@ -1570,55 +1645,61 @@ export class GameAudio {
     this.playTone(isBright ? 520 : 280, 0.08, 'triangle', 0.06);
   }
 
-  public playHealPotionDrink() {
+  private playChipSequence(notes: RetroChipNote[], stereoPan = 0) {
     const ctx = this.ensureContext();
-    if (!ctx || this.muted) return;
+    if (!ctx || this.muted || notes.length === 0) return;
+
     const now = ctx.currentTime;
+    const out = this.createStereoPannerOrPass(ctx, stereoPan);
+    let maxEnd = 0;
 
-    // 1. Crisp rustic glass clink + cork pop
-    const clinkOsc = ctx.createOscillator();
-    const clinkGain = ctx.createGain();
-    clinkOsc.type = 'triangle';
-    clinkOsc.frequency.setValueAtTime(1240, now);
-    clinkOsc.frequency.exponentialRampToValueAtTime(1680, now + 0.055);
-    clinkGain.gain.setValueAtTime(0.055, now);
-    clinkGain.gain.exponentialRampToValueAtTime(0.001, now + 0.1);
-    clinkOsc.connect(clinkGain);
-    clinkGain.connect(ctx.destination);
-    clinkOsc.start(now);
-    clinkOsc.stop(now + 0.11);
+    for (const note of notes) {
+      const start = now + Math.max(0, note.offset);
+      const dur = Math.max(0.025, note.duration);
+      const end = start + dur;
+      if (note.offset + dur > maxEnd) {
+        maxEnd = note.offset + dur;
+      }
 
-    const corkOsc = ctx.createOscillator();
-    const corkGain = ctx.createGain();
-    corkOsc.type = 'sine';
-    corkOsc.frequency.setValueAtTime(220, now + 0.08);
-    corkOsc.frequency.exponentialRampToValueAtTime(460, now + 0.13);
-    corkGain.gain.setValueAtTime(0.065, now + 0.08);
-    corkGain.gain.exponentialRampToValueAtTime(0.001, now + 0.15);
-    corkOsc.connect(corkGain);
-    corkGain.connect(ctx.destination);
-    corkOsc.start(now + 0.08);
-    corkOsc.stop(now + 0.16);
+      const osc = ctx.createOscillator();
+      osc.type = note.wave;
+      osc.frequency.setValueAtTime(Math.max(40, note.freq), start);
+      if (note.endFreq && note.endFreq > 0) {
+        osc.frequency.exponentialRampToValueAtTime(Math.max(40, note.endFreq), end);
+      }
 
-    // 2. Three gentle liquid gulps timed with the bottle tilt
-    const gulpTimes = [0.22, 0.42, 0.62];
-    gulpTimes.forEach((offset, idx) => {
-      const start = now + offset;
-      const gulpOsc = ctx.createOscillator();
-      const gulpGain = ctx.createGain();
-      gulpOsc.type = 'sine';
-      const baseFreq = 240 + idx * 32;
-      gulpOsc.frequency.setValueAtTime(baseFreq, start);
-      gulpOsc.frequency.exponentialRampToValueAtTime(baseFreq * 0.62, start + 0.06);
-      gulpOsc.frequency.exponentialRampToValueAtTime(baseFreq * 1.24, start + 0.12);
-      gulpGain.gain.setValueAtTime(0.001, start);
-      gulpGain.gain.linearRampToValueAtTime(0.07, start + 0.025);
-      gulpGain.gain.exponentialRampToValueAtTime(0.001, start + 0.13);
-      gulpOsc.connect(gulpGain);
-      gulpGain.connect(ctx.destination);
-      gulpOsc.start(start);
-      gulpOsc.stop(start + 0.14);
-    });
+      const gain = ctx.createGain();
+      gain.gain.setValueAtTime(0.0008, start);
+      gain.gain.linearRampToValueAtTime(note.volume, start + Math.min(0.008, dur * 0.2));
+      gain.gain.exponentialRampToValueAtTime(0.0008, end);
+
+      osc.connect(gain);
+      gain.connect(out);
+      osc.start(start);
+      osc.stop(end + 0.015);
+    }
+
+    this.scheduleDisconnect(out, Math.round((maxEnd + 0.12) * 1000));
+  }
+
+  public playItemCollect(variant: ItemCollectSoundVariant = 'herb') {
+    this.playChipSequence(getRetroItemCollectSequence(variant));
+  }
+
+  public playPotionConsume(variant: PotionConsumeSoundVariant = 'heal') {
+    this.playChipSequence(getRetroPotionConsumeSequence(variant));
+  }
+
+  public playDragonflyTakeoff() {
+    this.playChipSequence(getRetroDragonflyBurstSequence('takeoff'));
+  }
+
+  public playDragonflyLand() {
+    this.playChipSequence(getRetroDragonflyBurstSequence('land'));
+  }
+
+  public playHealPotionDrink() {
+    this.playPotionConsume('heal');
   }
 
   public playFairyScreech() {
@@ -1808,29 +1889,12 @@ export class GameAudio {
     this.stopAndDisconnect(this.windGain);
     this.windGain = null;
 
-    this.stopAndDisconnect(this.cricketOsc);
-    this.cricketOsc = null;
-    this.stopAndDisconnect(this.cricketLfo);
-    this.cricketLfo = null;
-    this.stopAndDisconnect(this.cricketLfoGain);
-    this.cricketLfoGain = null;
-    this.stopAndDisconnect(this.cricketGain);
-    this.cricketGain = null;
-
-    this.stopAndDisconnect(this.wingOsc);
-    this.wingOsc = null;
-    this.stopAndDisconnect(this.wingSubOsc);
-    this.wingSubOsc = null;
     this.stopAndDisconnect(this.wingNoiseSource);
     this.wingNoiseSource = null;
     this.stopAndDisconnect(this.wingNoiseFilter);
     this.wingNoiseFilter = null;
     this.stopAndDisconnect(this.wingNoiseGain);
     this.wingNoiseGain = null;
-    this.stopAndDisconnect(this.wingLfo);
-    this.wingLfo = null;
-    this.stopAndDisconnect(this.wingLfoFilterGain);
-    this.wingLfoFilterGain = null;
     this.stopAndDisconnect(this.wingFilter);
     this.wingFilter = null;
     this.stopAndDisconnect(this.wingGain);

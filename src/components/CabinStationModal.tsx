@@ -47,6 +47,8 @@ export const CabinStationModal: React.FC<CabinStationModalProps> = ({
 
   if (hud.activeStation === 'none') return null;
 
+  const isTouch = hud.activeControlMode === 'touch';
+
   const totalPackedBoxes = (Object.values(hud.packedBoxes) as number[]).reduce(
     (a, b) => a + b,
     0
@@ -80,7 +82,7 @@ export const CabinStationModal: React.FC<CabinStationModalProps> = ({
           role="dialog"
           aria-modal="true"
           aria-labelledby="mural-title"
-          className="ps1-wood-panel font-pixel max-h-[94vh] w-full max-w-5xl overflow-y-auto p-6 sm:p-7"
+          className="ps1-wood-panel font-pixel max-h-[94vh] w-full max-w-5xl overflow-y-auto touch-pan-y p-6 sm:p-7"
         >
           <div className="ps1-wood-divider flex flex-wrap items-start justify-between gap-4 border-b-2 pb-3">
             <div className="flex-1 text-center sm:text-left">
@@ -103,7 +105,7 @@ export const CabinStationModal: React.FC<CabinStationModalProps> = ({
               onClick={onClose}
               className="ps1-wood-btn shrink-0 cursor-pointer whitespace-nowrap px-4 py-2 text-base font-bold"
             >
-              Fechar [E / Esc]
+              {isTouch ? 'Fechar' : 'Fechar [E / Esc]'}
             </button>
           </div>
 

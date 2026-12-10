@@ -412,6 +412,7 @@ export const TornPaperMap: React.FC<TornPaperMapProps> = ({
   onSwitchToList,
 }) => {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const isTouch = hud.activeControlMode === 'touch';
   const activeOrder = hud.activeContractOrderId
     ? hud.deliveries.find((d) => d.id === hud.activeContractOrderId && !d.delivered) ?? null
     : null;
@@ -500,7 +501,7 @@ export const TornPaperMap: React.FC<TornPaperMapProps> = ({
     '[text-shadow:0_1px_0_#f1e3be,0_-1px_0_#f1e3be,1px_0_0_#f1e3be,-1px_0_0_#f1e3be]';
 
   return (
-    <div className="fixed inset-0 z-30 flex items-center justify-center overflow-y-auto bg-transparent p-3 sm:p-5">
+    <div className="fixed inset-0 z-30 flex items-center justify-center overflow-y-auto touch-pan-y bg-transparent p-3 sm:p-5">
       <div
         role="dialog"
         aria-modal="true"
@@ -535,14 +536,14 @@ export const TornPaperMap: React.FC<TornPaperMapProps> = ({
                 onClick={onSwitchToList}
                 className="cursor-pointer border-2 border-[#2b180a] bg-[#e9d5a3] px-2.5 py-1 text-xs font-bold text-[#1f1208] hover:bg-[#d8bc7c] sm:px-3 sm:text-sm"
               >
-                [2] Lista
+                {isTouch ? 'Lista' : '[2] Lista'}
               </button>
               <button
                 type="button"
                 onClick={onClose}
                 className="cursor-pointer border-2 border-[#2b180a] bg-[#e9d5a3] px-2.5 py-1 text-xs font-bold text-[#1f1208] hover:bg-[#d8bc7c] sm:px-3 sm:text-sm"
               >
-                Fechar [3 / Esc]
+                {isTouch ? 'Fechar' : 'Fechar [3 / Esc]'}
               </button>
             </div>
           </div>

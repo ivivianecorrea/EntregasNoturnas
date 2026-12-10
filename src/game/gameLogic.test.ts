@@ -29,6 +29,7 @@ import {
   storePotionInShelf,
   takePotionFromShelfInventory,
   takePotionFromShelfSlot,
+  TUTORIAL_COMPLETION_COIN_REWARD,
 } from './alchemy';
 import { RECIPE_RESULT_SPRITES } from './ingredientSprites';
 import type { IngredientId, RecipeId } from './types';
@@ -129,10 +130,14 @@ import {
 } from './faunaBuilder';
 import {
   computeDragonflyFlightAudioParams,
+  computeDragonflyWingBeatParams,
   computeNightAmbienceProfile,
   computeThunder3DAudioParams,
   detectFootstepSurface,
   GameAudio,
+  getRetroDragonflyBurstSequence,
+  getRetroItemCollectSequence,
+  getRetroPotionConsumeSequence,
 } from './audio';
 import * as THREE from 'three';
 import {
@@ -145,10 +150,13 @@ import {
 } from './backpack3d';
 import {
   computeLightningFlashEnvelope,
+  computeRainExposureModifiers,
   createInitialWeatherState,
   stepWeatherDirector,
   writeLightningBoltSegments,
 } from './weather';
+import { DIFFICULTY_ORDER, DIFFICULTY_PROFILES, isValidDifficultyId } from './difficulty';
+import { GAME_HOURS_PER_SECOND } from './timeCycle';
 
 test('time cycle transitions across all 4 phases (Tarde, Anoitecer, Noite, Madrugada)', () => {
   assert.equal(getTimePhase(13.5), 'Tarde');
@@ -2626,11 +2634,40 @@ test('first-delivery tutorial guides steps 1-7 from game start until first deliv
   assert.equal(s7.stepNumber, 7);
   assert.equal(s7.id, 'deliver_order');
 
-  // Completed first delivery -> tutorial disappears
-  const done = getFirstDeliveryTutorialStep({
+  // Step 8: Completed first delivery -> return safely to cabin
+  const s8Return = getFirstDeliveryTutorialStep({
     ...baseState,
     completedDeliveriesCount: 1,
     hourFloat: 20.0,
+    playerX: -98,
+    playerZ: 24,
+  })!;
+  assert.equal(s8Return.stepNumber, 8);
+  assert.equal(s8Return.totalSteps, 9);
+  assert.equal(s8Return.id, 'return_cabin');
+  assert.equal(s8Return.instruction, 'Volte em segurança para a cabana.');
+
+  // Step 9: Back inside cabin -> sleep in bed to finish the day
+  const s9Sleep = getFirstDeliveryTutorialStep({
+    ...baseState,
+    completedDeliveriesCount: 1,
+    hourFloat: 20.4,
+    playerX: 0,
+    playerZ: 0,
+    isMounted: false,
+  })!;
+  assert.equal(s9Sleep.stepNumber, 9);
+  assert.equal(s9Sleep.totalSteps, 9);
+  assert.equal(s9Sleep.id, 'sleep_finish_day');
+  assert.equal(s9Sleep.instruction, 'Durma na cama para finalizar o dia.');
+  assert.equal(TUTORIAL_COMPLETION_COIN_REWARD, 20);
+
+  // After sleeping and completing tutorial -> tutorial disappears
+  const done = getFirstDeliveryTutorialStep({
+    ...baseState,
+    completedDeliveriesCount: 1,
+    tutorialCompleted: true,
+    hourFloat: 13.5,
   });
   assert.equal(done, null);
 });
@@ -2787,5 +2824,283 @@ test('captured zone animals despawn cleanly and respawn either via timer or when
   assert.equal(critters[0].group.visible, true);
 });
 
+test('difficulty presets scale day/night cycle speed and night monster aggressiveness monotonically', () => {
+  assert.deepEqual(DIFFICULTY_ORDER, ['easy', 'normal', 'hard']);
+  assert.equal(isValidDifficultyId('easy'), true);
+  assert.equal(isValidDifficultyId('normal'), true);
+  assert.equal(isValidDifficultyId('hard'), true);
+  assert.equal(isValidDifficultyId('invalid'), false);
 
+  const easy = DIFFICULTY_PROFILES.easy;
+  const normal = DIFFICULTY_PROFILES.normal;
+  const hard = DIFFICULTY_PROFILES.hard;
 
+  // Day/night cycle speed increases from easy -> normal -> hard
+  const easyStep = advanceGameHour(14.0, 100, GAME_HOURS_PER_SECOND * easy.cycleSpeedMult);
+  const normalStep = advanceGameHour(14.0, 100, GAME_HOURS_PER_SECOND * normal.cycleSpeedMult);
+  const hardStep = advanceGameHour(14.0, 100, GAME_HOURS_PER_SECOND * hard.cycleSpeedMult);
+  assert.ok(easyStep.hourFloat < normalStep.hourFloat && normalStep.hourFloat < hardStep.hourFloat);
+
+  // Monster speed increases & reaction time tightens from easy -> normal -> hard
+  const easySpeed = getMonsterSpeedMultiplier(0.6, 4, easy.monsterSpeedMult);
+  const normalSpeed = getMonsterSpeedMultiplier(0.6, 4, normal.monsterSpeedMult);
+  const hardSpeed = getMonsterSpeedMultiplier(0.6, 4, hard.monsterSpeedMult);
+  assert.ok(easySpeed < normalSpeed && normalSpeed < hardSpeed);
+
+  const easyReact = getReactionTimeMultiplier(4, easy.monsterReactionMult);
+  const normalReact = getReactionTimeMultiplier(4, normal.monsterReactionMult);
+  const hardReact = getReactionTimeMultiplier(4, hard.monsterReactionMult);
+  assert.ok(easyReact > normalReact && normalReact > hardReact);
+
+  // Pull damage scales cleanly with difficulty damageMult
+  const makePuller = () => {
+    const m = createMonsterSimState('sp-diff', 'shadow_puller', 0, 1);
+    m.state = 'pulling';
+    m.pullDirX = 1;
+    m.pullDirZ = 0;
+    return m;
+  };
+  const easyPullEv = stepMonsterAI(
+    makePuller(),
+    { x: 0, z: 0, forwardX: 0, forwardZ: 1, speed: 0, lookDelta: 0, lanternState: 'low', isMounted: false, inCabin: false, speedMult: easySpeed, damageMult: easy.monsterDamageMult },
+    0.5
+  );
+  const hardPullEv = stepMonsterAI(
+    makePuller(),
+    { x: 0, z: 0, forwardX: 0, forwardZ: 1, speed: 0, lookDelta: 0, lanternState: 'low', isMounted: false, inCabin: false, speedMult: hardSpeed, damageMult: hard.monsterDamageMult },
+    0.5
+  );
+  assert.ok((easyPullEv.pullDamage ?? 0) < (hardPullEv.pullDamage ?? 0));
+
+  // Encounter density shifts higher on hard than easy for Entrega 3+
+  let seed = 4242;
+  const rng = () => {
+    seed = (seed * 1664525 + 1013904223) >>> 0;
+    return seed / 4294967296;
+  };
+  let easyTotal = 0;
+  let hardTotal = 0;
+  for (let i = 0; i < 120; i++) {
+    easyTotal += rollSingleTripEncounterCount(4, rng, easy.monsterEncounterAggro);
+    hardTotal += rollSingleTripEncounterCount(4, rng, hard.monsterEncounterAggro);
+  }
+  assert.ok(easyTotal < hardTotal, `Expected hard (${hardTotal}) > easy (${easyTotal}) encounters`);
+});
+
+test('retro 8-bit chiptune sequences cover dragonfly flight bursts, item collection, and potion consumption safely', () => {
+  for (const variant of ['herb', 'critter', 'tool', 'parcel'] as const) {
+    const seq = getRetroItemCollectSequence(variant);
+    assert.ok(seq.length >= 2);
+    assert.ok(seq.some((n) => n.wave === 'square'));
+    assert.ok(seq.every((n) => n.freq >= 100 && n.duration > 0 && n.volume > 0));
+  }
+
+  for (const potion of ['heal', 'sprint', 'oil', 'sound', 'sweet'] as const) {
+    const seq = getRetroPotionConsumeSequence(potion);
+    assert.ok(seq.length >= 3);
+    assert.ok(seq.some((n) => n.wave === 'square'));
+    assert.ok(seq.every((n) => n.freq >= 100 && n.duration > 0 && n.volume > 0));
+  }
+
+  const takeoff = getRetroDragonflyBurstSequence('takeoff');
+  const land = getRetroDragonflyBurstSequence('land');
+  assert.ok(takeoff[takeoff.length - 1].freq > takeoff[0].freq);
+  assert.ok(land[land.length - 1].freq < land[0].freq);
+
+  const hoverBeat = computeDragonflyWingBeatParams(0, 0, false, 0);
+  const fastBeat = computeDragonflyWingBeatParams(18, 3, true, 1);
+  assert.ok(hoverBeat.volume > 0 && hoverBeat.volume <= 0.025);
+  assert.ok(fastBeat.intervalSec < hoverBeat.intervalSec);
+  assert.ok(fastBeat.filterHz <= 550);
+  assert.ok(fastBeat.durationSec >= 0.02 && fastBeat.durationSec <= 0.05);
+
+  const audio = new GameAudio();
+  audio.playItemCollect('herb');
+  audio.playItemCollect('critter');
+  audio.playItemCollect('tool');
+  audio.playItemCollect('parcel');
+  audio.playPotionConsume('heal');
+  audio.playPotionConsume('sprint');
+  audio.playPotionConsume('oil');
+  audio.playPotionConsume('sound');
+  audio.playPotionConsume('sweet');
+  audio.playHealPotionDrink();
+  audio.playDragonflyTakeoff();
+  audio.playDragonflyLand();
+  audio.dispose();
+});
+
+import {
+  adaptControlPromptText,
+  detectInitialControlMode,
+  nextInputModePreference,
+  resolveActiveControlMode,
+} from './inputMode';
+
+test('adaptive input system auto-detects environment, honors manual overrides, and adapts key prompts cleanly', () => {
+  // Phone / tablet with coarse pointer + touch -> touch
+  assert.equal(
+    detectInitialControlMode({
+      hasCoarsePointer: true,
+      maxTouchPoints: 5,
+      viewportWidth: 390,
+      viewportHeight: 844,
+    }),
+    'touch'
+  );
+  assert.equal(
+    detectInitialControlMode({
+      hasCoarsePointer: true,
+      maxTouchPoints: 5,
+      viewportWidth: 1024,
+      viewportHeight: 768,
+    }),
+    'touch'
+  );
+
+  // Desktop / wide laptop even with touchscreen -> pc by default
+  assert.equal(
+    detectInitialControlMode({
+      hasCoarsePointer: false,
+      maxTouchPoints: 10,
+      viewportWidth: 1440,
+      viewportHeight: 900,
+    }),
+    'pc'
+  );
+  assert.equal(
+    detectInitialControlMode({
+      hasCoarsePointer: false,
+      maxTouchPoints: 0,
+      viewportWidth: 1280,
+      viewportHeight: 720,
+    }),
+    'pc'
+  );
+
+  // Resolution & manual preference cycle
+  assert.equal(resolveActiveControlMode('auto', 'touch'), 'touch');
+  assert.equal(resolveActiveControlMode('auto', 'pc'), 'pc');
+  assert.equal(resolveActiveControlMode('pc', 'touch'), 'pc');
+  assert.equal(resolveActiveControlMode('touch', 'pc'), 'touch');
+  assert.equal(nextInputModePreference('auto'), 'pc');
+  assert.equal(nextInputModePreference('pc'), 'touch');
+  assert.equal(nextInputModePreference('touch'), 'auto');
+
+  // Prompt adaptation preserves PC text and rewrites key hints cleanly in Touch mode
+  assert.equal(
+    adaptControlPromptText('[E] Colher Erva Lunária', 'pc'),
+    '[E] Colher Erva Lunária'
+  );
+  assert.equal(
+    adaptControlPromptText('[E] Colher Erva Lunária', 'touch'),
+    'Interagir: Colher Erva Lunária'
+  );
+  assert.equal(
+    adaptControlPromptText('[Aperte E repetidamente para se soltar]', 'touch'),
+    '[Toque em SOLTAR! repetidamente]'
+  );
+  assert.equal(
+    adaptControlPromptText('(ou Espaço · Luz Forte [F] ajuda a resistir)', 'touch'),
+    '(Luz Forte ajuda a resistir)'
+  );
+  assert.equal(
+    adaptControlPromptText('Aperte [5] para segurar a caixa e entregue na vila.', 'touch'),
+    'Toque em Caixa para segurar a caixa e entregue na vila.'
+  );
+  assert.equal(
+    adaptControlPromptText('Está chovendo! Aperte [V] para vestir a capa de chuva.', 'touch'),
+    'Está chovendo! Toque em Capa para vestir a capa de chuva.'
+  );
+});
+
+test('yellow raincoat neutralizes rain slowdown, soaked effect, and accelerated lantern drain outdoors', () => {
+  // Clear outdoors -> no penalties
+  const clearOut = computeRainExposureModifiers(0, false, false);
+  assert.equal(clearOut.isExposed, false);
+  assert.equal(clearOut.walkSpeedMult, 1);
+  assert.equal(clearOut.lanternDrainMult, 1);
+  assert.equal(clearOut.soakedIntensity, 0);
+
+  // Heavy rain inside cabin -> sheltered even without raincoat
+  const insideRain = computeRainExposureModifiers(1.0, true, false);
+  assert.equal(insideRain.isExposed, false);
+  assert.equal(insideRain.walkSpeedMult, 1);
+  assert.equal(insideRain.lanternDrainMult, 1);
+  assert.equal(insideRain.soakedIntensity, 0);
+
+  // Heavy rain outdoors WITHOUT raincoat -> slower walk, soaked overlay, faster lantern drain
+  const exposedRain = computeRainExposureModifiers(1.0, false, false);
+  assert.equal(exposedRain.isExposed, true);
+  assert.ok(exposedRain.walkSpeedMult < 0.85);
+  assert.ok(exposedRain.lanternDrainMult > 1.35);
+  assert.ok(exposedRain.soakedIntensity > 0.8);
+
+  // Heavy rain outdoors WITH yellow raincoat -> neutralized
+  const protectedRain = computeRainExposureModifiers(1.0, false, true);
+  assert.equal(protectedRain.isExposed, false);
+  assert.equal(protectedRain.walkSpeedMult, 1);
+  assert.equal(protectedRain.lanternDrainMult, 1);
+  assert.equal(protectedRain.soakedIntensity, 0);
+
+  // Physics slowdown check vs protected speed
+  const colliders = createStaticColliders();
+  const bodyExposed: PlayerBodyState = {
+    x: 0,
+    y: floorHeightAt(0, 20),
+    z: 20,
+    vx: 0,
+    vy: 0,
+    vz: 0,
+    yaw: Math.PI,
+    pitch: 0,
+    grounded: true,
+    coyoteTimer: 0.1,
+    jumpBufferTimer: 0,
+    walkDistance: 0,
+    isMounted: false,
+  };
+  const bodyProtected: PlayerBodyState = { ...bodyExposed };
+
+  for (let i = 0; i < 60; i++) {
+    stepPlayerMovement(
+      bodyExposed,
+      {
+        forward: 1,
+        strafe: 0,
+        sprint: false,
+        jumpJustPressed: false,
+        jumpHeld: false,
+        ascend: 0,
+        walkSpeedMult: exposedRain.walkSpeedMult,
+      },
+      1 / 60,
+      colliders,
+      100
+    );
+    stepPlayerMovement(
+      bodyProtected,
+      {
+        forward: 1,
+        strafe: 0,
+        sprint: false,
+        jumpJustPressed: false,
+        jumpHeld: false,
+        ascend: 0,
+        walkSpeedMult: protectedRain.walkSpeedMult,
+      },
+      1 / 60,
+      colliders,
+      100
+    );
+  }
+  assert.ok(
+    bodyProtected.z > bodyExposed.z + 0.5,
+    `Expected raincoat wearer to cover more ground in rain (${bodyProtected.z} > ${bodyExposed.z})`
+  );
+
+  // Lantern drain comparison
+  const lanternExposed = getLanternLightProfile('strong', 80, 1.0, false, exposedRain.lanternDrainMult);
+  const lanternProtected = getLanternLightProfile('strong', 80, 1.0, false, protectedRain.lanternDrainMult);
+  assert.ok(lanternExposed.oilDrainPerSec > lanternProtected.oilDrainPerSec);
+});

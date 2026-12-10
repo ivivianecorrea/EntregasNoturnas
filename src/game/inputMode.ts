@@ -1,0 +1,128 @@
+import type { ActiveControlMode, InputModePreference } from './types';
+
+export const INPUT_MODE_ORDER: InputModePreference[] = ['auto', 'pc', 'touch'];
+
+export const INPUT_MODE_LABELS: Record<InputModePreference, string> = {
+  auto: 'Auto',
+  pc: 'PC',
+  touch: 'Touch',
+};
+
+export interface InputEnvironmentInfo {
+  hasCoarsePointer?: boolean;
+  maxTouchPoints?: number;
+  viewportWidth?: number;
+  viewportHeight?: number;
+}
+
+export function nextInputModePreference(current: InputModePreference): InputModePreference {
+  const idx = INPUT_MODE_ORDER.indexOf(current);
+  if (idx === -1) return 'auto';
+  return INPUT_MODE_ORDER[(idx + 1) % INPUT_MODE_ORDER.length];
+}
+
+export function detectInitialControlMode(env?: InputEnvironmentInfo): ActiveControlMode {
+  let hasCoarsePointer = env?.hasCoarsePointer;
+  let maxTouchPoints = env?.maxTouchPoints;
+  let viewportWidth = env?.viewportWidth;
+  let viewportHeight = env?.viewportHeight;
+
+  if (typeof window !== 'undefined') {
+    if (hasCoarsePointer === undefined) {
+      hasCoarsePointer =
+        typeof window.matchMedia === 'function'
+          ? window.matchMedia('(pointer: coarse)').matches
+          : false;
+    }
+    if (maxTouchPoints === undefined && typeof navigator !== 'undefined') {
+      maxTouchPoints = navigator.maxTouchPoints ?? 0;
+    }
+    if (viewportWidth === undefined) {
+      viewportWidth = window.innerWidth;
+    }
+    if (viewportHeight === undefined) {
+      viewportHeight = window.innerHeight;
+    }
+  }
+
+  const coarse = Boolean(hasCoarsePointer);
+  const touchPoints = maxTouchPoints ?? 0;
+  const w = viewportWidth ?? 1280;
+  const h = viewportHeight ?? 720;
+  const shortest = Math.min(w, h);
+  const longest = Math.max(w, h);
+
+  if (coarse && touchPoints > 0 && (shortest <= 960 || longest <= 1380)) {
+    return 'touch';
+  }
+  if (touchPoints > 0 && shortest <= 768) {
+    return 'touch';
+  }
+  return 'pc';
+}
+
+export function resolveActiveControlMode(
+  preference: InputModePreference,
+  detectedMode: ActiveControlMode
+): ActiveControlMode {
+  if (preference === 'pc') return 'pc';
+  if (preference === 'touch') return 'touch';
+  return detectedMode;
+}
+
+const TOUCH_REPLACEMENTS: Array<[RegExp, string]> = [
+  [/^\s*\[E\]\s*/i, 'Interagir: '],
+  [/^\s*\[F\]\s*/i, 'Esvaziar / Alternar: '],
+  [/\[E \/ Esc\]/gi, ''],
+  [/\[2 \/ Esc\]/gi, ''],
+  [/\[3 \/ Esc\]/gi, ''],
+  [/\[1 \/ Esc\]/gi, 'Mochila'],
+  [/\[F\]\s*ou\s*\[E\]/gi, 'Esvaziar ou Interagir'],
+  [/\[Aperte E repetidamente para se soltar\]/gi, '[Toque em SOLTAR! repetidamente]'],
+  [/\(ou Espaço · Luz Forte \[F\] ajuda a resistir\)/gi, '(Luz Forte ajuda a resistir)'],
+  [/aperte \[E\]/gi, 'toque em Interagir'],
+  [/Aperte \[E\]/g, 'Toque em Interagir'],
+  [/pressione \[E\]/gi, 'toque em Interagir'],
+  [/Pressione \[E\]/g, 'Toque em Interagir'],
+  [/Aperte \[5\]/g, 'Toque em Caixa'],
+  [/aperte \[5\]/gi, 'toque em Caixa'],
+  [/Use \[F\] Lampião/gi, 'Toque em Lampião'],
+  [/\[WASD\]/gi, 'Analógico'],
+  [/\[Espaço\]/gi, 'Subir'],
+  [/\[C \/ Ctrl\]/gi, 'Descer'],
+  [/\[Ctrl\]/gi, 'Descer'],
+  [/\[Clique\]/gi, 'Toque'],
+  [/clique em /gi, 'toque em '],
+  [/Clique em /g, 'Toque em '],
+  [/Aperte \[V\]/g, 'Toque em Capa'],
+  [/aperte \[V\]/gi, 'toque em Capa'],
+  [/\[E\]/gi, ''],
+  [/\[F\]/gi, 'Lampião'],
+  [/\[R\]/gi, 'Óleo'],
+  [/\[Q\]/gi, 'Cura'],
+  [/\[V\]/gi, 'Capa'],
+  [/\[1\]/gi, ''],
+  [/\[2\]/gi, ''],
+  [/\[3\]/gi, ''],
+  [/\[4\]/gi, ''],
+  [/\[5\]/gi, ''],
+  [/\[G\]/gi, ''],
+  [/\[T\]/gi, ''],
+  [/\[X\]/gi, ''],
+];
+
+export function adaptControlPromptText(text: string, mode: ActiveControlMode): string {
+  if (!text || mode === 'pc') return text;
+
+  let adapted = text;
+  for (const [pattern, replacement] of TOUCH_REPLACEMENTS) {
+    adapted = adapted.replace(pattern, replacement);
+  }
+
+  return adapted
+    .replace(/\(\s*\)/g, '')
+    .replace(/\s{2,}/g, ' ')
+    .replace(/\s+([.,!?:;])/g, '$1')
+    .replace(/:\s*([.,!?])/g, '$1')
+    .trim();
+}

@@ -1,4 +1,6 @@
 import React from 'react';
+import { DIFFICULTY_PROFILES } from '../game/difficulty';
+import { INPUT_MODE_LABELS } from '../game/inputMode';
 import type { HudSnapshot } from '../game/types';
 
 interface GameModalsProps {
@@ -10,6 +12,7 @@ interface GameModalsProps {
   onToggleHeadBob: () => void;
   onToggleMute: () => void;
   onTogglePs1Jitter: () => void;
+  onCycleInputMode: () => void;
 }
 
 export const GameModals: React.FC<GameModalsProps> = ({
@@ -21,7 +24,9 @@ export const GameModals: React.FC<GameModalsProps> = ({
   onToggleHeadBob,
   onToggleMute,
   onTogglePs1Jitter,
+  onCycleInputMode,
 }) => {
+  const isTouch = hud.activeControlMode === 'touch';
   if (hud.mode === 'paused') {
     return (
       <div className="fixed inset-0 z-30 flex items-center justify-center bg-black/75 p-4">
@@ -38,17 +43,31 @@ export const GameModals: React.FC<GameModalsProps> = ({
             Configurações
           </h2>
           <p className="mt-1 text-base text-white [text-shadow:2px_2px_0px_#000000]">
-            Dia {hud.day} · {hud.clockText} ({hud.phase})
+            Dia {hud.day} · {hud.clockText} ({hud.phase}) · {DIFFICULTY_PROFILES[hud.settings.difficulty].label}
           </p>
 
           <div className="ps1-wood-divider mt-4 flex flex-col gap-3 border-y-2 py-4">
+            <button
+              type="button"
+              onClick={onCycleInputMode}
+              className="ps1-wood-btn flex cursor-pointer items-center justify-between gap-2 px-4 py-2.5 text-base font-bold text-white [text-shadow:2px_2px_0px_#000000]"
+            >
+              <span>&gt; Controles</span>
+              <span>
+                [
+                {hud.settings.inputModePreference === 'auto'
+                  ? `Auto (${hud.activeControlMode === 'touch' ? 'Touch' : 'PC'})`
+                  : INPUT_MODE_LABELS[hud.settings.inputModePreference]}
+                ]
+              </span>
+            </button>
             <button
               type="button"
               onClick={onToggleHeadBob}
               className="ps1-wood-btn flex cursor-pointer items-center justify-between px-4 py-2.5 text-base font-bold text-white [text-shadow:2px_2px_0px_#000000]"
             >
               <span>
-                {hud.settings.headBobEnabled ? '> ' : ''}Balanço da Câmera ([B])
+                {hud.settings.headBobEnabled ? '> ' : ''}Balanço da Câmera{isTouch ? '' : ' ([B])'}
               </span>
               <span>{hud.settings.headBobEnabled ? '[Ligado]' : '[Desligado]'}</span>
             </button>
@@ -58,7 +77,7 @@ export const GameModals: React.FC<GameModalsProps> = ({
               className="ps1-wood-btn flex cursor-pointer items-center justify-between px-4 py-2.5 text-base font-bold text-white [text-shadow:2px_2px_0px_#000000]"
             >
               <span>
-                {!hud.settings.muted ? '> ' : ''}Som ([M])
+                {!hud.settings.muted ? '> ' : ''}Som{isTouch ? '' : ' ([M])'}
               </span>
               <span>{hud.settings.muted ? '[Mudo]' : '[Ligado]'}</span>
             </button>
@@ -154,6 +173,12 @@ export const GameModals: React.FC<GameModalsProps> = ({
               <div className="mt-1 text-xl font-bold text-white">{hud.bestScore}</div>
             </div>
           </div>
+
+          {isVictory && hud.tutorialRewardGranted && (
+            <div className="ps1-wood-box mt-4 px-4 py-2.5 text-center text-base font-bold text-white">
+              Tutorial Concluído: +20 moedas de casca de recompensa! (Saldo: {hud.barkCoins})
+            </div>
+          )}
 
           <div className="mt-5 flex flex-col gap-3">
             <button

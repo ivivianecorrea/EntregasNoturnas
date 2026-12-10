@@ -73,6 +73,7 @@ export interface MoveInput {
   dragonflySpeedMult?: number;
   dragonflyAgilityMult?: number;
   dragonflyMaxAltitude?: number;
+  walkSpeedMult?: number;
 }
 
 /**
@@ -164,6 +165,8 @@ export function createStaticColliders(): AabbCollider[] {
     { minX: -3.1, maxX: -1.7, minZ: 0.4, maxZ: 2.5, maxY: 0.8 },
     // Interior packing station workbench (right-front corner)
     { minX: 1.75, maxX: 3.15, minZ: 0.4, maxZ: 2.2, maxY: 1.25 },
+    // Interior coat & hat rack beside the front doorway (right side)
+    { minX: 1.54, maxX: 2.04, minZ: 2.76, maxZ: 3.22, maxY: 1.85 },
   ];
 
   addModularTownBlockColliders(colliders, TOWN_A.x, TOWN_A.z);
@@ -324,8 +327,9 @@ export function stepPlayerMovement(
     const wishX = -sinYaw * input.forward + cosYaw * input.strafe;
     const wishZ = -cosYaw * input.forward - sinYaw * input.strafe;
     const wishLen = Math.hypot(wishX, wishZ);
-    const nx = wishLen > 0.001 ? wishX / wishLen : 0;
-    const nz = wishLen > 0.001 ? wishZ / wishLen : 0;
+    const inputMag = Math.min(1, Math.hypot(input.forward, input.strafe));
+    const nx = wishLen > 0.001 ? (wishX / wishLen) * inputMag : 0;
+    const nz = wishLen > 0.001 ? (wishZ / wishLen) * inputMag : 0;
 
     const dampFactor = 1 - Math.exp(-6.5 * agilityUpgrade * clampedDt);
     body.vx += (nx * flySpeed - body.vx) * dampFactor;
@@ -411,11 +415,12 @@ export function stepPlayerMovement(
 
   const canSprint =
     (input.sprint || boostActive) && wantsMove && !exhausted && (stamina > 0 || boostActive);
-  const speed = canSprint
+  const baseSpeed = canSprint
     ? SPRINT_SPEED * (boostActive ? 1.38 : 1)
     : exhausted
     ? EXHAUSTED_WALK_SPEED
     : WALK_SPEED;
+  const speed = baseSpeed * Math.max(0.4, Math.min(1.5, input.walkSpeedMult ?? 1));
 
   let nextStamina = stamina;
   if (boostActive) {
@@ -440,8 +445,9 @@ export function stepPlayerMovement(
   const wishX = -sinYaw * input.forward + cosYaw * input.strafe;
   const wishZ = -cosYaw * input.forward - sinYaw * input.strafe;
   const wishLen = Math.hypot(wishX, wishZ);
-  const nx = wishLen > 0.001 ? wishX / wishLen : 0;
-  const nz = wishLen > 0.001 ? wishZ / wishLen : 0;
+  const inputMag = Math.min(1, Math.hypot(input.forward, input.strafe));
+  const nx = wishLen > 0.001 ? (wishX / wishLen) * inputMag : 0;
+  const nz = wishLen > 0.001 ? (wishZ / wishLen) * inputMag : 0;
 
   const accel = body.grounded ? 14 : 6;
   const damp = 1 - Math.exp(-accel * clampedDt);

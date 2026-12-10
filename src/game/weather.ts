@@ -48,6 +48,45 @@ export function getTargetRainIntensity(kind: WeatherKind): number {
   return 0.0;
 }
 
+export interface RainExposureModifiers {
+  isRainingOutdoors: boolean;
+  isExposed: boolean;
+  walkSpeedMult: number;
+  lanternDrainMult: number;
+  soakedIntensity: number;
+}
+
+/**
+ * Computes rain penalties on foot/lantern when unprotected vs. wearing the yellow raincoat.
+ */
+export function computeRainExposureModifiers(
+  rainIntensity: number,
+  isInsideCabin: boolean,
+  wearingRaincoat: boolean
+): RainExposureModifiers {
+  const intensity = clamp(rainIntensity, 0, 1);
+  const isRainingOutdoors = !isInsideCabin && intensity >= 0.15;
+  const isExposed = isRainingOutdoors && !wearingRaincoat;
+
+  if (!isExposed) {
+    return {
+      isRainingOutdoors,
+      isExposed: false,
+      walkSpeedMult: 1,
+      lanternDrainMult: 1,
+      soakedIntensity: 0,
+    };
+  }
+
+  return {
+    isRainingOutdoors: true,
+    isExposed: true,
+    walkSpeedMult: Number((1 - (0.14 + 0.1 * intensity)).toFixed(3)),
+    lanternDrainMult: Number((1 + (0.25 + 0.25 * intensity)).toFixed(3)),
+    soakedIntensity: Number(Math.min(1, 0.35 + intensity * 0.65).toFixed(3)),
+  };
+}
+
 function rollNextNightFlightWeather(
   current: WeatherKind,
   rng: () => number

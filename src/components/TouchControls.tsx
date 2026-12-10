@@ -1,0 +1,299 @@
+import React, { useRef, useState } from 'react';
+import type { HudSnapshot } from '../game/types';
+import { PixelRaincoatIcon } from './PixelRaincoatIcon';
+
+interface TouchControlsProps {
+  hud: HudSnapshot;
+  onMoveChange: (strafe: number, forward: number, sprintActive: boolean) => void;
+  onPrimaryAction: () => void;
+  onSecondaryAction: () => void;
+  onJumpChange: (held: boolean) => void;
+  onDescendChange: (held: boolean) => void;
+  onToggleRaincoat: () => void;
+}
+
+const STICK_MAX_RADIUS = 38;
+const STICK_DEADZONE = 0.14;
+const STICK_SPRINT_THRESHOLD = 0.82;
+
+export const TouchControls: React.FC<TouchControlsProps> = ({
+  hud,
+  onMoveChange,
+  onPrimaryAction,
+  onSecondaryAction,
+  onJumpChange,
+  onDescendChange,
+  onToggleRaincoat,
+}) => {
+  const stickZoneRef = useRef<HTMLDivElement | null>(null);
+  const stickPointerIdRef = useRef<number | null>(null);
+  const jumpPointerIdRef = useRef<number | null>(null);
+  const descendPointerIdRef = useRef<number | null>(null);
+
+  const [knobOffset, setKnobOffset] = useState<{ x: number; y: number }>({ x: 0, y: 0 });
+  const [stickSprinting, setStickSprinting] = useState(false);
+
+  const modalOpen =
+    hud.activeStation !== 'none' ||
+    hud.activeDialogue !== null ||
+    hud.activeOverlay !== 'none' ||
+    hud.backpackOpen;
+
+  if (hud.mode !== 'playing' || hud.activeControlMode !== 'touch' || modalOpen) {
+    return null;
+  }
+
+  const updateStickFromClient = (clientX: number, clientY: number) => {
+    const el = stickZoneRef.current;
+    if (!el) return;
+    const rect = el.getBoundingClientRect();
+    const centerX = rect.left + rect.width / 2;
+    const centerY = rect.top + rect.height / 2;
+    const rawDx = clientX - centerX;
+    const rawDy = clientY - centerY;
+    const rawDist = Math.hypot(rawDx, rawDy);
+    const clampedDist = Math.min(STICK_MAX_RADIUS, rawDist);
+    const scale = rawDist > 0.001 ? clampedDist / rawDist : 0;
+    const kx = rawDx * scale;
+    const ky = rawDy * scale;
+    setKnobOffset({ x: kx, y: ky });
+
+    const normMag = clampedDist / STICK_MAX_RADIUS;
+    if (normMag < STICK_DEADZONE) {
+      setStickSprinting(false);
+      onMoveChange(0, 0, false);
+      return;
+    }
+
+    const strafe = kx / STICK_MAX_RADIUS;
+    const forward = -ky / STICK_MAX_RADIUS;
+    const isSprint = normMag >= STICK_SPRINT_THRESHOLD;
+    setStickSprinting(isSprint);
+    onMoveChange(strafe, forward, isSprint);
+  };
+
+  const resetStick = () => {
+    stickPointerIdRef.current = null;
+    setKnobOffset({ x: 0, y: 0 });
+    setStickSprinting(false);
+    onMoveChange(0, 0, false);
+  };
+
+  const primaryLabel = hud.isBeingDragged
+    ? 'SOLTAR!'
+    : hud.isMounted
+    ? 'Desmontar'
+    : 'Interagir';
+
+  const primaryHighlighted = hud.isBeingDragged || Boolean(hud.activePrompt?.available);
+  const showSecondaryAction =
+    !hud.isMounted && Boolean(hud.activePrompt?.hint.includes('[F]'));
+  const secondaryLabel = hud.activePrompt?.hint.toLowerCase().includes('esvaziar')
+    ? 'Esvaziar'
+    : 'Pegar';
+
+  return (
+    <div
+      className="pointer-events-none fixed inset-0 z-15 touch-none select-none"
+      aria-label="Controlos táteis"
+    >
+      {/* Left Thumb: Virtual Movement / Flight Joystick */}
+      <div className="pointer-events-auto fixed bottom-36 left-4 flex flex-col items-center gap-1.5 sm:bottom-40 sm:left-6">
+        <div
+          ref={stickZoneRef}
+          role="slider"
+          aria-label={hud.isMounted ? 'Analógico de voo' : 'Analógico de movimento'}
+          aria-valuetext={`${Math.round(knobOffset.x)},${Math.round(-knobOffset.y)}`}
+          onPointerDown={(e) => {
+            e.stopPropagation();
+            e.preventDefault();
+            if (stickPointerIdRef.current !== null) return;
+            stickPointerIdRef.current = e.pointerId;
+            try {
+              e.currentTarget.setPointerCapture(e.pointerId);
+            } catch {
+              // ignore
+            }
+            updateStickFromClient(e.clientX, e.clientY);
+          }}
+          onPointerMove={(e) => {
+            if (stickPointerIdRef.current !== e.pointerId) return;
+            e.stopPropagation();
+            e.preventDefault();
+            updateStickFromClient(e.clientX, e.clientY);
+          }}
+          onPointerUp={(e) => {
+            if (stickPointerIdRef.current !== e.pointerId) return;
+            e.stopPropagation();
+            resetStick();
+          }}
+          onPointerCancel={(e) => {
+            if (stickPointerIdRef.current !== e.pointerId) return;
+            e.stopPropagation();
+            resetStick();
+          }}
+          onLostPointerCapture={() => {
+            if (stickPointerIdRef.current !== null) {
+              resetStick();
+            }
+          }}
+          className="relative flex h-28 w-28 touch-none items-center justify-center rounded-full border-2 border-white/80 bg-black/40 shadow-[2px_2px_0px_#000000]"
+        >
+          {/* Subtle directional ticks */}
+          <span className="pointer-events-none absolute top-1.5 h-1.5 w-0.5 bg-white/45" />
+          <span className="pointer-events-none absolute bottom-1.5 h-1.5 w-0.5 bg-white/45" />
+          <span className="pointer-events-none absolute left-1.5 h-0.5 w-1.5 bg-white/45" />
+          <span className="pointer-events-none absolute right-1.5 h-0.5 w-1.5 bg-white/45" />
+
+          {/* Draggable inner thumb */}
+          <div
+            style={{
+              transform: `translate3d(${knobOffset.x}px, ${knobOffset.y}px, 0)`,
+            }}
+            className={`pointer-events-none flex h-11 w-11 items-center justify-center rounded-full border-2 shadow-[2px_2px_0px_#000000] transition-colors ${
+              stickSprinting
+                ? 'border-white bg-white/45'
+                : 'border-white bg-white/25'
+            }`}
+          />
+        </div>
+        <span className="font-pixel ps1-hud-text text-xs font-bold uppercase tracking-wider">
+          {hud.isMounted ? 'Voar' : stickSprinting ? 'Correr' : 'Mover'}
+        </span>
+      </div>
+
+      {/* Right Thumb: Contextual Action + Raincoat + Jump / Ascend / Descend */}
+      <div className="pointer-events-auto fixed bottom-36 right-4 flex flex-col items-end gap-2.5 sm:bottom-40 sm:right-6">
+        <div className="flex items-center gap-2">
+          {hud.hasRaincoat && (
+            <button
+              type="button"
+              tabIndex={-1}
+              aria-label={hud.wearingRaincoat ? 'Tirar capa de chuva' : 'Vestir capa de chuva'}
+              onPointerDown={(e) => {
+                e.stopPropagation();
+                e.preventDefault();
+                onToggleRaincoat();
+              }}
+              className={`font-pixel ps1-hud-text inline-flex min-h-[42px] touch-none cursor-pointer items-center gap-1.5 border-2 px-3 py-2 text-sm font-bold uppercase shadow-[2px_2px_0px_#000000] active:scale-95 ${
+                hud.wearingRaincoat
+                  ? 'border-[#ffe047] bg-[#5c4308]/75 text-[#fff08a]'
+                  : 'border-white/90 bg-black/50 text-white'
+              }`}
+            >
+              <PixelRaincoatIcon size={18} worn={hud.wearingRaincoat} />
+              <span>Capa</span>
+            </button>
+          )}
+          {showSecondaryAction && (
+            <button
+              type="button"
+              tabIndex={-1}
+              onPointerDown={(e) => {
+                e.stopPropagation();
+                e.preventDefault();
+                onSecondaryAction();
+              }}
+              className="font-pixel ps1-hud-text min-h-[42px] min-w-[96px] touch-none cursor-pointer border-2 border-white/90 bg-black/50 px-3 py-2 text-sm font-bold uppercase text-white shadow-[2px_2px_0px_#000000] active:scale-95"
+            >
+              {secondaryLabel}
+            </button>
+          )}
+        </div>
+
+        <div className="flex items-end gap-2.5">
+          {hud.isMounted && (
+            <button
+              type="button"
+              tabIndex={-1}
+              onPointerDown={(e) => {
+                e.stopPropagation();
+                e.preventDefault();
+                descendPointerIdRef.current = e.pointerId;
+                try {
+                  e.currentTarget.setPointerCapture(e.pointerId);
+                } catch {
+                  // ignore
+                }
+                onDescendChange(true);
+              }}
+              onPointerUp={(e) => {
+                if (descendPointerIdRef.current !== e.pointerId) return;
+                e.stopPropagation();
+                descendPointerIdRef.current = null;
+                onDescendChange(false);
+              }}
+              onPointerCancel={(e) => {
+                if (descendPointerIdRef.current !== e.pointerId) return;
+                e.stopPropagation();
+                descendPointerIdRef.current = null;
+                onDescendChange(false);
+              }}
+              onLostPointerCapture={() => {
+                descendPointerIdRef.current = null;
+                onDescendChange(false);
+              }}
+              className="font-pixel ps1-hud-text min-h-[50px] min-w-[82px] touch-none cursor-pointer border-2 border-white/85 bg-black/45 px-3 py-2 text-sm font-bold uppercase text-white shadow-[2px_2px_0px_#000000] active:bg-white/25"
+            >
+              Descer
+            </button>
+          )}
+
+          <button
+            type="button"
+            tabIndex={-1}
+            onPointerDown={(e) => {
+              e.stopPropagation();
+              e.preventDefault();
+              jumpPointerIdRef.current = e.pointerId;
+              try {
+                e.currentTarget.setPointerCapture(e.pointerId);
+              } catch {
+                // ignore
+              }
+              onJumpChange(true);
+            }}
+            onPointerUp={(e) => {
+              if (jumpPointerIdRef.current !== e.pointerId) return;
+              e.stopPropagation();
+              jumpPointerIdRef.current = null;
+              onJumpChange(false);
+            }}
+            onPointerCancel={(e) => {
+              if (jumpPointerIdRef.current !== e.pointerId) return;
+              e.stopPropagation();
+              jumpPointerIdRef.current = null;
+              onJumpChange(false);
+            }}
+            onLostPointerCapture={() => {
+              jumpPointerIdRef.current = null;
+              onJumpChange(false);
+            }}
+            className="font-pixel ps1-hud-text min-h-[50px] min-w-[82px] touch-none cursor-pointer border-2 border-white/85 bg-black/45 px-3 py-2 text-sm font-bold uppercase text-white shadow-[2px_2px_0px_#000000] active:bg-white/25"
+          >
+            {hud.isMounted ? 'Subir' : 'Pular'}
+          </button>
+
+          <button
+            type="button"
+            tabIndex={-1}
+            onPointerDown={(e) => {
+              e.stopPropagation();
+              e.preventDefault();
+              onPrimaryAction();
+            }}
+            className={`font-pixel ps1-hud-text min-h-[56px] min-w-[104px] touch-none cursor-pointer border-2 px-3.5 py-2.5 text-sm font-bold uppercase text-white shadow-[2px_2px_0px_#000000] active:scale-95 ${
+              hud.isBeingDragged
+                ? 'animate-pulse border-white bg-white/35'
+                : primaryHighlighted
+                ? 'border-white bg-white/25'
+                : 'border-white/80 bg-black/45'
+            }`}
+          >
+            {primaryLabel}
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+};

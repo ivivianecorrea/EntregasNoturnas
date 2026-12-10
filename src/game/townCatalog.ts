@@ -319,7 +319,7 @@ export const SHOP_CATALOG: Record<ShopId, ShopDefinition> = {
       },
       {
         id: 'sprint_tonic',
-        name: 'Tônico de Corrida [V]',
+        name: 'Tônico de Corrida [X]',
         cost: 22,
         effectText: '+40% velocidade e vigor firme por 20s para fugir até a libélula',
         isAvailable: (_u, c) => c.sprintTonics < 4,

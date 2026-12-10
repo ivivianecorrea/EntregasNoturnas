@@ -102,6 +102,7 @@ export interface WorldRefs {
   plantBeds: Map<string, PlantBedVisual>;
   wildPlants: Map<string, WildPlantNode>;
   wateringCanProp: THREE.Group;
+  syncRaincoatRack: (hasRaincoatOnRack: boolean) => void;
   critters: ForestCritterRig[];
   deliveryVisuals: Map<string, { beacon: THREE.Mesh; parcel: THREE.Object3D }>;
   npcGroups: Array<{ group: THREE.Group; baseY: number; phase: number }>;
@@ -1201,6 +1202,136 @@ export function buildWorld(mats: Ps1MaterialSet): WorldRefs {
 
   cabinGroup.add(shelfGroup);
   interactableTargets.push(shelfGroup);
+
+  // Interior Prop G: Cabideiro de Chapéus e Paletós ao lado da porta (com Capa de Chuva Amarela)
+  const coatRackGroup = new THREE.Group();
+  coatRackGroup.position.set(1.78, 0.2, 2.98);
+
+  const rackWoodMat = mats.makeMat({ color: 0x6b4325, map: mats.cabinWallMat.map });
+  const rackDarkWoodMat = mats.makeMat({ color: 0x452a16, map: mats.barkMat.map });
+
+  // Crossed floor stand feet + central wooden post
+  const rackFootA = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(0.46, 0.06, 0.09)), rackDarkWoodMat);
+  rackFootA.position.y = 0.03;
+  const rackFootB = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(0.09, 0.06, 0.46)), rackDarkWoodMat);
+  rackFootB.position.y = 0.03;
+  const rackPost = new THREE.Mesh(trackGeo(new THREE.CylinderGeometry(0.048, 0.062, 1.72, 6)), rackWoodMat);
+  rackPost.position.y = 0.88;
+  coatRackGroup.add(rackFootA, rackFootB, rackPost);
+
+  // Wall-mounted wooden rail brace & brass pegs right behind the rack
+  const wallBoard = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(0.72, 0.16, 0.05)), rackWoodMat);
+  wallBoard.position.set(0.02, 1.54, 0.26);
+  coatRackGroup.add(wallBoard);
+
+  const pegGeo = trackGeo(new THREE.CylinderGeometry(0.02, 0.026, 0.14, 5));
+  const pegOffsets: Array<[number, number, number, number, number]> = [
+    [-0.14, 1.56, -0.02, -0.6, 0.2],
+    [0.14, 1.56, -0.02, -0.6, -0.2],
+    [0.0, 1.66, -0.06, -0.75, 0],
+    [-0.22, 1.54, 0.21, 1.15, 0],
+    [0.24, 1.54, 0.21, 1.15, 0],
+  ];
+  for (const [px, py, pz, rx, rz] of pegOffsets) {
+    const peg = new THREE.Mesh(pegGeo, mats.brassMat);
+    peg.position.set(px, py, pz);
+    peg.rotation.set(rx, 0, rz);
+    coatRackGroup.add(peg);
+  }
+
+  // Rustic traveler hat permanently resting on top-right peg so rack stays recognizable even after pickup
+  const hatMat = mats.makeMat({ color: 0x3b2f26 });
+  const hatBandMat = mats.makeMat({ color: 0x8c5630 });
+  const hatGroup = new THREE.Group();
+  hatGroup.position.set(0.24, 1.6, 0.16);
+  hatGroup.rotation.set(-0.65, 0, -0.25);
+  const hatBrim = new THREE.Mesh(trackGeo(new THREE.CylinderGeometry(0.18, 0.19, 0.025, 8)), hatMat);
+  const hatCrown = new THREE.Mesh(trackGeo(new THREE.CylinderGeometry(0.095, 0.115, 0.13, 7)), hatMat);
+  hatCrown.position.y = 0.07;
+  const hatBand = new THREE.Mesh(trackGeo(new THREE.CylinderGeometry(0.112, 0.116, 0.028, 7)), hatBandMat);
+  hatBand.position.y = 0.025;
+  hatGroup.add(hatBrim, hatCrown, hatBand);
+  coatRackGroup.add(hatGroup);
+
+  // Pixel-art yellow oilskin raincoat hanging visibly on the left/center hooks
+  const raincoatCanvas = document.createElement('canvas');
+  raincoatCanvas.width = 16;
+  raincoatCanvas.height = 16;
+  const rcCtx = raincoatCanvas.getContext('2d')!;
+  rcCtx.imageSmoothingEnabled = false;
+  for (let y = 0; y < 16; y++) {
+    for (let x = 0; x < 16; x++) {
+      const seam = x === 7 || x === 8 || y === 14;
+      const highlight = (x + y) % 5 === 0;
+      rcCtx.fillStyle = seam ? '#c78814' : highlight ? '#ffe359' : '#f2c12e';
+      rcCtx.fillRect(x, y, 1, 1);
+    }
+  }
+  const raincoatTex = new THREE.CanvasTexture(raincoatCanvas);
+  raincoatTex.minFilter = THREE.NearestFilter;
+  raincoatTex.magFilter = THREE.NearestFilter;
+  raincoatTex.generateMipmaps = false;
+  raincoatTex.colorSpace = THREE.SRGBColorSpace;
+  textures.push(raincoatTex);
+
+  const raincoatMat = mats.makeMat(
+    {
+      color: 0xffffff,
+      map: raincoatTex,
+      emissive: 0x4d3808,
+      emissiveIntensity: 0.48,
+    },
+    { affineScale: 0.45 }
+  );
+  const raincoatTrimMat = mats.makeMat({ color: 0xb87614 });
+
+  const hangingRaincoatGroup = new THREE.Group();
+  hangingRaincoatGroup.position.set(-0.08, 1.5, -0.05);
+
+  const rcShoulders = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(0.36, 0.14, 0.16)), raincoatMat);
+  rcShoulders.position.set(0, -0.06, 0);
+  const rcBody = new THREE.Mesh(trackGeo(new THREE.CylinderGeometry(0.14, 0.22, 0.72, 7)), raincoatMat);
+  rcBody.position.set(0, -0.44, 0.01);
+  const rcHood = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(0.2, 0.18, 0.16)), raincoatMat);
+  rcHood.position.set(0, 0.07, 0.03);
+  const rcSleeveL = new THREE.Mesh(trackGeo(new THREE.CylinderGeometry(0.055, 0.065, 0.44, 5)), raincoatMat);
+  rcSleeveL.position.set(-0.18, -0.28, 0);
+  rcSleeveL.rotation.z = 0.16;
+  const rcSleeveR = new THREE.Mesh(trackGeo(new THREE.CylinderGeometry(0.055, 0.065, 0.44, 5)), raincoatMat);
+  rcSleeveR.position.set(0.18, -0.28, 0);
+  rcSleeveR.rotation.z = -0.16;
+  const rcCollar = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(0.22, 0.05, 0.14)), raincoatTrimMat);
+  rcCollar.position.set(0, -0.01, -0.02);
+
+  hangingRaincoatGroup.add(rcShoulders, rcBody, rcHood, rcSleeveL, rcSleeveR, rcCollar);
+  for (let b = 0; b < 3; b++) {
+    const btn = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(0.035, 0.035, 0.03)), raincoatTrimMat);
+    btn.position.set(0, -0.2 - b * 0.18, -0.155);
+    hangingRaincoatGroup.add(btn);
+  }
+  coatRackGroup.add(hangingRaincoatGroup);
+
+  const coatRackProxy = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(0.85, 1.85, 0.75)), hitProxyMat);
+  coatRackProxy.position.set(0, 0.92, 0.04);
+  coatRackGroup.add(coatRackProxy);
+
+  const syncRaincoatRack = (hasRaincoatOnRack: boolean) => {
+    hangingRaincoatGroup.visible = hasRaincoatOnRack;
+  };
+
+  tagInteractable(coatRackGroup, 'coat_rack');
+  cabinGroup.add(coatRackGroup);
+  interactableTargets.push(coatRackGroup);
+  interactables.push({
+    id: 'coat_rack',
+    kind: 'coat_rack',
+    label: 'Cabideiro da Cabana',
+    hint: '[E] Pegar Capa de Chuva Amarela',
+    x: 1.78,
+    y: baseY + 1.25,
+    z: 2.98,
+    radius: 3.1,
+  });
 
   // Porch Prop: Suporte fixo + Regador ao lado da porta de entrada da casa
   const wateringCanStand = new THREE.Group();
@@ -2779,6 +2910,7 @@ export function buildWorld(mats: Ps1MaterialSet): WorldRefs {
     plantBeds,
     wildPlants,
     wateringCanProp,
+    syncRaincoatRack,
     critters,
     deliveryVisuals,
     npcGroups,

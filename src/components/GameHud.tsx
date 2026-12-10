@@ -5,7 +5,9 @@ import {
   INGREDIENT_NAMES,
   POTION_NAMES,
 } from '../game/alchemy';
+import { adaptControlPromptText } from '../game/inputMode';
 import type { HudSnapshot } from '../game/types';
+import { PixelRaincoatIcon } from './PixelRaincoatIcon';
 import { PixelShopItemIcon } from './PixelShopItemIcon';
 
 interface GameHudProps {
@@ -22,6 +24,7 @@ interface GameHudProps {
   onUseSoundFlask: () => void;
   onUseFairySweet: () => void;
   onUseSprintTonic: () => void;
+  onToggleRaincoat: () => void;
   onRequestLock: () => void;
 }
 
@@ -205,6 +208,7 @@ export const GameHud: React.FC<GameHudProps> = ({
   onUseSoundFlask,
   onUseFairySweet,
   onUseSprintTonic,
+  onToggleRaincoat,
   onRequestLock,
 }) => {
   const totalPackedBoxes = Object.values(hud.packedBoxes).reduce((a, b) => a + b, 0);
@@ -221,6 +225,8 @@ export const GameHud: React.FC<GameHudProps> = ({
   const activeParcelOrder = hud.activeParcelTownId
     ? hud.deliveries.find((d) => d.townId === hud.activeParcelTownId)
     : null;
+  const isTouch = hud.activeControlMode === 'touch';
+  const keyTag = (tag: string) => (isTouch ? '' : `${tag} `);
   const modalOpen =
     hud.activeStation !== 'none' ||
     hud.activeDialogue !== null ||
@@ -263,13 +269,6 @@ export const GameHud: React.FC<GameHudProps> = ({
   const staminaPct = Math.max(0, Math.min(100, (hud.stamina / Math.max(1, hud.maxStamina)) * 100));
   const oilRatio = Math.max(0, Math.min(1, hud.lanternOil / Math.max(1, hud.maxLanternOil)));
   const oilPct = Math.round(oilRatio * 100);
-  const lanternLabel = hud.lanternEmber
-    ? 'Brasa no Pavio'
-    : hud.lanternMode === 'strong'
-    ? 'Luz Forte'
-    : hud.lanternMode === 'low'
-    ? 'Luz Fraca'
-    : 'Apagado';
 
   return (
     <div className="pointer-events-none fixed inset-0 z-10 flex flex-col justify-between p-4 sm:p-6">
@@ -287,6 +286,27 @@ export const GameHud: React.FC<GameHudProps> = ({
           aria-hidden="true"
         />
       )}
+      {hud.soakedIntensity > 0.05 && !hud.wearingRaincoat && (
+        <div
+          className="vignette-rain-soaked pointer-events-none fixed inset-0 z-[12]"
+          style={{ opacity: Math.min(1, 0.35 + hud.soakedIntensity * 0.65) }}
+          aria-hidden="true"
+        >
+          <span className="rain-soaked-drop" style={{ left: '14%', top: '8%', animationDelay: '0ms' }} />
+          <span className="rain-soaked-drop" style={{ left: '28%', top: '5%', animationDelay: '280ms' }} />
+          <span className="rain-soaked-drop" style={{ left: '47%', top: '11%', animationDelay: '540ms' }} />
+          <span className="rain-soaked-drop" style={{ left: '66%', top: '6%', animationDelay: '160ms' }} />
+          <span className="rain-soaked-drop" style={{ left: '83%', top: '9%', animationDelay: '410ms' }} />
+          <span className="rain-soaked-drop" style={{ left: '22%', top: '72%', animationDelay: '350ms' }} />
+          <span className="rain-soaked-drop" style={{ left: '76%', top: '70%', animationDelay: '690ms' }} />
+        </div>
+      )}
+      {hud.wearingRaincoat && (
+        <div
+          className="raincoat-hood-rim pointer-events-none fixed inset-0 z-[11]"
+          aria-hidden="true"
+        />
+      )}
 
       {hud.isBeingDragged && (
         <div className="pointer-events-none fixed inset-x-0 top-16 z-30 flex justify-center px-4">
@@ -296,10 +316,10 @@ export const GameHud: React.FC<GameHudProps> = ({
               {Math.round(Math.min(100, Math.max(0, hud.struggleProgress * 100)))}%)
             </div>
             <div className="mt-1 font-bold">
-              [Aperte E repetidamente para se soltar]
+              {adaptControlPromptText('[Aperte E repetidamente para se soltar]', hud.activeControlMode)}
             </div>
             <div className="mt-1">
-              (ou Espaço · Luz Forte [F] ajuda a resistir)
+              {adaptControlPromptText('(ou Espaço · Luz Forte [F] ajuda a resistir)', hud.activeControlMode)}
             </div>
           </div>
         </div>
@@ -308,21 +328,25 @@ export const GameHud: React.FC<GameHudProps> = ({
       {/* TOP BAR (Totally Transparent, White Text + Hard Black Shadow) */}
       <div className="flex items-start justify-between gap-6">
         {/* Top-Left: Time Cycle, Day & Quick Delivery Status */}
-        <div className="ps1-hud-text max-w-xs lg:max-w-sm">
-          <div className="text-xl font-bold leading-snug">
-            {hud.clockText} · {hud.phase}
+        <div className="ps1-hud-text flex max-w-xs flex-col gap-3 lg:max-w-sm">
+          <div className="flex flex-col gap-1.5">
+            <div className="text-xl font-bold leading-normal">
+              {hud.clockText} · {hud.phase}
+            </div>
+            <div className="text-base leading-normal">
+              Dia {hud.day} · {hud.isMounted ? `Em Voo (${hud.altitude}m)` : 'A Pé'}
+            </div>
           </div>
-          <div className="text-base">
-            Dia {hud.day} · {hud.isMounted ? `Em Voo (${hud.altitude}m)` : 'A Pé'}
-          </div>
-          <div className="mt-1.5 text-lg font-bold leading-snug">
-            {deliveryHud.contractLine}
-          </div>
-          <div className="mt-0.5 text-base leading-snug">
-            {deliveryHud.stepLine}
+          <div className="flex flex-col gap-2">
+            <div className="text-lg font-bold leading-normal">
+              {deliveryHud.contractLine}
+            </div>
+            <div className="text-base leading-relaxed">
+              {deliveryHud.stepLine}
+            </div>
           </div>
           {(hud.inCrossroadsFog || hud.onSafeShortcut || hud.nightEscalation > 0.1 || hud.weatherState !== 'clear') && (
-            <div className="mt-1 text-base">
+            <div className="text-base leading-relaxed">
               {hud.onSafeShortcut
                 ? 'Atalho Seguro (Mapa)'
                 : hud.inCrossroadsFog
@@ -349,7 +373,7 @@ export const GameHud: React.FC<GameHudProps> = ({
           <button
             type="button"
             tabIndex={-1}
-            title="Configurações [Esc / P]"
+            title={isTouch ? 'Configurações' : 'Configurações [Esc / P]'}
             aria-label="Configurações"
             onClick={(e) => {
               e.currentTarget.blur();
@@ -376,17 +400,17 @@ export const GameHud: React.FC<GameHudProps> = ({
                   e.currentTarget.blur();
                   setTutorialCollapsed(false);
                 }}
-                className="ps1-hud-btn mt-1 cursor-pointer border-2 border-[#e3c384] bg-black/75 px-2.5 py-1 text-xs font-bold text-[#ffe8a6] shadow-[2px_2px_0px_#000000]"
+                className="font-pixel ps1-hud-text mt-1 cursor-pointer border-2 border-white bg-transparent px-3 py-1.5 text-base font-bold text-white shadow-[2px_2px_0px_#000000] hover:underline hover:decoration-2 hover:underline-offset-4 focus-visible:outline-none"
               >
                 [+] Tutorial 1ª Entrega ({tutorialStep.stepNumber}/{tutorialStep.totalSteps})
               </button>
             ) : (
               <aside
                 aria-label="Tutorial da primeira entrega"
-                className="font-pixel mt-1 max-w-[290px] border-2 border-[#e3c384] bg-black/80 p-2.5 text-left text-white shadow-[3px_3px_0px_#000000]"
+                className="font-pixel ps1-hud-text mt-1.5 max-w-xs border-2 border-white bg-transparent p-4 text-left text-base text-white shadow-[2px_2px_0px_#000000] sm:max-w-sm"
               >
-                <div className="flex items-center justify-between gap-2 border-b border-white/25 pb-1">
-                  <span className="text-xs font-bold uppercase tracking-wide text-[#ffe08a] [text-shadow:1px_1px_0px_#000000]">
+                <div className="flex items-center justify-between gap-2 border-b border-white pb-2.5">
+                  <span className="text-base font-bold leading-normal text-white">
                     Tutorial 1ª Entrega ({tutorialStep.stepNumber}/{tutorialStep.totalSteps})
                   </span>
                   <button
@@ -398,39 +422,53 @@ export const GameHud: React.FC<GameHudProps> = ({
                       e.currentTarget.blur();
                       setTutorialCollapsed(true);
                     }}
-                    className="cursor-pointer px-1 text-xs font-bold text-white/85 hover:text-[#ffe08a]"
+                    className="ps1-hud-btn cursor-pointer px-1 text-base font-bold leading-none text-white"
                   >
                     [–]
                   </button>
                 </div>
-                <div className="mt-1.5 text-sm font-bold leading-snug text-[#ffe8a6] [text-shadow:1px_1px_0px_#000000]">
-                  {tutorialStep.heading}
+                <div className="mt-3 flex flex-col gap-3">
+                  <div className="text-base font-bold leading-relaxed text-white">
+                    {tutorialStep.heading}
+                  </div>
+                  <p className="text-base font-normal leading-relaxed text-white">
+                    {adaptControlPromptText(tutorialStep.instruction, hud.activeControlMode)}
+                  </p>
+                  <p className="text-base font-normal leading-relaxed text-white">
+                    {adaptControlPromptText(tutorialStep.tip, hud.activeControlMode)}
+                  </p>
                 </div>
-                <p className="mt-1 text-xs font-bold leading-snug text-white [text-shadow:1px_1px_0px_#000000]">
-                  {tutorialStep.instruction}
-                </p>
-                <p className="mt-1 text-[11px] leading-snug text-white/80 [text-shadow:1px_1px_0px_#000000]">
-                  {tutorialStep.tip}
-                </p>
               </aside>
             )
           )}
         </div>
       </div>
 
-      {/* TOP-CENTER: Mounted Flight Controls + Transient Toast & Pointer Lock Prompt */}
+      {/* TOP-CENTER: Contextual Rain Warning, Mounted Flight Controls, Toast & Pointer Lock Prompt */}
       <div className="pointer-events-none fixed inset-x-0 top-4 z-20 flex flex-col items-center gap-1.5 px-4 text-center sm:top-6">
-        {hud.isMounted && !hud.isBeingDragged && (
+        {(hud.weatherState !== 'clear' || hud.rainIntensity >= 0.15) &&
+          !hud.wearingRaincoat &&
+          !modalOpen && (
+            <div className="ps1-hud-text max-w-xl text-sm font-bold leading-snug text-[#ffe885] sm:text-base">
+              {adaptControlPromptText(
+                hud.hasRaincoat
+                  ? 'Está chovendo! Aperte [V] para vestir a capa de chuva.'
+                  : 'Está chovendo! Pegue a capa de chuva no cabideiro da cabana e aperte [V] para vesti-la.',
+                hud.activeControlMode
+              )}
+            </div>
+          )}
+        {hud.isMounted && !hud.isBeingDragged && !isTouch && (
           <div className="ps1-hud-text text-base font-bold leading-snug">
             [E] DESMONTAR · [ESPAÇO] SUBIR · [CTRL] DESCER
           </div>
         )}
         {hud.toastMessage && (
           <div className="ps1-hud-text max-w-xl text-base font-bold leading-snug">
-            {hud.toastMessage}
+            {adaptControlPromptText(hud.toastMessage, hud.activeControlMode)}
           </div>
         )}
-        {!hud.isPointerLocked && !modalOpen && (
+        {!hud.isPointerLocked && !modalOpen && !isTouch && (
           <button
             type="button"
             tabIndex={-1}
@@ -459,7 +497,9 @@ export const GameHud: React.FC<GameHudProps> = ({
                 <div className="font-bold leading-snug">{hud.activePrompt.label}</div>
               )}
               {hud.activePrompt.hint && (
-                <div className="font-bold leading-snug">{hud.activePrompt.hint}</div>
+                <div className="font-bold leading-snug">
+                  {adaptControlPromptText(hud.activePrompt.hint, hud.activeControlMode)}
+                </div>
               )}
             </div>
           )}
@@ -482,14 +522,18 @@ export const GameHud: React.FC<GameHudProps> = ({
       {hud.backpackOpen && (
         <div className="ps1-hud-text pointer-events-none fixed bottom-24 left-1/2 z-20 -translate-x-1/2 whitespace-nowrap text-center text-sm font-bold">
           {hud.backpackEmpty
-            ? 'Mochila vazia · [1 / Esc] Fechar'
+            ? isTouch
+              ? 'Mochila vazia · Toque em Mochila para fechar'
+              : 'Mochila vazia · [1 / Esc] Fechar'
+            : isTouch
+            ? 'Toque no item para equipar · Toque em Mochila para fechar'
             : '[Clique] Equipar item · [1 / Esc] Fechar'}
         </div>
       )}
 
       {/* BOTTOM CLUSTER (Totally Transparent, White Text + Hard Shadow) */}
       <div className="flex items-end justify-between gap-6">
-        {/* Bottom-Left: Line 1 (Vida Bar + [Q] Cura) -> Line 2 (Cansaço Bar) -> Line 3 ([1] Mochila, [2] Lista & [3] Mapa) */}
+        {/* Bottom-Left: Line 1 (Vida Bar + [Q] Cura) -> Line 2 (Energia Bar) -> Line 3 ([1] Mochila, [2] Lista & [3] Mapa) */}
         <div className="flex flex-col gap-2">
           {/* Linha 1: Barra de Vida + [Q] Cura ao lado direito na mesma linha */}
           <div className="flex items-end gap-3">
@@ -507,15 +551,17 @@ export const GameHud: React.FC<GameHudProps> = ({
                 e.currentTarget.blur();
                 onUseHealingPotion();
               }}
-              className="ps1-hud-btn pointer-events-auto cursor-pointer whitespace-nowrap pb-0.5 text-base font-bold leading-none"
+              className={`ps1-hud-btn pointer-events-auto cursor-pointer whitespace-nowrap pb-0.5 text-base font-bold leading-none ${
+                isTouch ? 'py-1' : ''
+              }`}
             >
-              [Q] Cura ({hud.potionsCarried}/{hud.maxPotions})
+              {keyTag('[Q]')}Cura ({hud.potionsCarried}/{hud.maxPotions})
             </button>
           </div>
 
-          {/* Linha 2: Barra de Cansaço (mais curta que a de Vida: ~71% a 75%) */}
+          {/* Linha 2: Barra de Energia (mais curta que a de Vida: ~71% a 75%) */}
           <PixelStatBar
-            label="Cansaço"
+            label="Energia"
             percent={staminaPct}
             tone="stamina"
             widthClass="w-36 sm:w-40"
@@ -532,9 +578,9 @@ export const GameHud: React.FC<GameHudProps> = ({
               }}
               className={`ps1-hud-btn cursor-pointer text-base font-bold ${
                 hud.backpackOpen ? 'underline decoration-2 underline-offset-4' : ''
-              }`}
+              } ${isTouch ? 'py-1' : ''}`}
             >
-              {hud.backpackOpen ? '> ' : ''}[1] Mochila ({totalLoosePotions})
+              {hud.backpackOpen ? '> ' : ''}{keyTag('[1]')}Mochila ({totalLoosePotions})
             </button>
             <button
               type="button"
@@ -545,9 +591,9 @@ export const GameHud: React.FC<GameHudProps> = ({
               }}
               className={`ps1-hud-btn cursor-pointer text-base font-bold ${
                 hud.activeOverlay === 'list' ? 'underline decoration-2 underline-offset-4' : ''
-              }`}
+              } ${isTouch ? 'py-1' : ''}`}
             >
-              {hud.activeOverlay === 'list' ? '> ' : ''}[2] Lista ({activeContract ? 'Ativa' : 'Vazia'})
+              {hud.activeOverlay === 'list' ? '> ' : ''}{keyTag('[2]')}Lista ({activeContract ? 'Ativa' : 'Vazia'})
             </button>
             <button
               type="button"
@@ -558,9 +604,9 @@ export const GameHud: React.FC<GameHudProps> = ({
               }}
               className={`ps1-hud-btn cursor-pointer text-base font-bold ${
                 hud.activeOverlay === 'map' ? 'underline decoration-2 underline-offset-4' : ''
-              }`}
+              } ${isTouch ? 'py-1' : ''}`}
             >
-              {hud.activeOverlay === 'map' ? '> ' : ''}[3] Mapa
+              {hud.activeOverlay === 'map' ? '> ' : ''}{keyTag('[3]')}Mapa
             </button>
           </div>
         </div>
@@ -577,6 +623,7 @@ export const GameHud: React.FC<GameHudProps> = ({
             hud.consumables.fairySweets > 0 ||
             hud.consumables.sprintTonics > 0 ||
             hud.hasWateringCan ||
+            hud.hasRaincoat ||
             hud.equippedPotionId !== null ||
             hud.equippedIngredientId !== null ||
             hud.holdingEmptyFlask ||
@@ -611,9 +658,9 @@ export const GameHud: React.FC<GameHudProps> = ({
                   }}
                   className={`ps1-hud-btn cursor-pointer whitespace-nowrap text-base font-bold ${
                     hud.holdingWateringCan ? 'underline decoration-2 underline-offset-4' : ''
-                  }`}
+                  } ${isTouch ? 'py-1' : ''}`}
                 >
-                  {hud.holdingWateringCan ? '> ' : ''}[4] Regador
+                  {hud.holdingWateringCan ? '> ' : ''}{keyTag('[4]')}Regador
                 </button>
               )}
               {totalPackedBoxes > 0 && (
@@ -626,9 +673,9 @@ export const GameHud: React.FC<GameHudProps> = ({
                   }}
                   className={`ps1-hud-btn cursor-pointer whitespace-nowrap text-base font-bold ${
                     hud.isCarryingBox ? 'underline decoration-2 underline-offset-4' : ''
-                  }`}
+                  } ${isTouch ? 'py-1' : ''}`}
                 >
-                  {hud.isCarryingBox ? '> ' : ''}[5] Caixa (
+                  {hud.isCarryingBox ? '> ' : ''}{keyTag('[5]')}Caixa (
                   {activeParcelOrder ? activeParcelOrder.townName.split(' ')[0] : totalPackedBoxes})
                 </button>
               )}
@@ -640,9 +687,11 @@ export const GameHud: React.FC<GameHudProps> = ({
                     e.currentTarget.blur();
                     onUseSoundFlask();
                   }}
-                  className="ps1-hud-btn cursor-pointer whitespace-nowrap text-base font-bold"
+                  className={`ps1-hud-btn cursor-pointer whitespace-nowrap text-base font-bold ${
+                    isTouch ? 'py-1' : ''
+                  }`}
                 >
-                  [G] Suspiro ({hud.consumables.soundFlasks})
+                  {keyTag('[G]')}Suspiro ({hud.consumables.soundFlasks})
                 </button>
               )}
               {hud.consumables.fairySweets > 0 && (
@@ -653,9 +702,32 @@ export const GameHud: React.FC<GameHudProps> = ({
                     e.currentTarget.blur();
                     onUseFairySweet();
                   }}
-                  className="ps1-hud-btn cursor-pointer whitespace-nowrap text-base font-bold"
+                  className={`ps1-hud-btn cursor-pointer whitespace-nowrap text-base font-bold ${
+                    isTouch ? 'py-1' : ''
+                  }`}
                 >
-                  [T] Doces ({hud.consumables.fairySweets})
+                  {keyTag('[T]')}Doces ({hud.consumables.fairySweets})
+                </button>
+              )}
+              {hud.hasRaincoat && (
+                <button
+                  type="button"
+                  tabIndex={-1}
+                  onClick={(e) => {
+                    e.currentTarget.blur();
+                    onToggleRaincoat();
+                  }}
+                  className={`ps1-hud-btn inline-flex cursor-pointer items-center gap-1.5 whitespace-nowrap text-base font-bold ${
+                    hud.wearingRaincoat
+                      ? 'text-[#ffe885] underline decoration-2 underline-offset-4'
+                      : ''
+                  } ${isTouch ? 'py-1' : ''}`}
+                >
+                  <PixelRaincoatIcon size={18} worn={hud.wearingRaincoat} />
+                  <span>
+                    {hud.wearingRaincoat ? '> ' : ''}
+                    {keyTag('[V]')}Capa
+                  </span>
                 </button>
               )}
               {hud.consumables.sprintTonics > 0 && (
@@ -666,15 +738,17 @@ export const GameHud: React.FC<GameHudProps> = ({
                     e.currentTarget.blur();
                     onUseSprintTonic();
                   }}
-                  className="ps1-hud-btn cursor-pointer whitespace-nowrap text-base font-bold"
+                  className={`ps1-hud-btn cursor-pointer whitespace-nowrap text-base font-bold ${
+                    isTouch ? 'py-1' : ''
+                  }`}
                 >
-                  [V] Corrida ({hud.consumables.sprintTonics})
+                  {keyTag('[X]')}Corrida ({hud.consumables.sprintTonics})
                 </button>
               )}
             </div>
           )}
 
-          {/* Linha 1: [F] Lampião (estado) ao lado esquerdo da Barra de Óleo */}
+          {/* Linha 1: [F] Lampião ao lado esquerdo da Barra de Óleo */}
           <div className="flex items-end justify-end gap-3">
             <button
               type="button"
@@ -683,9 +757,11 @@ export const GameHud: React.FC<GameHudProps> = ({
                 e.currentTarget.blur();
                 onToggleLanternMode();
               }}
-              className="ps1-hud-btn cursor-pointer whitespace-nowrap pb-0.5 text-base font-bold leading-none"
+              className={`ps1-hud-btn cursor-pointer whitespace-nowrap pb-0.5 text-base font-bold leading-none ${
+                isTouch ? 'py-1' : ''
+              }`}
             >
-              [F] Lampião ({lanternLabel})
+              {keyTag('[F]')}Lampião
             </button>
 
             <PixelStatBar
@@ -705,9 +781,11 @@ export const GameHud: React.FC<GameHudProps> = ({
                 e.currentTarget.blur();
                 onUseOilFlask();
               }}
-              className="ps1-hud-btn cursor-pointer whitespace-nowrap text-base font-bold"
+              className={`ps1-hud-btn cursor-pointer whitespace-nowrap text-base font-bold ${
+                isTouch ? 'py-1' : ''
+              }`}
             >
-              [R] Óleo ({hud.oilFlasks}/{hud.maxOilFlasks})
+              {keyTag('[R]')}Óleo ({hud.oilFlasks}/{hud.maxOilFlasks})
             </button>
           </div>
         </div>

@@ -22,6 +22,7 @@ export const TownDialogueModal: React.FC<TownDialogueModalProps> = ({
   const dlg = hud.activeDialogue;
   if (!dlg) return null;
   const isNight = isNightPeriod(hud.hourFloat);
+  const isTouch = hud.activeControlMode === 'touch';
 
   if (dlg.kind === 'shop') {
     const shop = SHOP_CATALOG[dlg.shopId];
@@ -41,7 +42,7 @@ export const TownDialogueModal: React.FC<TownDialogueModalProps> = ({
           role="dialog"
           aria-modal="true"
           aria-labelledby="shop-dialogue-title"
-          className="ps1-wood-panel font-pixel max-h-[94vh] w-full max-w-4xl overflow-y-auto p-6 sm:p-7"
+          className="ps1-wood-panel font-pixel max-h-[94vh] w-full max-w-4xl overflow-y-auto touch-pan-y p-6 sm:p-7"
         >
           {/* Topo: Nome da Cidade em branco pixelado + Saldo de moedas de casca no canto superior direito */}
           <div className="ps1-wood-divider flex flex-wrap items-start justify-between gap-4 border-b-2 pb-3">
@@ -67,7 +68,7 @@ export const TownDialogueModal: React.FC<TownDialogueModalProps> = ({
                 onClick={onClose}
                 className="ps1-wood-btn shrink-0 cursor-pointer whitespace-nowrap px-4 py-2 text-base font-bold"
               >
-                Fechar [E / Esc]
+                {isTouch ? 'Fechar' : 'Fechar [E / Esc]'}
               </button>
             </div>
           </div>
@@ -120,7 +121,7 @@ export const TownDialogueModal: React.FC<TownDialogueModalProps> = ({
                 Prateleira de Suprimentos
               </span>
               <span className="text-sm text-white/90">
-                Clique no item para comprar
+                {isTouch ? 'Toque no item para comprar' : 'Clique no item para comprar'}
               </span>
             </div>
 
@@ -246,7 +247,7 @@ export const TownDialogueModal: React.FC<TownDialogueModalProps> = ({
         role="dialog"
         aria-modal="true"
         aria-labelledby="recipient-dialogue-title"
-        className="ps1-wood-panel font-pixel w-full max-w-xl p-6 sm:p-7"
+        className="ps1-wood-panel font-pixel max-h-[94vh] w-full max-w-xl overflow-y-auto touch-pan-y p-6 sm:p-7"
       >
         <div className="ps1-wood-divider flex items-start justify-between gap-4 border-b-2 pb-3">
           <div>
@@ -262,7 +263,7 @@ export const TownDialogueModal: React.FC<TownDialogueModalProps> = ({
             onClick={onClose}
             className="ps1-wood-btn shrink-0 cursor-pointer whitespace-nowrap px-4 py-2 text-base font-bold"
           >
-            Fechar [E / Esc]
+            {isTouch ? 'Fechar' : 'Fechar [E / Esc]'}
           </button>
         </div>
 

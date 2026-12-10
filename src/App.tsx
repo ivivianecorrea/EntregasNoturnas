@@ -4,6 +4,7 @@ import { GameHud } from './components/GameHud';
 import { GameModals } from './components/GameModals';
 import { RetroOverlayModal } from './components/RetroOverlayModal';
 import { TitleScreen } from './components/TitleScreen';
+import { TouchControls } from './components/TouchControls';
 import { TownDialogueModal } from './components/TownDialogueModal';
 import {
   createEmptyIngredients,
@@ -14,6 +15,7 @@ import {
 } from './game/alchemy';
 import { VesperaEngine } from './game/engine';
 import { createInitialGardenBeds } from './game/garden';
+import { detectInitialControlMode } from './game/inputMode';
 import { START_HOUR } from './game/timeCycle';
 import {
   createInitialConsumables,
@@ -58,6 +60,8 @@ const INITIAL_HUD: HudSnapshot = {
   packedBoxes: createEmptyPackedBoxes(),
   activeParcelTownId: null,
   hasWateringCan: false,
+  hasRaincoat: false,
+  wearingRaincoat: false,
   gardenBeds: createInitialGardenBeds(),
   leftHandItem: 'none',
   equippedPotionId: null,
@@ -85,6 +89,7 @@ const INITIAL_HUD: HudSnapshot = {
   nightEscalation: 0,
   weatherState: 'clear',
   rainIntensity: 0,
+  soakedIntensity: 0,
   inCrossroadsFog: false,
   onSafeShortcut: false,
   playerX: 0,
@@ -93,6 +98,9 @@ const INITIAL_HUD: HudSnapshot = {
   altitude: 0,
   completedDeliveriesCount: 0,
   currentDeliveryNumber: 1,
+  tutorialCompleted: false,
+  tutorialReturnedToCabin: false,
+  tutorialRewardGranted: false,
   activeContractOrderId: null,
   deliveries: createOrdersForDay(1, 1),
   faunaMarkers: [],
@@ -104,7 +112,10 @@ const INITIAL_HUD: HudSnapshot = {
     headBobEnabled: true,
     ps1JitterEnabled: true,
     muted: false,
+    difficulty: 'normal',
+    inputModePreference: 'auto',
   },
+  activeControlMode: detectInitialControlMode(),
   score: 0,
   bestScore: 0,
 };
@@ -151,27 +162,46 @@ export default function App() {
       {hud.mode === 'title' && (
         <TitleScreen
           bestScore={hud.bestScore}
+          difficulty={hud.settings.difficulty}
+          inputModePreference={hud.settings.inputModePreference}
+          activeControlMode={hud.activeControlMode}
+          onChangeDifficulty={(difficulty) => engineRef.current?.setDifficulty(difficulty)}
+          onChangeInputMode={(pref) => engineRef.current?.setInputModePreference(pref)}
           onStart={() => engineRef.current?.startNewGame()}
         />
       )}
 
       {hud.mode === 'playing' && (
-        <GameHud
-          hud={hud}
-          onTogglePause={() => engineRef.current?.togglePause()}
-          onToggleMute={() => engineRef.current?.toggleMute()}
-          onToggleHeadBob={() => engineRef.current?.toggleHeadBob()}
-          onToggleOverlay={(overlay) => engineRef.current?.toggleOverlay(overlay)}
-          onToggleWateringCan={() => engineRef.current?.equipLeftHand('watering_can')}
-          onToggleCarryBox={() => engineRef.current?.equipLeftHand('parcel_box')}
-          onUseHealingPotion={() => engineRef.current?.useHealingPotion()}
-          onToggleLanternMode={() => engineRef.current?.toggleLanternMode()}
-          onUseOilFlask={() => engineRef.current?.useOilFlask()}
-          onUseSoundFlask={() => engineRef.current?.useSoundFlask()}
-          onUseFairySweet={() => engineRef.current?.useFairySweet()}
-          onUseSprintTonic={() => engineRef.current?.useSprintTonic()}
-          onRequestLock={() => engineRef.current?.requestPointerLock()}
-        />
+        <>
+          <GameHud
+            hud={hud}
+            onTogglePause={() => engineRef.current?.togglePause()}
+            onToggleMute={() => engineRef.current?.toggleMute()}
+            onToggleHeadBob={() => engineRef.current?.toggleHeadBob()}
+            onToggleOverlay={(overlay) => engineRef.current?.toggleOverlay(overlay)}
+            onToggleWateringCan={() => engineRef.current?.equipLeftHand('watering_can')}
+            onToggleCarryBox={() => engineRef.current?.equipLeftHand('parcel_box')}
+            onUseHealingPotion={() => engineRef.current?.useHealingPotion()}
+            onToggleLanternMode={() => engineRef.current?.toggleLanternMode()}
+            onUseOilFlask={() => engineRef.current?.useOilFlask()}
+            onUseSoundFlask={() => engineRef.current?.useSoundFlask()}
+            onUseFairySweet={() => engineRef.current?.useFairySweet()}
+            onUseSprintTonic={() => engineRef.current?.useSprintTonic()}
+            onToggleRaincoat={() => engineRef.current?.toggleRaincoat()}
+            onRequestLock={() => engineRef.current?.requestPointerLock()}
+          />
+          <TouchControls
+            hud={hud}
+            onMoveChange={(strafe, forward, sprint) =>
+              engineRef.current?.setTouchMovement(strafe, forward, sprint)
+            }
+            onPrimaryAction={() => engineRef.current?.triggerTouchPrimaryAction()}
+            onSecondaryAction={() => engineRef.current?.triggerTouchSecondaryAction()}
+            onJumpChange={(held) => engineRef.current?.setTouchJumpHeld(held)}
+            onDescendChange={(held) => engineRef.current?.setTouchDescendHeld(held)}
+            onToggleRaincoat={() => engineRef.current?.toggleRaincoat()}
+          />
+        </>
       )}
 
       {hud.mode === 'playing' && hud.activeOverlay !== 'none' && (
@@ -212,6 +242,7 @@ export default function App() {
           onToggleHeadBob={() => engineRef.current?.toggleHeadBob()}
           onToggleMute={() => engineRef.current?.toggleMute()}
           onTogglePs1Jitter={() => engineRef.current?.togglePs1Jitter()}
+          onCycleInputMode={() => engineRef.current?.cycleInputModePreference()}
         />
       )}
     </main>

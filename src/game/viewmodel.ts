@@ -17,6 +17,7 @@ export interface ViewmodelRig {
   emptyFlaskGroup: THREE.Group;
   ingredientGroup: THREE.Group;
   wateringCanGroup: THREE.Group;
+  raincoatGroup: THREE.Group;
   updateParcelBoxTexture: (townName: string, potionName: string, reinforced?: boolean) => void;
   update: (
     elapsed: number,
@@ -30,7 +31,9 @@ export interface ViewmodelRig {
     equippedIngredientId: IngredientId | null,
     holdingWateringCan: boolean,
     wateringPourProgress: number,
-    ps1JitterEnabled: boolean
+    ps1JitterEnabled: boolean,
+    wearingRaincoat?: boolean,
+    strafe?: number
   ) => void;
   dispose: () => void;
 }
@@ -380,6 +383,60 @@ export function createViewmodelRig(): ViewmodelRig {
   dropletPoints.visible = false;
   scene.add(dropletPoints);
 
+  // Subtle first-person yellow raincoat shoulder/lapel edges when worn
+  const raincoatTex = makeCratePixelTex(16, (ctx, s) => {
+    for (let y = 0; y < s; y++) {
+      for (let x = 0; x < s; x++) {
+        const seam = x === 0 || x === s - 1 || y === s - 2;
+        ctx.fillStyle = seam ? '#c98812' : (x + y) % 5 === 0 ? '#ffe359' : '#f2c12e';
+        ctx.fillRect(x, y, 1, 1);
+      }
+    }
+  });
+  textures.push(raincoatTex);
+
+  const raincoatMat = trackMat(
+    {
+      color: 0xffffff,
+      map: raincoatTex,
+      emissive: 0x3f2e08,
+      emissiveIntensity: 0.38,
+    },
+    0.4,
+    0.6
+  );
+  const raincoatTrimMat = trackMat(
+    {
+      color: 0xb87614,
+      emissive: 0x2a1a04,
+      emissiveIntensity: 0.25,
+    },
+    0.4,
+    0.6
+  );
+
+  const raincoatGroup = new THREE.Group();
+  raincoatGroup.visible = false;
+
+  const leftLapel = new THREE.Group();
+  leftLapel.position.set(-0.34, -0.34, -0.3);
+  leftLapel.rotation.set(0.18, 0.42, -0.22);
+  const leftCoatMesh = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(0.16, 0.22, 0.08)), raincoatMat);
+  const leftTrimMesh = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(0.035, 0.22, 0.09)), raincoatTrimMat);
+  leftTrimMesh.position.x = 0.07;
+  leftLapel.add(leftCoatMesh, leftTrimMesh);
+
+  const rightLapel = new THREE.Group();
+  rightLapel.position.set(0.34, -0.34, -0.3);
+  rightLapel.rotation.set(0.18, -0.42, 0.22);
+  const rightCoatMesh = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(0.16, 0.22, 0.08)), raincoatMat);
+  const rightTrimMesh = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(0.035, 0.22, 0.09)), raincoatTrimMat);
+  rightTrimMesh.position.x = -0.07;
+  rightLapel.add(rightCoatMesh, rightTrimMesh);
+
+  raincoatGroup.add(leftLapel, rightLapel);
+  scene.add(raincoatGroup);
+
   let lastElapsed = -1;
   let dropletCursor = 0;
   let dropletSpawnAccum = 0;
@@ -415,7 +472,9 @@ export function createViewmodelRig(): ViewmodelRig {
     equippedIngredientId: IngredientId | null,
     holdingWateringCan: boolean,
     wateringPourProgress: number,
-    ps1JitterEnabled: boolean
+    ps1JitterEnabled: boolean,
+    wearingRaincoat = false,
+    strafe = 0
   ) => {
     const rawDt = lastElapsed < 0 ? 0.016 : elapsed - lastElapsed;
     lastElapsed = elapsed;
@@ -437,6 +496,7 @@ export function createViewmodelRig(): ViewmodelRig {
     emptyFlaskGroup.visible = showEmptyFlask;
     ingredientGroup.visible = showIngredient;
     wateringCanGroup.visible = showWateringCan;
+    raincoatGroup.visible = wearingRaincoat;
 
     const moveFactor = Math.min(1, speed / 7.5);
     const gaitPhase = walkDistance * 1.45;
@@ -445,6 +505,13 @@ export function createViewmodelRig(): ViewmodelRig {
       headBobEnabled && !isMounted
         ? Math.abs(Math.sin(gaitPhase)) * 0.016 * moveFactor
         : Math.sin(elapsed * 2.2) * 0.005;
+
+    if (wearingRaincoat) {
+      const coatSwayX = -strafe * 0.018 + bobX * 0.55;
+      const coatBobY = -bobY * 0.65 + (isMounted ? Math.sin(elapsed * 4.5) * 0.008 : 0);
+      raincoatGroup.position.set(coatSwayX, coatBobY, isMounted ? -0.02 : 0);
+      raincoatGroup.rotation.z = -strafe * 0.055 - bobX * 0.4;
+    }
 
     if (showBox) {
       parcelBoxGroup.position.set(-0.08 + bobX, -0.24 - bobY, -0.47);
@@ -565,6 +632,7 @@ export function createViewmodelRig(): ViewmodelRig {
     emptyFlaskGroup,
     ingredientGroup,
     wateringCanGroup,
+    raincoatGroup,
     updateParcelBoxTexture,
     update,
     dispose: () => {

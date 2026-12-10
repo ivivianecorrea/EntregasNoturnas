@@ -138,7 +138,7 @@ export interface PlayerUpgrades {
 export interface SpecialConsumables {
   soundFlasks: number; // Frasco de Suspiro/Som [G]
   fairySweets: number; // Doces para distrair Fadas-Gralha [T]
-  sprintTonics: number; // Tônico de Corrida [V]
+  sprintTonics: number; // Tônico de Corrida [X]
 }
 
 export interface AabbCollider {
@@ -165,7 +165,8 @@ export type InteractableKind =
   | 'delivery_box'
   | 'shop_counter'
   | 'signpost'
-  | 'dropped_parcel';
+  | 'dropped_parcel'
+  | 'coat_rack';
 
 export interface InteractableInfo {
   id: string;
@@ -181,10 +182,17 @@ export interface InteractableInfo {
   townId?: TownId;
 }
 
+export type DifficultyId = 'easy' | 'normal' | 'hard';
+
+export type InputModePreference = 'auto' | 'pc' | 'touch';
+export type ActiveControlMode = 'pc' | 'touch';
+
 export interface GameSettings {
   headBobEnabled: boolean;
   ps1JitterEnabled: boolean;
   muted: boolean;
+  difficulty: DifficultyId;
+  inputModePreference: InputModePreference;
 }
 
 export type ActiveStationModal =
@@ -245,6 +253,8 @@ export interface HudSnapshot {
   packedBoxes: PackedBoxInventory;
   activeParcelTownId: TownId | null;
   hasWateringCan: boolean;
+  hasRaincoat: boolean;
+  wearingRaincoat: boolean;
   gardenBeds: GardenBedStatus[];
   leftHandItem: LeftHandItem;
   equippedPotionId: PotionId | null;
@@ -273,6 +283,7 @@ export interface HudSnapshot {
   nightEscalation: number;
   weatherState: WeatherKind;
   rainIntensity: number;
+  soakedIntensity: number;
   isBeingDragged: boolean;
   dragIntensity: number;
   struggleProgress: number;
@@ -285,6 +296,9 @@ export interface HudSnapshot {
   altitude: number;
   completedDeliveriesCount: number;
   currentDeliveryNumber: number;
+  tutorialCompleted: boolean;
+  tutorialReturnedToCabin: boolean;
+  tutorialRewardGranted: boolean;
   activeContractOrderId: string | null;
   deliveries: DeliveryOrder[];
   faunaMarkers: FaunaMapMarker[];
@@ -293,6 +307,7 @@ export interface HudSnapshot {
   healAnimActive: boolean;
   healAnimId: number;
   settings: GameSettings;
+  activeControlMode: ActiveControlMode;
   score: number;
   bestScore: number;
 }

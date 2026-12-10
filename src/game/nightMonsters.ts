@@ -168,17 +168,24 @@ export function getActiveMonsterCount(escalation: number, totalMonsters: number)
   return Math.max(3, Math.round(totalMonsters * ratio));
 }
 
-export function getMonsterSpeedMultiplier(escalation: number, deliveryNumber = 1): number {
+export function getMonsterSpeedMultiplier(
+  escalation: number,
+  deliveryNumber = 1,
+  difficultyMult = 1
+): number {
   const deliveryBonus = deliveryNumber >= 3 ? Math.min(0.42, (deliveryNumber - 2) * 0.07) : 0;
-  return 0.9 + Math.min(1.25, escalation) * 0.62 + deliveryBonus;
+  return (0.9 + Math.min(1.25, escalation) * 0.62 + deliveryBonus) * difficultyMult;
 }
 
 /**
  * Reaction time multiplier shrinks as deliveries advance from Entrega 3 onward (shorter telegraph & grace windows).
  */
-export function getReactionTimeMultiplier(deliveryNumber = 1): number {
-  if (deliveryNumber <= 3) return 1.0;
-  return Math.max(0.58, 1.0 - (deliveryNumber - 3) * 0.08);
+export function getReactionTimeMultiplier(
+  deliveryNumber = 1,
+  difficultyReactionMult = 1
+): number {
+  const base = deliveryNumber <= 3 ? 1.0 : Math.max(0.58, 1.0 - (deliveryNumber - 3) * 0.08);
+  return base * difficultyReactionMult;
 }
 
 export type DeliveryTensionStage = 'tutorial' | 'uncanny' | 'hostile';
@@ -244,7 +251,8 @@ export type RouteEncounterPlan = Record<TownId, RouteEncounterSlot[]>;
  */
 export function rollSingleTripEncounterCount(
   deliveryNumber = 3,
-  rng: () => number = Math.random
+  rng: () => number = Math.random,
+  aggroScale = 1
 ): 0 | 1 | 2 | 3 {
   const stage = getDeliveryStage(deliveryNumber);
   const r = rng();
@@ -263,9 +271,25 @@ export function rollSingleTripEncounterCount(
 
   // Entrega 3+: progressively higher odds of 2-3 hostile encounters, strictly capped at 3
   const ramp = Math.min(1, Math.max(0, deliveryNumber - 3) * 0.16);
-  const pZero = Math.max(0.04, 0.16 - ramp * 0.12);
-  const pOne = Math.max(0.18, 0.44 - ramp * 0.22);
-  const pTwo = 0.78 - ramp * 0.16;
+  const pZeroBase = Math.max(0.04, 0.16 - ramp * 0.12);
+  const pOneBase = Math.max(0.18, 0.44 - ramp * 0.22);
+  const pTwoBase = 0.78 - ramp * 0.16;
+
+  let pZero = pZeroBase;
+  let pOne = pOneBase;
+  let pTwo = pTwoBase;
+
+  if (aggroScale < 1) {
+    const calm = 1 - aggroScale;
+    pZero = Math.min(0.45, pZeroBase + calm * 0.32);
+    pOne = Math.min(0.5, pOneBase + calm * 0.15);
+    pTwo = Math.min(0.95, pTwoBase + calm * 0.35);
+  } else if (aggroScale > 1) {
+    const fierce = aggroScale - 1;
+    pZero = Math.max(0, pZeroBase - fierce * 0.2);
+    pOne = Math.max(0.08, pOneBase - fierce * 0.35);
+    pTwo = Math.max(0.42, pTwoBase - fierce * 0.45);
+  }
 
   if (r < pZero) return 0;
   if (r < pZero + pOne) return 1;
@@ -279,7 +303,8 @@ export function rollSingleTripEncounterCount(
  */
 export function generateRouteEncounterPlan(
   deliveryNumber = 3,
-  rng: () => number = Math.random
+  rng: () => number = Math.random,
+  aggroScale = 1
 ): RouteEncounterPlan {
   const plan: RouteEncounterPlan = {
     mushroom_skylight: [],
@@ -291,7 +316,7 @@ export function generateRouteEncounterPlan(
   const townIds: TownId[] = ['mushroom_skylight', 'mirror_bridge', 'willow_root'];
 
   for (const townId of townIds) {
-    const count = rollSingleTripEncounterCount(deliveryNumber, rng);
+    const count = rollSingleTripEncounterCount(deliveryNumber, rng, aggroScale);
     if (count === 0) continue;
 
     // Candidate windows leaving silent stretches at start, middle, and town entrance
@@ -530,6 +555,7 @@ export interface PlayerObserveContext {
   inCabin: boolean;
   speedMult: number;
   reactionMult?: number;
+  damageMult?: number;
   roadNearestX?: number;
   roadNearestZ?: number;
   roadDist?: number;
@@ -597,7 +623,10 @@ function stepPullingState(
   m.z = player.z + dirZ * 1.45;
   m.yaw = Math.atan2(player.x - m.x, player.z - m.z);
 
-  const dps = 12.0 * Math.min(1.45, Math.max(1.0, player.speedMult * 0.92));
+  const dps =
+    12.0 *
+    Math.min(1.45, Math.max(1.0, player.speedMult * 0.92)) *
+    (player.damageMult ?? 1.0);
   events.pullDamage = dps * dt;
 
   // Resistance bar fills on rapid [E] or [Space] taps and decays slowly if player stops mashing

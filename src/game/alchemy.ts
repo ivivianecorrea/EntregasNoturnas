@@ -172,6 +172,8 @@ export function getDeliveryHudStatus(
   };
 }
 
+export const TUTORIAL_COMPLETION_COIN_REWARD = 20;
+
 export interface FirstDeliveryTutorialStep {
   stepNumber: number;
   totalSteps: number;
@@ -183,7 +185,9 @@ export interface FirstDeliveryTutorialStep {
     | 'bottle_potion'
     | 'pack_potion'
     | 'mount_dragonfly'
-    | 'deliver_order';
+    | 'deliver_order'
+    | 'return_cabin'
+    | 'sleep_finish_day';
   heading: string;
   instruction: string;
   tip: string;
@@ -207,13 +211,49 @@ export function getFirstDeliveryTutorialStep(
     | 'holdingEmptyFlask'
     | 'isCarryingBox'
     | 'isMounted'
-  >
+  > & {
+    playerX?: number;
+    playerZ?: number;
+    tutorialCompleted?: boolean;
+    tutorialReturnedToCabin?: boolean;
+  }
 ): FirstDeliveryTutorialStep | null {
-  if (hud.completedDeliveriesCount > 0 || hud.deliveries.some((d) => d.delivered)) {
+  if (hud.tutorialCompleted) {
     return null;
   }
 
-  const TOTAL_STEPS = 7;
+  const TOTAL_STEPS = 9;
+  const hasCompletedFirstDelivery =
+    hud.completedDeliveriesCount > 0 || hud.deliveries.some((d) => d.delivered);
+
+  if (hasCompletedFirstDelivery) {
+    const px = hud.playerX ?? 999;
+    const pz = hud.playerZ ?? 999;
+    const isAtCabinSafely =
+      Boolean(hud.tutorialReturnedToCabin) ||
+      (!hud.isMounted && Math.abs(px) <= 4.0 && Math.abs(pz) <= 4.2);
+
+    if (isAtCabinSafely) {
+      return {
+        stepNumber: 9,
+        totalSteps: TOTAL_STEPS,
+        id: 'sleep_finish_day',
+        heading: 'Finalizar o Dia',
+        instruction: 'Durma na cama para finalizar o dia.',
+        tip: `Aproxime-se da cama [E] para descansar e ganhar +${TUTORIAL_COMPLETION_COIN_REWARD} moedas de bônus!`,
+      };
+    }
+
+    return {
+      stepNumber: 8,
+      totalSteps: TOTAL_STEPS,
+      id: 'return_cabin',
+      heading: 'Voltar à Cabana',
+      instruction: 'Volte em segurança para a cabana.',
+      tip: 'Monte na libélula [E] ou siga a trilha de volta até sua cabana.',
+    };
+  }
+
   const isNight = isNightPeriod(hud.hourFloat);
   const activeContract = hud.activeContractOrderId
     ? hud.deliveries.find((d) => d.id === hud.activeContractOrderId && !d.delivered) ?? null
@@ -462,7 +502,7 @@ export const CAULDRON_RECIPE_BOOK: CauldronRecipeBookEntry[] = [
     id: 'tonico_agilidade',
     ingA: 'resina',
     ingB: 'folha_cinza',
-    posterLabel: 'VELOZ [V]',
+    posterLabel: 'VELOZ [X]',
     name: 'Tônico Veloz',
   },
 ];
@@ -1046,7 +1086,7 @@ export function previewCraft(a: IngredientId, b: IngredientId): CraftResult {
       oilFlaskGain: 1,
       sprintTonicGain: 1,
       title: 'Óleo de Penas',
-      description: '+1 frasco de óleo [R], +20% óleo e +1 Tônico de Corrida [V]',
+      description: '+1 frasco de óleo [R], +20% óleo e +1 Tônico de Corrida [X]',
     };
   }
   if (pair === 'flor_orvalho+resina') {
@@ -1076,7 +1116,7 @@ export function previewCraft(a: IngredientId, b: IngredientId): CraftResult {
       healthPotionGain: 1,
       sprintTonicGain: 1,
       title: 'Tônico Veloz',
-      description: '+1 frasco de cura [Q] e +1 Tônico de Corrida [V]',
+      description: '+1 frasco de cura [Q] e +1 Tônico de Corrida [X]',
     };
   }
   if (has('esporo_dourado') || has('lagrima_espelho') || has('seiva_salgueiro')) {

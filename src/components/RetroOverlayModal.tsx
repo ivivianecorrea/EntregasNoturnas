@@ -21,6 +21,8 @@ export const RetroOverlayModal: React.FC<RetroOverlayModalProps> = ({
 }) => {
   if (hud.activeOverlay === 'none' || hud.activeOverlay === 'backpack') return null;
 
+  const isTouch = hud.activeControlMode === 'touch';
+
   const totalLoosePotions = (Object.values(hud.craftedPotions) as number[]).reduce(
     (a, b) => a + b,
     0
@@ -44,7 +46,7 @@ export const RetroOverlayModal: React.FC<RetroOverlayModalProps> = ({
     const activePacked = activeOrder ? hud.packedBoxes[activeOrder.townId] : 0;
 
     return (
-      <div className="fixed inset-0 z-30 flex items-start justify-center overflow-y-auto bg-transparent p-4 sm:items-center">
+      <div className="fixed inset-0 z-30 flex items-start justify-center overflow-y-auto touch-pan-y bg-transparent p-4 sm:items-center">
         <ParchmentScrollFrame
           role="dialog"
           ariaLabelledBy="retro-list-title"
@@ -63,14 +65,14 @@ export const RetroOverlayModal: React.FC<RetroOverlayModalProps> = ({
                 onClick={() => onSwitchOverlay('map')}
                 className="font-map-title cursor-pointer border border-[#4a2b14] bg-[#e6cf9d]/75 px-4 py-1.5 text-sm font-bold text-[#1f1208] hover:bg-[#d7ba7d]"
               >
-                [3] Mapa
+                {isTouch ? 'Mapa' : '[3] Mapa'}
               </button>
               <button
                 type="button"
                 onClick={onClose}
                 className="font-map-title cursor-pointer border border-[#4a2b14] bg-[#e6cf9d]/75 px-4 py-1.5 text-sm font-bold text-[#1f1208] hover:bg-[#d7ba7d]"
               >
-                Fechar [2 / Esc]
+                {isTouch ? 'Fechar' : 'Fechar [2 / Esc]'}
               </button>
             </div>
           </div>
@@ -166,7 +168,13 @@ export const RetroOverlayModal: React.FC<RetroOverlayModalProps> = ({
                 }}
                 className="font-map-title cursor-pointer border-2 border-[#1f1208] bg-[#d8b878] px-4 py-2 text-sm font-bold text-[#1f1208] hover:bg-[#caa25b]"
               >
-                {hud.isCarryingBox ? '[5] Guardar Caixa' : '[5] Segurar Caixa'}
+                {hud.isCarryingBox
+                  ? isTouch
+                    ? 'Guardar Caixa'
+                    : '[5] Guardar Caixa'
+                  : isTouch
+                  ? 'Segurar Caixa'
+                  : '[5] Segurar Caixa'}
               </button>
             )}
           </div>
