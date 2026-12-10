@@ -165,8 +165,8 @@ export function createStaticColliders(): AabbCollider[] {
     { minX: -3.25, maxX: -2.6, minZ: -1.35, maxZ: 0.05, maxY: 2.25 },
     // Interior oil tank (right-back)
     { minX: 1.7, maxX: 3.1, minZ: -2.9, maxZ: -1.7, maxY: 1.4 },
-    // Interior bed (left-front corner)
-    { minX: -3.1, maxX: -1.7, minZ: 0.4, maxZ: 2.5, maxY: 0.8 },
+    // Interior bed (left-front corner, headboard flush against the front wall)
+    { minX: -3.1, maxX: -1.7, minZ: 1.18, maxZ: 3.2, maxY: 0.8 },
     // Interior packing station workbench (right-front corner)
     { minX: 1.75, maxX: 3.15, minZ: 0.4, maxZ: 2.2, maxY: 1.25 },
     // Interior coat & hat rack beside the front doorway (right side)

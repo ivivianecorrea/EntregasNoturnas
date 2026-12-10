@@ -377,7 +377,7 @@ export function buildCozyCabinDecor(input: BuildCabinDecorInput): CabinDecorRefs
     textures
   );
   const bedsideRugGroup = new THREE.Group();
-  bedsideRugGroup.position.set(-1.32, 0.207, 1.45);
+  bedsideRugGroup.position.set(-1.32, 0.207, 2.23);
   const bedsideRugMesh = new THREE.Mesh(
     trackGeo(new THREE.BoxGeometry(0.78, 0.012, 1.62)),
     mats.makeMat({ color: 0xffffff, map: bedsideRugTex }, { affineScale: 0.45 })
@@ -958,11 +958,11 @@ export function buildCozyCabinDecor(input: BuildCabinDecorInput): CabinDecorRefs
 
   // Small wall sconce shelf & bedside candle above bedhead
   const sconceShelf = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(0.28, 0.05, 0.24)), mats.barkMat);
-  sconceShelf.position.set(-3.14, 1.24, 2.22);
+  sconceShelf.position.set(-3.14, 1.24, 3.0);
   cabinGroup.add(sconceShelf);
-  addCozyCandle(-3.12, 1.265, 2.22, 2.1);
+  addCozyCandle(-3.12, 1.265, 3.0, 2.1);
   const bedCandleLight = new THREE.PointLight(0xffb55c, 1.0, 4.2, 1.45);
-  bedCandleLight.position.set(-2.82, 1.56, 2.18);
+  bedCandleLight.position.set(-2.82, 1.56, 2.96);
   cabinGroup.add(bedCandleLight);
 
   // Bookcase top candle
@@ -998,7 +998,7 @@ export function buildCozyCabinDecor(input: BuildCabinDecorInput): CabinDecorRefs
   const cordSlideGroup = new THREE.Group();
   lampCordPivot.add(cordSlideGroup);
 
-  const cordLength = 1.26;
+  const cordLength = 0.9;
   const cordMesh = new THREE.Mesh(
     trackGeo(new THREE.CylinderGeometry(0.011, 0.011, cordLength, 5)),
     cordMat
@@ -1027,7 +1027,7 @@ export function buildCozyCabinDecor(input: BuildCabinDecorInput): CabinDecorRefs
   woodTip.position.y = -cordLength - 0.11;
 
   const cordHitProxy = new THREE.Mesh(
-    trackGeo(new THREE.BoxGeometry(0.46, 1.48, 0.46)),
+    trackGeo(new THREE.BoxGeometry(0.46, 1.1, 0.46)),
     hitProxyMat
   );
   cordHitProxy.position.y = -cordLength * 0.56;
@@ -1043,7 +1043,7 @@ export function buildCozyCabinDecor(input: BuildCabinDecorInput): CabinDecorRefs
     label: 'Cordão da Luminária',
     hint: '[E] Puxar Cordão (Apagar Luz Central)',
     x: 0.18,
-    y: baseY + 1.56,
+    y: baseY + 1.9,
     z: 0.1,
     radius: 2.25,
   });
@@ -1053,7 +1053,7 @@ export function buildCozyCabinDecor(input: BuildCabinDecorInput): CabinDecorRefs
   // =========================================================================
   // 7. INTERIOR PARTICLES: DUST MOTES, HEARTH EMBERS & KETTLE STEAM
   // =========================================================================
-  const dustCount = 34;
+  const dustCount = 6;
   const dustPos = new Float32Array(dustCount * 3);
   const dustSeed = new Float32Array(dustCount * 3);
   for (let i = 0; i < dustCount; i++) {
@@ -1691,9 +1691,9 @@ export function buildCozyCabinDecor(input: BuildCabinDecorInput): CabinDecorRefs
       const idx = i * 3;
       const ph = dustSeed[idx];
       const spd = dustSeed[idx + 1];
-      dustPos[idx] += Math.sin(elapsed * 0.65 + ph) * 0.045 * dt;
-      dustPos[idx + 1] += (Math.cos(elapsed * 0.48 + ph * 1.4) * 0.035 + 0.012 * spd) * dt;
-      dustPos[idx + 2] += Math.cos(elapsed * 0.55 + dustSeed[idx + 2]) * 0.045 * dt;
+      dustPos[idx] += Math.sin(elapsed * 0.3 + ph) * 0.018 * dt;
+      dustPos[idx + 1] += (Math.cos(elapsed * 0.22 + ph * 1.4) * 0.014 + 0.005 * spd) * dt;
+      dustPos[idx + 2] += Math.cos(elapsed * 0.25 + dustSeed[idx + 2]) * 0.018 * dt;
       if (dustPos[idx + 1] > 2.85) dustPos[idx + 1] = 0.72;
     }
     dustGeo.attributes.position.needsUpdate = true;
