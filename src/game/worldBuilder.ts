@@ -43,6 +43,8 @@ import type {
   GardenBedStatus,
   InteractableInfo,
   PlantIngredientId,
+  PotionId,
+  PotionInventory,
   TownId,
 } from './types';
 
@@ -108,6 +110,7 @@ export interface WorldRefs {
   crossroadsMistMesh: THREE.Mesh;
   cauldronBrew: THREE.Mesh;
   oilLevelMesh: THREE.Mesh;
+  syncPotionShelf: (shelfPotions: PotionInventory) => void;
   starsPoints: THREE.Points;
   firefliesPoints: THREE.Points;
   firefliesUniforms: {
@@ -598,6 +601,181 @@ export function buildWorld(mats: Ps1MaterialSet): WorldRefs {
     radius: 3.3,
   });
 
+  // Interior Prop F: Estante de Poções (rustic dark-wood bookcase near cauldron with dynamic 3D pixel bottles)
+  const shelfGroup = new THREE.Group();
+  shelfGroup.position.set(-2.95, 0.2, -0.65);
+  shelfGroup.rotation.y = Math.PI / 2;
+
+  const shelfBack = new THREE.Mesh(
+    trackGeo(new THREE.BoxGeometry(1.3, 1.84, 0.07)),
+    mats.barkMat
+  );
+  shelfBack.position.set(0, 0.94, -0.2);
+  shelfGroup.add(shelfBack);
+
+  const shelfPostGeo = trackGeo(new THREE.BoxGeometry(0.09, 1.88, 0.46));
+  for (const sx of [-0.62, 0.62]) {
+    const post = new THREE.Mesh(shelfPostGeo, mats.cabinWallMat);
+    post.position.set(sx, 0.94, 0);
+    shelfGroup.add(post);
+  }
+
+  const shelfTop = new THREE.Mesh(
+    trackGeo(new THREE.BoxGeometry(1.38, 0.1, 0.5)),
+    mats.cabinWallMat
+  );
+  shelfTop.position.set(0, 1.88, 0);
+  shelfGroup.add(shelfTop);
+
+  const shelfBase = new THREE.Mesh(
+    trackGeo(new THREE.BoxGeometry(1.34, 0.14, 0.46)),
+    mats.cabinWallMat
+  );
+  shelfBase.position.set(0, 0.07, 0);
+  shelfGroup.add(shelfBase);
+
+  const plankGeo = trackGeo(new THREE.BoxGeometry(1.22, 0.06, 0.42));
+  const tierYs = [1.4, 0.94, 0.48];
+  for (const ty of tierYs) {
+    const plank = new THREE.Mesh(plankGeo, mats.cabinWallMat);
+    plank.position.set(0, ty, 0);
+    shelfGroup.add(plank);
+  }
+
+  const makeBottlePixelTex = (liquidHex: string, rimHex: string) => {
+    const cv = document.createElement('canvas');
+    cv.width = 12;
+    cv.height = 16;
+    const ctx = cv.getContext('2d')!;
+    ctx.fillStyle = '#241811';
+    ctx.fillRect(0, 0, 12, 16);
+    // Cork & neck
+    ctx.fillStyle = '#8c5a2b';
+    ctx.fillRect(4, 0, 4, 3);
+    ctx.fillStyle = '#d7eef7';
+    ctx.fillRect(3, 3, 6, 3);
+    // Glass outline + glowing potion liquid
+    ctx.fillStyle = '#d7eef7';
+    ctx.fillRect(1, 6, 10, 9);
+    ctx.fillStyle = liquidHex;
+    ctx.fillRect(2, 7, 8, 7);
+    ctx.fillStyle = rimHex;
+    ctx.fillRect(3, 8, 2, 4);
+    ctx.fillStyle = '#18100a';
+    ctx.fillRect(2, 14, 8, 2);
+    const tex = new THREE.CanvasTexture(cv);
+    tex.minFilter = THREE.NearestFilter;
+    tex.magFilter = THREE.NearestFilter;
+    tex.generateMipmaps = false;
+    tex.colorSpace = THREE.SRGBColorSpace;
+    textures.push(tex);
+    return tex;
+  };
+
+  const bottleGeo = trackGeo(new THREE.BoxGeometry(0.14, 0.22, 0.14));
+  const neckGeo = trackGeo(new THREE.BoxGeometry(0.07, 0.06, 0.07));
+  const corkGeo = trackGeo(new THREE.BoxGeometry(0.06, 0.04, 0.06));
+  const corkMat = mats.makeMat({ color: 0x9e6a3b });
+
+  const shelfBottleSpecs: Array<{
+    potionId: PotionId;
+    shelfY: number;
+    color: number;
+    emissive: number;
+    texHex: string;
+    rimHex: string;
+  }> = [
+    {
+      potionId: 'elixir_orvalho',
+      shelfY: 1.43,
+      color: 0x68d8ff,
+      emissive: 0x1e8ab8,
+      texHex: '#3baee0',
+      rimHex: '#c8f5ff',
+    },
+    {
+      potionId: 'tonico_nevoa',
+      shelfY: 0.97,
+      color: 0xb97cff,
+      emissive: 0x6934b5,
+      texHex: '#8d52d9',
+      rimHex: '#ecd9ff',
+    },
+    {
+      potionId: 'essencia_cinzas',
+      shelfY: 0.51,
+      color: 0x5ac4a3,
+      emissive: 0x1f7359,
+      texHex: '#3da888',
+      rimHex: '#d1fff0',
+    },
+  ];
+
+  const shelfBottleSlots: Record<PotionId, THREE.Group[]> = {
+    elixir_orvalho: [],
+    tonico_nevoa: [],
+    essencia_cinzas: [],
+  };
+
+  for (const spec of shelfBottleSpecs) {
+    const bTex = makeBottlePixelTex(spec.texHex, spec.rimHex);
+    const bMat = mats.makeMat({
+      map: bTex,
+      color: spec.color,
+      emissive: spec.emissive,
+      emissiveIntensity: 0.85,
+    });
+    const neckMat = mats.makeMat({ color: 0xd4ebf2 });
+
+    for (let i = 0; i < 5; i++) {
+      const bottle = new THREE.Group();
+      const xPos = -0.44 + i * 0.22;
+      const zPos = i % 2 === 0 ? 0.05 : -0.05;
+      bottle.position.set(xPos, spec.shelfY, zPos);
+      bottle.rotation.y = (i - 2) * 0.14;
+
+      const body = new THREE.Mesh(bottleGeo, bMat);
+      body.position.y = 0.11;
+      const neck = new THREE.Mesh(neckGeo, neckMat);
+      neck.position.y = 0.24;
+      const cork = new THREE.Mesh(corkGeo, corkMat);
+      cork.position.y = 0.285;
+      bottle.add(body, neck, cork);
+      bottle.visible = false;
+
+      shelfGroup.add(bottle);
+      shelfBottleSlots[spec.potionId].push(bottle);
+    }
+  }
+
+  const syncPotionShelf = (shelfPotions: PotionInventory) => {
+    for (const pid of ['elixir_orvalho', 'tonico_nevoa', 'essencia_cinzas'] as PotionId[]) {
+      const count = shelfPotions[pid] ?? 0;
+      const slots = shelfBottleSlots[pid];
+      for (let i = 0; i < slots.length; i++) {
+        slots[i].visible = count > i;
+      }
+    }
+  };
+
+  const shelfProxy = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(1.5, 2.0, 0.85)), hitProxyMat);
+  shelfProxy.position.set(0, 1.0, 0.1);
+  shelfGroup.add(shelfProxy);
+
+  tagInteractable(shelfGroup, 'potion_shelf');
+  cabinGroup.add(shelfGroup);
+  interactableTargets.push(shelfGroup);
+  interactables.push({
+    id: 'potion_shelf',
+    kind: 'potion_shelf',
+    label: 'Estante de Poções',
+    hint: '[E] Guardar ou Retirar Poções',
+    x: -2.95,
+    y: baseY + 1.0,
+    z: -0.65,
+    radius: 3.1,
+  });
+
   // Porch Prop: Suporte fixo + Regador ao lado da porta de entrada da casa
   const wateringCanStand = new THREE.Group();
   wateringCanStand.position.set(1.68, 0.21, 3.88);
@@ -1042,7 +1220,7 @@ export function buildWorld(mats: Ps1MaterialSet): WorldRefs {
     id: 'dragonfly',
     kind: 'dragonfly',
     label: 'Libélula Gigante',
-    hint: '[E] Avançar ao Anoitecer e Montar',
+    hint: '[E] Montar na Libélula Gigante',
     x: dragonflyRestPos.x,
     y: dragonflyRestPos.y,
     z: dragonflyRestPos.z,
@@ -1932,6 +2110,7 @@ export function buildWorld(mats: Ps1MaterialSet): WorldRefs {
     crossroadsMistMesh,
     cauldronBrew,
     oilLevelMesh,
+    syncPotionShelf,
     starsPoints,
     firefliesPoints,
     firefliesUniforms,

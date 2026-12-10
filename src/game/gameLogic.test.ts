@@ -1,15 +1,23 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  abandonActiveOrder,
+  canStartHealPotion,
   createEmptyIngredients,
   createEmptyPackedBoxes,
   createEmptyPotions,
   createOrdersForDay,
+  createOrdersPreservingActiveContract,
   getDeliveryHudStatus,
   getPackedBoxLabel,
+  HEAL_ANIM_DURATION,
+  HEAL_POTION_AMOUNT,
   packPotionIntoBox,
   previewCraft,
   selectOrderContract,
+  stepHealingPotionAnim,
+  storePotionInShelf,
+  takePotionFromShelfInventory,
 } from './alchemy';
 import {
   advanceGardenBedNight,
@@ -29,9 +37,12 @@ import {
   advanceGameHour,
   canPlayerSleep,
   computeAtmosphere,
+  computeBedTransition,
   formatClock,
   getTimePhase,
   isDragonflyFlightWindow,
+  isNightPeriod,
+  REST_TO_DUSK_HOUR,
   START_HOUR,
 } from './timeCycle';
 import {
@@ -65,13 +76,16 @@ import {
   DRAGONFLY_MOUNT_FORWARD_OFFSET,
   DRAGONFLY_MOUNT_SCALE,
   DRAGONFLY_MOUNT_Y_OFFSET,
+  EXHAUSTED_WALK_SPEED,
   floorHeightAt,
   groundHeightAt,
   PIER_CENTER,
   PLAYER_MOUNT_EYE_HEIGHT,
   SAFE_DISMOUNT_ALTITUDE,
   sanitizeMountedTakeoffState,
+  STAMINA_RECOVERY_THRESHOLD,
   stepPlayerMovement,
+  WALK_SPEED,
   type PlayerBodyState,
   WORLD_RADIUS,
 } from './physics';
@@ -92,8 +106,15 @@ import {
 } from './faunaBuilder';
 import {
   computeDragonflyFlightAudioParams,
+  computeThunder3DAudioParams,
   GameAudio,
 } from './audio';
+import {
+  computeLightningFlashEnvelope,
+  createInitialWeatherState,
+  stepWeatherDirector,
+  writeLightningBoltSegments,
+} from './weather';
 
 test('time cycle transitions across all 4 phases (Tarde, Anoitecer, Noite, Madrugada)', () => {
   assert.equal(getTimePhase(13.5), 'Tarde');
@@ -424,14 +445,19 @@ import {
   computeDeliveryReward,
   createInitialConsumables,
   createInitialUpgrades,
+  getCauldronBrewDurationMs,
+  getCauldronExtraBottleChance,
   getDragonflyFlightModifiers,
   getLanternDrainMultiplier,
+  getMaxHealthForUpgrade,
   getMaxIngredientStockForUpgrade,
   getMaxLanternOilForUpgrade,
   getMaxOilFlasksForUpgrade,
   getMaxPotionsForUpgrade,
   getRecipientDialogue,
   hasFragileProtection,
+  MAX_OIL_FLASKS,
+  MAX_UPGRADE_LEVEL,
   purchaseShopOffer,
   SHOP_CATALOG,
 } from './townCatalog';
@@ -448,7 +474,7 @@ test('6 town shops deduct barkCoins, apply persistent upgrades, and reject inval
   coins = r1.barkCoins;
   upgrades = r1.upgrades;
   assert.equal(coins, 90);
-  assert.equal(getMaxLanternOilForUpgrade(upgrades), 140);
+  assert.equal(getMaxLanternOilForUpgrade(upgrades), 135);
   assert.ok(getLanternDrainMultiplier(upgrades) < 1);
 
   // Armazem de Bolsos -> bag_expansion (cost 35)
@@ -456,6 +482,7 @@ test('6 town shops deduct barkCoins, apply persistent upgrades, and reject inval
   assert.equal(r2.ok, true);
   coins = r2.barkCoins;
   upgrades = r2.upgrades;
+  assert.equal(getMaxIngredientStockForUpgrade(upgrades), 28);
   assert.equal(getMaxPotionsForUpgrade(upgrades), 6);
 
   // Banca de Mapas -> shortcut_chart (cost 30)
@@ -930,38 +957,99 @@ test('route-exclusive monsters enforce mushroom slow-pass, mirror puddle/gaze pu
   assert.equal(vinePulled, true);
 });
 
-test('Armazém de Bolsos expands ingredients + extra oil flasks; Frascos e Rolhas grants reinforced boxes; Oficina da Libélula boosts takeoff & range', () => {
+test('MAX_OIL_FLASKS caps oil at 2/2 in shops; all 5 town upgrades level 1-3 and hit MÁXIMO; rare city ingredients work', () => {
   let upgrades = createInitialUpgrades();
   const consumables = createInitialConsumables();
 
+  assert.equal(MAX_OIL_FLASKS, 2);
+  assert.equal(MAX_UPGRADE_LEVEL, 3);
   assert.equal(getMaxIngredientStockForUpgrade(upgrades), 18);
-  assert.equal(getMaxOilFlasksForUpgrade(upgrades), 3);
+  assert.equal(getMaxOilFlasksForUpgrade(upgrades), 2);
+  assert.equal(getMaxHealthForUpgrade(upgrades), 100);
+  assert.equal(getCauldronBrewDurationMs(upgrades), 1800);
+  assert.equal(getCauldronExtraBottleChance(upgrades), 0);
   assert.equal(hasFragileProtection(upgrades), false);
 
-  // Armazém de Bolsos: bag_expansion + extra_oil_pouch
-  const bagRes = purchaseShopOffer('pocket_warehouse', 'bag_expansion', 100, upgrades, consumables);
-  assert.equal(bagRes.ok, true);
-  upgrades = bagRes.upgrades;
-  assert.equal(getMaxIngredientStockForUpgrade(upgrades), 30);
-  assert.equal(getMaxOilFlasksForUpgrade(upgrades), 5);
+  // Buying oil succeeds at 1/2 and is blocked at 2/2 across cities
+  const oilOk = purchaseShopOffer('lantern_atelier', 'atelier_oil_refill', 100, upgrades, consumables, {
+    oilFlasks: 1,
+    maxOilFlasks: MAX_OIL_FLASKS,
+  });
+  assert.equal(oilOk.ok, true);
+  assert.equal(oilOk.oilFlasksGain, 1);
 
-  const oilPouch = purchaseShopOffer('pocket_warehouse', 'extra_oil_pouch', bagRes.barkCoins, upgrades, consumables);
-  assert.equal(oilPouch.ok, true);
-  assert.equal(oilPouch.oilFlasksGain, 2);
+  for (const [shopId, offerId] of [
+    ['lantern_atelier', 'atelier_oil_refill'],
+    ['flask_cork_shop', 'mirror_oil_refill'],
+    ['travel_apothecary', 'willow_oil_refill'],
+  ] as const) {
+    const oilBlocked = purchaseShopOffer(shopId, offerId, 100, upgrades, consumables, {
+      oilFlasks: 2,
+      maxOilFlasks: MAX_OIL_FLASKS,
+    });
+    assert.equal(oilBlocked.ok, false);
+    assert.match(oilBlocked.message, /2\/2/);
+  }
+
+  // All 5 upgrades reach level 3 (MÁXIMO) and reject level 4
+  const upgradePurchases: Array<[keyof typeof SHOP_CATALOG, string]> = [
+    ['lantern_atelier', 'lantern_capacity'],
+    ['pocket_warehouse', 'bag_expansion'],
+    ['dragonfly_workshop', 'wing_tuning'],
+    ['pocket_warehouse', 'reinforced_cloak'],
+    ['flask_cork_shop', 'copper_cauldron'],
+  ];
+  let coins = 2000;
+  for (const [shopId, offerId] of upgradePurchases) {
+    for (let lvl = 1; lvl <= 3; lvl++) {
+      const res = purchaseShopOffer(shopId, offerId, coins, upgrades, consumables);
+      assert.equal(res.ok, true, `Expected ${offerId} lv ${lvl} to succeed`);
+      coins = res.barkCoins;
+      upgrades = res.upgrades;
+    }
+    const maxCheck = purchaseShopOffer(shopId, offerId, coins, upgrades, consumables);
+    assert.equal(maxCheck.ok, false, `Expected ${offerId} lv 4 to reject at MÁXIMO`);
+    const offer = SHOP_CATALOG[shopId].offers.find((o) => o.id === offerId)!;
+    assert.equal(offer.statusLabel(upgrades, consumables), 'MÁXIMO');
+  }
+
+  // Verify max-level benefits across all 5 upgrades
+  assert.equal(getMaxOilFlasksForUpgrade(upgrades), 2);
+  assert.equal(getMaxIngredientStockForUpgrade(upgrades), 48);
+  assert.equal(getMaxHealthForUpgrade(upgrades), 175);
+  assert.equal(getCauldronBrewDurationMs(upgrades), 600);
+  assert.equal(getCauldronExtraBottleChance(upgrades), 0.6);
+
+  const baseLantern = getLanternLightProfile('strong', 100, 1, false, 1, 0);
+  const maxLantern = getLanternLightProfile('strong', 100, 1, false, 1, 3);
+  assert.ok(maxLantern.radius > baseLantern.radius);
+  assert.ok(getLanternDrainMultiplier(upgrades) < 0.6);
+
+  const tunedMods = getDragonflyFlightModifiers(upgrades);
+  assert.ok(tunedMods.speedMult >= 1.75);
+  assert.ok(tunedMods.maxAltitude > 28);
+
+  // Exclusive rare ingredients (1 per city) + cauldron catalyst recipes
+  for (const [shopId, offerId, ingId] of [
+    ['lantern_atelier', 'rare_esporo_dourado', 'esporo_dourado'],
+    ['flask_cork_shop', 'rare_lagrima_espelho', 'lagrima_espelho'],
+    ['travel_apothecary', 'rare_seiva_salgueiro', 'seiva_salgueiro'],
+  ] as const) {
+    const rareBuy = purchaseShopOffer(shopId, offerId, 200, upgrades, consumables, {
+      ingredientsCount: 10,
+      maxIngredients: 48,
+    });
+    assert.equal(rareBuy.ok, true);
+    assert.equal(rareBuy.ingredientGain?.id, ingId);
+  }
+  assert.equal(previewCraft('esporo_dourado', 'flor_orvalho').potionId, 'elixir_orvalho');
+  assert.equal(previewCraft('lagrima_espelho', 'cogumelo_vidro').potionId, 'tonico_nevoa');
+  assert.equal(previewCraft('seiva_salgueiro', 'folha_cinza').potionId, 'essencia_cinzas');
 
   // Loja de Frascos e Rolhas: sturdy_seal -> reinforced boxes prevent fall/pull breakage
   const sealRes = purchaseShopOffer('flask_cork_shop', 'sturdy_seal', 100, upgrades, consumables);
   assert.equal(sealRes.ok, true);
   assert.equal(hasFragileProtection(sealRes.upgrades), true);
-
-  // Oficina da Libélula: faster takeoff, higher ceiling, and longer airborne oil range
-  const baseMods = getDragonflyFlightModifiers(upgrades);
-  const wingRes = purchaseShopOffer('dragonfly_workshop', 'wing_tuning', 100, upgrades, consumables);
-  assert.equal(wingRes.ok, true);
-  const tunedMods = getDragonflyFlightModifiers(wingRes.upgrades);
-  assert.ok(tunedMods.takeoffBoost > baseMods.takeoffBoost);
-  assert.ok(tunedMods.maxAltitude > baseMods.maxAltitude);
-  assert.ok(tunedMods.flightOilEfficiencyMult < baseMods.flightOilEfficiencyMult);
 
   // Higher altitude cap works in stepPlayerMovement
   const colliders = createStaticColliders();
@@ -1000,6 +1088,29 @@ test('Armazém de Bolsos expands ingredients + extra oil flasks; Frascos e Rolha
     );
   }
   assert.ok(flyer.y > 28, `Expected upgraded dragonfly ceiling > 28m, got ${flyer.y}`);
+});
+
+test('cabin potion shelf stores and retrieves potions between backpack and shelf inventory', () => {
+  let backpack = { ...createEmptyPotions(), elixir_orvalho: 2, tonico_nevoa: 1 };
+  let shelf = createEmptyPotions();
+
+  const s1 = storePotionInShelf('elixir_orvalho', backpack, shelf);
+  assert.equal(s1.ok, true);
+  backpack = s1.craftedPotions;
+  shelf = s1.shelfPotions;
+  assert.equal(backpack.elixir_orvalho, 1);
+  assert.equal(shelf.elixir_orvalho, 1);
+
+  const sFail = storePotionInShelf('essencia_cinzas', backpack, shelf);
+  assert.equal(sFail.ok, false);
+
+  const t1 = takePotionFromShelfInventory('elixir_orvalho', backpack, shelf);
+  assert.equal(t1.ok, true);
+  assert.equal(t1.craftedPotions.elixir_orvalho, 2);
+  assert.equal(t1.shelfPotions.elixir_orvalho, 0);
+
+  const tFail = takePotionFromShelfInventory('elixir_orvalho', t1.craftedPotions, t1.shelfPotions);
+  assert.equal(tFail.ok, false);
 });
 
 test('grab escape resistance bar decays without mashing, releases with pushback on rapid presses, and monsters dissolve after 120s', () => {
@@ -1623,10 +1734,345 @@ test('positional dragonfly wing-buzz and flight wind audio scale dynamically wit
     dfZ: -0.6,
   });
   audio.silenceDragonflyFlightAudio();
+  audio.updateRainAudio(0.8, true, true);
+  audio.playLightningStrike3D('near', 18, 22, -12, true);
+  audio.playLightningStrike3D('distant', -70, 34, -55, true);
+  audio.playThunder('distant', -0.4, true);
+  audio.playThunder('near', 0.3, true);
+  audio.playThunder3D('near', 18, 22, -12, true);
+  audio.playThunder3D('distant', -70, 34, -55, true);
   audio.setMuted(true);
   audio.dispose();
+
+  // 3D lightning & thunder spatial audio parameters
+  const nearRight = computeThunder3DAudioParams({
+    kind: 'near',
+    strikeX: 20,
+    strikeY: 28,
+    strikeZ: -10,
+    listenerX: 0,
+    listenerY: 12,
+    listenerZ: 0,
+    listenerFwdX: 0,
+    listenerFwdZ: -1,
+    outdoors: true,
+  });
+  const distantLeft = computeThunder3DAudioParams({
+    kind: 'distant',
+    strikeX: -85,
+    strikeY: 36,
+    strikeZ: -20,
+    listenerX: 0,
+    listenerY: 12,
+    listenerZ: 0,
+    listenerFwdX: 0,
+    listenerFwdZ: -1,
+    outdoors: true,
+  });
+  const nearIndoors = computeThunder3DAudioParams({
+    kind: 'near',
+    strikeX: 20,
+    strikeY: 28,
+    strikeZ: -10,
+    listenerX: 0,
+    listenerY: 12,
+    listenerZ: 0,
+    listenerFwdX: 0,
+    listenerFwdZ: -1,
+    outdoors: false,
+  });
+
+  assert.ok(nearRight.stereoPan > 0.7);
+  assert.ok(distantLeft.stereoPan < -0.7);
+  assert.ok(nearRight.elevationRatio > 0);
+  assert.ok(nearRight.rumblePeakGain > distantLeft.rumblePeakGain);
+  assert.ok(nearRight.lowpassStartHz > distantLeft.lowpassStartHz);
+  assert.ok(nearRight.crackGain > distantLeft.crackGain);
+  assert.ok(nearRight.strikeSparkGain > distantLeft.strikeSparkGain);
+  assert.ok(distantLeft.echoDelaySec > nearRight.echoDelaySec);
+  assert.ok(nearIndoors.rumblePeakGain < nearRight.rumblePeakGain);
 });
 
+test('dynamic night dragonfly weather cycles light rain, heavy rain, distant and near lightning, and clears by day', () => {
+  let seed = 424242;
+  const rng = () => {
+    seed = (seed * 1664525 + 1013904223) >>> 0;
+    return seed / 4294967296;
+  };
 
+  const state = createInitialWeatherState();
+  const seenKinds = new Set<string>();
+  let distantStrikes = 0;
+  let nearStrikes = 0;
 
+  // Simulate 5 minutes of night dragonfly flight in 0.2s steps
+  for (let i = 0; i < 1500; i++) {
+    const res = stepWeatherDirector(state, { isNight: true, isMounted: true }, 0.2, rng);
+    seenKinds.add(state.kind);
+    for (const ev of res.lightningEvents) {
+      if (ev.kind === 'distant') {
+        distantStrikes += 1;
+        assert.ok(ev.distance >= 65 && ev.thunderDelay >= 0.9);
+      } else {
+        nearStrikes += 1;
+        assert.ok(ev.distance <= 36 && ev.thunderDelay <= 0.3);
+      }
+    }
+  }
+
+  assert.ok(seenKinds.has('clear'));
+  assert.ok(seenKinds.has('light_rain'));
+  assert.ok(seenKinds.has('heavy_rain'));
+  assert.ok(distantStrikes > 0, 'Expected distant lightning strikes during night dragonfly flights');
+  assert.ok(nearStrikes > 0, 'Expected occasional near lightning strikes during heavy storms');
+
+  // Daytime clears rain smoothly back to 0
+  for (let i = 0; i < 60; i++) {
+    stepWeatherDirector(state, { isNight: false, isMounted: false }, 0.2, rng);
+  }
+  assert.equal(state.kind, 'clear');
+  assert.equal(state.rainIntensity, 0);
+
+  // Lightning envelope & jagged 3D bolt generation
+  const flashPeak = computeLightningFlashEnvelope(0.04, 0.5, 1.0);
+  const flashEnd = computeLightningFlashEnvelope(0.55, 0.5, 1.0);
+  assert.ok(flashPeak > 0.7);
+  assert.equal(flashEnd, 0);
+
+  const boltBuf = new Float32Array(48 * 6);
+  const vertCount = writeLightningBoltSegments(boltBuf, 48, 10, -20, 2, 48, 'near', rng);
+  assert.ok(vertCount >= 18 && vertCount <= 96 && vertCount % 2 === 0);
+});
+
+test('bed sleep transitions Day->Night and Night->NextDay, daytime blocks new orders, active contracts persist across sleep, and abandon frees the slot', () => {
+  // 1. Daytime phases vs Nighttime phases & bed transitions
+  assert.equal(getTimePhase(9.0), 'Manhã');
+  assert.equal(getTimePhase(14.0), 'Tarde');
+  assert.equal(isNightPeriod(9.0), false);
+  assert.equal(isNightPeriod(14.0), false);
+  assert.equal(isNightPeriod(18.0), true);
+  assert.equal(isNightPeriod(4.0), true);
+
+  const dayBed = computeBedTransition(START_HOUR);
+  assert.equal(dayBed.kind, 'to_night');
+  assert.equal(dayBed.nextHourFloat, REST_TO_DUSK_HOUR);
+  assert.equal(isNightPeriod(dayBed.nextHourFloat), true);
+
+  const nightBed = computeBedTransition(22.0);
+  assert.equal(nightBed.kind, 'to_next_day');
+  assert.equal(nightBed.nextHourFloat, START_HOUR);
+  assert.equal(isNightPeriod(nightBed.nextHourFloat), false);
+
+  // 2. Daytime order selection is blocked
+  const day1 = createOrdersForDay(1, 1);
+  const blockedDayPick = selectOrderContract(
+    day1[1].id,
+    null,
+    day1,
+    createEmptyPackedBoxes(),
+    null,
+    false
+  );
+  assert.equal(blockedDayPick.ok, false);
+  assert.equal(blockedDayPick.activeContractOrderId, null);
+
+  // 3. Nighttime order selection succeeds
+  const nightPick = selectOrderContract(
+    day1[1].id,
+    null,
+    day1,
+    createEmptyPackedBoxes(),
+    null,
+    true
+  );
+  assert.equal(nightPick.ok, true);
+  assert.equal(nightPick.activeContractOrderId, day1[1].id);
+
+  // 4. Sleeping before finishing keeps the active contract intact across the rollover to next day
+  const packed = packPotionIntoBox(
+    day1[1],
+    { ...createEmptyPotions(), [day1[1].potionId]: 1 },
+    createEmptyPackedBoxes(),
+    nightPick.activeContractOrderId
+  );
+  assert.equal(packed.ok, true);
+
+  const nextDayState = createOrdersPreservingActiveContract(
+    2,
+    1,
+    day1,
+    nightPick.activeContractOrderId
+  );
+  assert.equal(nextDayState.activeContractOrderId, day1[1].id);
+  const preserved = nextDayState.deliveries.find((d) => d.id === day1[1].id);
+  assert.ok(preserved);
+  assert.equal(preserved.orderNumber, day1[1].orderNumber);
+  assert.equal(preserved.recipient, day1[1].recipient);
+  assert.equal(preserved.delivered, false);
+  const distinctNums = new Set(nextDayState.deliveries.map((d) => d.orderNumber));
+  assert.equal(distinctNums.size, 3);
+
+  // 5. Daytime HUD warns that the active contract is waiting for dusk
+  const dayHudWithContract = getDeliveryHudStatus({
+    activeContractOrderId: nextDayState.activeContractOrderId,
+    deliveries: nextDayState.deliveries,
+    ingredients: createEmptyIngredients(),
+    craftedPotions: packed.craftedPotions,
+    packedBoxes: packed.packedBoxes,
+    hourFloat: START_HOUR,
+  });
+  assert.equal(dayHudWithContract.state, 3);
+  assert.match(dayHudWithContract.stepLine, /anoitecer/i);
+
+  // 6. Abandoning the active contract cancels it, unpacks any sealed box back to potion, and allows choosing another at night
+  const abandoned = abandonActiveOrder(
+    nextDayState.activeContractOrderId,
+    nextDayState.deliveries,
+    packed.craftedPotions,
+    packed.packedBoxes,
+    null
+  );
+  assert.equal(abandoned.ok, true);
+  assert.equal(abandoned.activeContractOrderId, null);
+  assert.equal(abandoned.refundedPotion, true);
+  assert.equal(abandoned.packedBoxes[day1[1].townId], 0);
+  assert.equal(abandoned.craftedPotions[day1[1].potionId], 1);
+
+  const dayHudEmpty = getDeliveryHudStatus({
+    activeContractOrderId: abandoned.activeContractOrderId,
+    deliveries: nextDayState.deliveries,
+    ingredients: createEmptyIngredients(),
+    craftedPotions: abandoned.craftedPotions,
+    packedBoxes: abandoned.packedBoxes,
+    hourFloat: START_HOUR,
+  });
+  assert.equal(dayHudEmpty.state, 0);
+  assert.match(dayHudEmpty.stepLine, /Dia:/);
+
+  const pickAnotherAtNight = selectOrderContract(
+    nextDayState.deliveries[0].id,
+    abandoned.activeContractOrderId,
+    nextDayState.deliveries,
+    abandoned.packedBoxes,
+    abandoned.droppedBoxTownId,
+    true
+  );
+  assert.equal(pickAnotherAtNight.ok, true);
+  assert.equal(pickAnotherAtNight.activeContractOrderId, nextDayState.deliveries[0].id);
+});
+
+test('stamina drains over ~12s sprinting, enforces reduced walk pace until 20-25% recovery, regens in ~5s, and is free on dragonfly', () => {
+  const colliders: ReturnType<typeof createStaticColliders> = [];
+  const body: PlayerBodyState = {
+    x: 0,
+    y: 0,
+    z: 20,
+    vx: 0,
+    vy: 0,
+    vz: 0,
+    yaw: 0,
+    pitch: 0,
+    grounded: true,
+    coyoteTimer: 0.1,
+    jumpBufferTimer: 0,
+    walkDistance: 0,
+    isMounted: false,
+  };
+
+  let stamina = 100;
+  const dt = 0.05;
+
+  // 1. After 6s of continuous sprinting, stamina should still be ~50% (not depleted early)
+  for (let i = 0; i < 120; i++) {
+    stamina = stepPlayerMovement(
+      body,
+      { forward: 1, strafe: 0, sprint: true, jumpJustPressed: false, jumpHeld: false, ascend: 0 },
+      dt,
+      colliders,
+      stamina
+    ).stamina;
+  }
+  assert.ok(stamina > 45 && stamina < 55, `Expected ~50% stamina at 6s, got ${stamina}`);
+
+  // 2. Completing 12s total continuous sprinting drains stamina to 0 and triggers exhaustion
+  for (let i = 0; i < 120; i++) {
+    stamina = stepPlayerMovement(
+      body,
+      { forward: 1, strafe: 0, sprint: true, jumpJustPressed: false, jumpHeld: false, ascend: 0 },
+      dt,
+      colliders,
+      stamina
+    ).stamina;
+  }
+  assert.equal(stamina, 0);
+  assert.equal(body.staminaExhausted, true);
+
+  // 3. While exhausted (< 20-25%), holding sprint cannot drain stamina and speed drops below normal WALK_SPEED
+  for (let i = 0; i < 10; i++) {
+    stamina = stepPlayerMovement(
+      body,
+      { forward: 1, strafe: 0, sprint: true, jumpJustPressed: false, jumpHeld: false, ascend: 0 },
+      dt,
+      colliders,
+      stamina
+    ).stamina;
+  }
+  const exhaustedSpeed = Math.hypot(body.vx, body.vz);
+  assert.ok(stamina > 0 && stamina < STAMINA_RECOVERY_THRESHOLD);
+  assert.equal(body.staminaExhausted, true);
+  assert.ok(
+    exhaustedSpeed <= EXHAUSTED_WALK_SPEED + 0.15 && exhaustedSpeed < WALK_SPEED - 0.5,
+    `Expected reduced exhausted walk speed (~${EXHAUSTED_WALK_SPEED}), got ${exhaustedSpeed}`
+  );
+
+  // 4. Total ~5s of natural recovery from 0% brings stamina back to 100% and clears exhaustion
+  for (let i = 0; i < 90; i++) {
+    stamina = stepPlayerMovement(
+      body,
+      { forward: 0, strafe: 0, sprint: false, jumpJustPressed: false, jumpHeld: false, ascend: 0 },
+      dt,
+      colliders,
+      stamina
+    ).stamina;
+  }
+  assert.equal(stamina, 100);
+  assert.equal(body.staminaExhausted, false);
+
+  // 5. Mounted dragonfly flight never consumes stamina even while holding sprint
+  body.isMounted = true;
+  body.y = 6;
+  let flyStamina = 80;
+  for (let i = 0; i < 20; i++) {
+    flyStamina = stepPlayerMovement(
+      body,
+      { forward: 1, strafe: 0, sprint: true, jumpJustPressed: false, jumpHeld: false, ascend: 0 },
+      dt,
+      colliders,
+      flyStamina
+    ).stamina;
+  }
+  assert.ok(flyStamina >= 80, `Dragonfly flight should not drain stamina, got ${flyStamina}`);
+});
+
+test('healing potion drink animation runs 0.8-1.0s before deducting potion charge and restoring health', () => {
+  assert.ok(HEAL_ANIM_DURATION >= 0.8 && HEAL_ANIM_DURATION <= 1.0);
+  assert.equal(canStartHealPotion(0, 50, 100, 0).reason, 'empty');
+  assert.equal(canStartHealPotion(2, 100, 100, 0).reason, 'full');
+  assert.equal(canStartHealPotion(2, 50, 100, 0.4).reason, 'active');
+  assert.equal(canStartHealPotion(2, 50, 100, 0).ok, true);
+
+  // Mid-animation: charge and health remain pending until drink completes
+  const mid = stepHealingPotionAnim(HEAL_ANIM_DURATION, 0.45, 2, 50, 100);
+  assert.equal(mid.completed, false);
+  assert.ok(mid.nextTimer > 0);
+  assert.equal(mid.nextPotions, 2);
+  assert.equal(mid.nextHealth, 50);
+
+  // End of animation: bottle disappears, charge deducts 1, and health heals by +40 (clamped)
+  const done = stepHealingPotionAnim(mid.nextTimer, 0.5, 2, 50, 100);
+  assert.equal(done.completed, true);
+  assert.equal(done.nextTimer, 0);
+  assert.equal(done.nextPotions, 1);
+  assert.equal(done.nextHealth, 50 + HEAL_POTION_AMOUNT);
+});
 

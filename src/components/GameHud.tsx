@@ -1,6 +1,7 @@
-import React from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { getDeliveryHudStatus } from '../game/alchemy';
 import type { HudSnapshot } from '../game/types';
+import { PixelShopItemIcon } from './PixelShopItemIcon';
 
 interface GameHudProps {
   hud: HudSnapshot;
@@ -18,11 +19,177 @@ interface GameHudProps {
   onRequestLock: () => void;
 }
 
+type StatBarTone = 'health' | 'stamina' | 'oil';
+
+const BAR_PALETTE: Record<
+  StatBarTone,
+  {
+    trackClass: string;
+    fill: string;
+    highlight: string;
+  }
+> = {
+  health: {
+    trackClass: 'bg-[#1a0707]/90',
+    fill: '#d92626',
+    highlight: '#f25c5c',
+  },
+  stamina: {
+    trackClass: 'bg-[#07180c]/90',
+    fill: '#2ca84f',
+    highlight: '#5cd17a',
+  },
+  oil: {
+    trackClass: 'bg-[#1a1205]/90',
+    fill: '#e6a817',
+    highlight: '#ffd452',
+  },
+};
+
+const PixelStatBar: React.FC<{
+  label: string;
+  percent: number;
+  tone: StatBarTone;
+  widthClass: string;
+}> = ({ label, percent, tone, widthClass }) => {
+  const clamped = Math.max(0, Math.min(100, percent));
+  const fillUnits = clamped <= 0 ? 0 : Math.max(2, (clamped / 100) * 120);
+  const palette = BAR_PALETTE[tone];
+
+  return (
+    <div className={widthClass}>
+      <div className="ps1-hud-text mb-1 text-base leading-none">
+        <span>{label}</span>
+      </div>
+      <div
+        className={`h-5 w-full border-2 border-black p-[2px] shadow-[2px_2px_0px_#000000] sm:h-6 ${palette.trackClass}`}
+        role="progressbar"
+        aria-label={label}
+        aria-valuemin={0}
+        aria-valuemax={100}
+        aria-valuenow={Math.round(clamped)}
+      >
+        <svg
+          viewBox="0 0 120 12"
+          preserveAspectRatio="none"
+          shapeRendering="crispEdges"
+          className="block h-full w-full"
+          aria-hidden="true"
+        >
+          {fillUnits > 0 && (
+            <>
+              <rect x="0" y="0" width={fillUnits} height="12" fill={palette.fill} />
+              <rect x="0" y="0" width={fillUnits} height="3" fill={palette.highlight} />
+            </>
+          )}
+        </svg>
+      </div>
+    </div>
+  );
+};
+
+const PixelHealingFlaskFpp: React.FC = () => (
+  <div
+    className="pointer-events-none fixed bottom-28 left-6 z-20 sm:bottom-32 sm:left-8"
+    aria-hidden="true"
+  >
+    <div className="ps1-heal-flask relative h-28 w-28 sm:h-32 sm:w-32">
+      {/* Subtle red pixel healing particles */}
+      <span className="ps1-heal-spark-1 absolute left-9 top-3 h-1.5 w-1.5 bg-[#ff4d5a] shadow-[1px_1px_0px_#000000]" />
+      <span className="ps1-heal-spark-2 absolute left-14 top-5 h-2 w-2 bg-[#ff99a2] shadow-[1px_1px_0px_#000000]" />
+      <span className="ps1-heal-spark-3 absolute left-16 top-8 h-1.5 w-1.5 bg-[#d92332] shadow-[1px_1px_0px_#000000]" />
+      <span className="ps1-heal-spark-1 absolute left-11 top-10 h-1.5 w-1.5 bg-[#ff4d5a] shadow-[1px_1px_0px_#000000]" />
+
+      <svg
+        viewBox="0 0 24 24"
+        shapeRendering="crispEdges"
+        className="block h-full w-full drop-shadow-[3px_3px_0px_#000000] [image-rendering:pixelated]"
+      >
+        {/* Cork stopper (pops free as the bottle tilts) */}
+        <g className="ps1-heal-cork">
+          <rect x="9" y="1" width="6" height="1" fill="#140708" />
+          <rect x="9" y="2" width="1" height="3" fill="#140708" />
+          <rect x="14" y="2" width="1" height="3" fill="#140708" />
+          <rect x="10" y="2" width="4" height="3" fill="#8c5a2b" />
+          <rect x="10" y="2" width="2" height="2" fill="#b87e46" />
+          <rect x="12" y="3" width="2" height="2" fill="#5c3718" />
+        </g>
+
+        {/* Rustic bottle outline */}
+        <rect x="8" y="5" width="8" height="1" fill="#140708" />
+        <rect x="8" y="6" width="1" height="2" fill="#140708" />
+        <rect x="15" y="6" width="1" height="2" fill="#140708" />
+        <rect x="9" y="8" width="1" height="2" fill="#140708" />
+        <rect x="14" y="8" width="1" height="2" fill="#140708" />
+        <rect x="6" y="10" width="3" height="1" fill="#140708" />
+        <rect x="15" y="10" width="3" height="1" fill="#140708" />
+        <rect x="5" y="11" width="1" height="2" fill="#140708" />
+        <rect x="18" y="11" width="1" height="2" fill="#140708" />
+        <rect x="4" y="13" width="1" height="6" fill="#140708" />
+        <rect x="19" y="13" width="1" height="6" fill="#140708" />
+        <rect x="5" y="19" width="1" height="2" fill="#140708" />
+        <rect x="18" y="19" width="1" height="2" fill="#140708" />
+        <rect x="6" y="21" width="12" height="1" fill="#140708" />
+
+        {/* Rustic glass neck & upper air pocket */}
+        <rect x="9" y="6" width="6" height="2" fill="#c9ded9" />
+        <rect x="10" y="6" width="2" height="2" fill="#eaf7f4" />
+        <rect x="10" y="8" width="4" height="2" fill="#9cb5af" />
+        <rect x="10" y="8" width="1" height="2" fill="#dff2ee" />
+        <rect x="6" y="11" width="12" height="2" fill="#b4cec8" />
+        <rect x="5" y="13" width="14" height="1" fill="#9cb5af" />
+
+        {/* Glowing crimson/red healing liquid inside rustic glass */}
+        <rect x="5" y="14" width="14" height="5" fill="#d92332" />
+        <rect x="6" y="19" width="12" height="2" fill="#8f111d" />
+        <rect x="6" y="14" width="11" height="2" fill="#ff4d5a" />
+        <rect x="6" y="18" width="12" height="1" fill="#a81422" />
+        <rect x="15" y="15" width="3" height="4" fill="#8f111d" />
+
+        {/* Glass reflections & bright specular glint */}
+        <rect x="6" y="12" width="2" height="5" fill="#ffd6da" opacity="0.85" />
+        <rect x="7" y="11" width="2" height="1" fill="#ffffff" />
+        <rect x="6" y="13" width="1" height="4" fill="#ffffff" />
+        <rect x="17" y="12" width="1" height="6" fill="#7c9690" />
+      </svg>
+    </div>
+  </div>
+);
+
+const PixelGearIcon: React.FC = () => (
+  <svg
+    width={26}
+    height={26}
+    viewBox="0 0 16 16"
+    shapeRendering="crispEdges"
+    className="block drop-shadow-[2px_2px_0px_#000000]"
+    aria-hidden="true"
+  >
+    {/* Dark pixel outline */}
+    <rect x="6" y="1" width="4" height="14" fill="#000000" />
+    <rect x="1" y="6" width="14" height="4" fill="#000000" />
+    <rect x="3" y="3" width="10" height="10" fill="#000000" />
+    {/* Crisp white pixel gear teeth & ring */}
+    <rect x="7" y="1" width="2" height="2" fill="#ffffff" />
+    <rect x="7" y="13" width="2" height="2" fill="#ffffff" />
+    <rect x="1" y="7" width="2" height="2" fill="#ffffff" />
+    <rect x="13" y="7" width="2" height="2" fill="#ffffff" />
+    <rect x="3" y="3" width="2" height="2" fill="#ffffff" />
+    <rect x="11" y="3" width="2" height="2" fill="#ffffff" />
+    <rect x="3" y="11" width="2" height="2" fill="#ffffff" />
+    <rect x="11" y="11" width="2" height="2" fill="#ffffff" />
+    <rect x="4" y="4" width="8" height="8" fill="#ffffff" />
+    <rect x="3" y="6" width="10" height="4" fill="#ffffff" />
+    <rect x="6" y="3" width="4" height="10" fill="#ffffff" />
+    {/* Inner axle hole */}
+    <rect x="6" y="6" width="4" height="4" fill="#000000" />
+    <rect x="7" y="7" width="2" height="2" fill="#ffffff" opacity="0.25" />
+  </svg>
+);
+
 export const GameHud: React.FC<GameHudProps> = ({
   hud,
   onTogglePause,
-  onToggleMute,
-  onToggleHeadBob,
   onToggleOverlay,
   onToggleCarryBox,
   onUseHealingPotion,
@@ -33,7 +200,6 @@ export const GameHud: React.FC<GameHudProps> = ({
   onUseSprintTonic,
   onRequestLock,
 }) => {
-  const totalIngredients = Object.values(hud.ingredients).reduce((a, b) => a + b, 0);
   const totalPackedBoxes = Object.values(hud.packedBoxes).reduce((a, b) => a + b, 0);
   const activeContract = hud.activeContractOrderId
     ? hud.deliveries.find((d) => d.id === hud.activeContractOrderId && !d.delivered) ?? null
@@ -46,17 +212,55 @@ export const GameHud: React.FC<GameHudProps> = ({
     hud.activeStation !== 'none' ||
     hud.activeDialogue !== null ||
     hud.activeOverlay !== 'none';
-  const oilPct = Math.round((hud.lanternOil / Math.max(1, hud.maxLanternOil)) * 100);
+
+  const healthPct = Math.max(0, Math.min(100, (hud.health / Math.max(1, hud.maxHealth)) * 100));
+  const [displayedHealthPct, setDisplayedHealthPct] = useState(healthPct);
+  const displayedHealthRef = useRef(healthPct);
+
+  useEffect(() => {
+    const startPct = displayedHealthRef.current;
+    if (healthPct <= startPct) {
+      displayedHealthRef.current = healthPct;
+      setDisplayedHealthPct(healthPct);
+      return;
+    }
+
+    let rafId = 0;
+    const durationMs = 460;
+    const startTime = performance.now();
+
+    const tick = (now: number) => {
+      const t = Math.min(1, (now - startTime) / durationMs);
+      const eased = 1 - Math.pow(1 - t, 3);
+      const next = startPct + (healthPct - startPct) * eased;
+      displayedHealthRef.current = next;
+      setDisplayedHealthPct(next);
+      if (t < 1) {
+        rafId = window.requestAnimationFrame(tick);
+      }
+    };
+
+    rafId = window.requestAnimationFrame(tick);
+    return () => {
+      if (rafId) window.cancelAnimationFrame(rafId);
+    };
+  }, [healthPct]);
+
+  const staminaPct = Math.max(0, Math.min(100, (hud.stamina / Math.max(1, hud.maxStamina)) * 100));
+  const oilRatio = Math.max(0, Math.min(1, hud.lanternOil / Math.max(1, hud.maxLanternOil)));
+  const oilPct = Math.round(oilRatio * 100);
   const lanternLabel = hud.lanternEmber
     ? 'Brasa no Pavio'
     : hud.lanternMode === 'strong'
     ? 'Luz Forte'
     : hud.lanternMode === 'low'
-    ? 'Luz Baixa'
+    ? 'Luz Fraca'
     : 'Apagado';
 
   return (
     <div className="pointer-events-none fixed inset-0 z-10 flex flex-col justify-between p-4 sm:p-6">
+      {hud.healAnimActive && <PixelHealingFlaskFpp key={hud.healAnimId} />}
+
       {(hud.isBeingDragged || hud.dragIntensity > 0.05) && (
         <div
           className="vignette-drag-pulse pointer-events-none fixed inset-0 z-20"
@@ -72,15 +276,15 @@ export const GameHud: React.FC<GameHudProps> = ({
 
       {hud.isBeingDragged && (
         <div className="pointer-events-none fixed inset-x-0 top-16 z-30 flex justify-center px-4">
-          <div className="ps1-hud-text text-center">
-            <div className="text-xl font-bold tracking-wide">
+          <div className="ps1-hud-text text-center text-base">
+            <div className="font-bold tracking-wide">
               {(hud.dragMonsterName ?? 'Criatura').toUpperCase()} AGARROU VOCÊ! (
               {Math.round(Math.min(100, Math.max(0, hud.struggleProgress * 100)))}%)
             </div>
-            <div className="mt-1 text-lg font-bold">
+            <div className="mt-1 font-bold">
               [Aperte E repetidamente para se soltar]
             </div>
-            <div className="mt-1 text-base">
+            <div className="mt-1">
               (ou Espaço · Luz Forte [F] ajuda a resistir)
             </div>
           </div>
@@ -97,13 +301,13 @@ export const GameHud: React.FC<GameHudProps> = ({
           <div className="text-base">
             Dia {hud.day} · {hud.isMounted ? `Em Voo (${hud.altitude}m)` : 'A Pé'}
           </div>
-          <div className="mt-1.5 text-base font-bold leading-snug">
+          <div className="mt-1.5 text-lg font-bold leading-snug">
             {deliveryHud.contractLine}
           </div>
           <div className="mt-0.5 text-base leading-snug">
             {deliveryHud.stepLine}
           </div>
-          {(hud.inCrossroadsFog || hud.onSafeShortcut || hud.nightEscalation > 0.1) && (
+          {(hud.inCrossroadsFog || hud.onSafeShortcut || hud.nightEscalation > 0.1 || hud.weatherState !== 'clear') && (
             <div className="mt-1 text-base">
               {hud.onSafeShortcut
                 ? 'Atalho Seguro (Mapa)'
@@ -117,6 +321,11 @@ export const GameHud: React.FC<GameHudProps> = ({
               {hud.nightEscalation > 0.1
                 ? ` · Risco ${Math.round(Math.min(100, hud.nightEscalation * 100))}%`
                 : ''}
+              {hud.weatherState === 'heavy_rain'
+                ? ' · Chuva Forte'
+                : hud.weatherState === 'light_rain'
+                ? ' · Chuva Leve'
+                : ''}
             </div>
           )}
         </div>
@@ -124,7 +333,7 @@ export const GameHud: React.FC<GameHudProps> = ({
         {/* Top-Center: Transient Toast & Pointer Lock Prompt */}
         <div className="flex flex-col items-center gap-2 text-center">
           {hud.toastMessage && (
-            <div className="ps1-hud-text max-w-xl text-base font-bold leading-snug sm:text-lg">
+            <div className="ps1-hud-text max-w-xl text-base font-bold leading-snug">
               {hud.toastMessage}
             </div>
           )}
@@ -143,49 +352,28 @@ export const GameHud: React.FC<GameHudProps> = ({
           )}
         </div>
 
-        {/* Top-Right: Minimal Text Controls */}
-        <div className="pointer-events-auto flex items-center gap-4">
+        {/* Top-Right: Single Pixel Gear Settings Button + Bark Coins right underneath */}
+        <div className="pointer-events-auto flex flex-col items-end gap-1.5">
           <button
             type="button"
             tabIndex={-1}
-            title="Alternar Balanço de Câmera [B]"
-            aria-label="Alternar Balanço de Câmera"
-            onClick={(e) => {
-              e.currentTarget.blur();
-              onToggleHeadBob();
-            }}
-            className={`ps1-hud-btn cursor-pointer text-base font-bold ${
-              hud.settings.headBobEnabled ? 'underline decoration-2 underline-offset-4' : ''
-            }`}
-          >
-            Balanço [B]
-          </button>
-          <button
-            type="button"
-            tabIndex={-1}
-            title="Silenciar Áudio [M]"
-            aria-label="Silenciar Áudio"
-            onClick={(e) => {
-              e.currentTarget.blur();
-              onToggleMute();
-            }}
-            className="ps1-hud-btn cursor-pointer text-base font-bold"
-          >
-            {hud.settings.muted ? 'Mudo [M]' : 'Som [M]'}
-          </button>
-          <button
-            type="button"
-            tabIndex={-1}
-            title="Pausar [P]"
-            aria-label="Pausar Jogo"
+            title="Configurações [Esc / P]"
+            aria-label="Configurações"
             onClick={(e) => {
               e.currentTarget.blur();
               onTogglePause();
             }}
-            className="ps1-hud-btn cursor-pointer text-base font-bold"
+            className="ps1-hud-btn flex cursor-pointer items-center justify-center p-0.5 hover:scale-105"
           >
-            Pausa [P]
+            <PixelGearIcon />
           </button>
+
+          <div className="ps1-hud-text flex items-center gap-1.5 text-base font-bold">
+            <span className="inline-flex drop-shadow-[2px_2px_0px_#000000]">
+              <PixelShopItemIcon id="bark_coin" size={18} />
+            </span>
+            <span>{hud.barkCoins} cascas</span>
+          </div>
         </div>
       </div>
 
@@ -197,51 +385,26 @@ export const GameHud: React.FC<GameHudProps> = ({
           }`}
         />
         {hud.activePrompt && (
-          <div className="ps1-hud-text mt-4 text-center">
-            <div className="text-lg font-bold leading-snug">{hud.activePrompt.label}</div>
-            <div className="text-base font-bold leading-snug">{hud.activePrompt.hint}</div>
+          <div className="ps1-hud-text mt-4 text-center text-base">
+            <div className="font-bold leading-snug">{hud.activePrompt.label}</div>
+            <div className="font-bold leading-snug">{hud.activePrompt.hint}</div>
           </div>
         )}
       </div>
 
       {/* BOTTOM CLUSTER (Totally Transparent, White Text + Hard Shadow) */}
       <div className="flex items-end justify-between gap-6">
-        {/* Bottom-Left: Lantern Oil, Health, Inventory & Quick Triggers */}
-        <div className="flex flex-col gap-1.5">
-          <div className="ps1-hud-text text-base leading-snug sm:text-lg">
-            <div className="font-bold">
-              Lampião ({lanternLabel}): {oilPct}%
-            </div>
-            <div className="font-bold">Vitalidade: {hud.health}%</div>
-            <div className="mt-1 text-base">
-              Ingr.: {totalIngredients}/{hud.maxIngredients} · Caixas: {totalPackedBoxes}
-              {hud.upgrades.fragileSeals > 0 ? ' (Reforç.)' : ''} · {hud.barkCoins} cascas
-            </div>
-          </div>
+        {/* Bottom-Left: Line 1 (Vida Bar + [1/Q] Cura) -> Line 2 (Cansaço Bar) -> Line 3 ([2] Lista & [3] Mapa) */}
+        <div className="flex flex-col gap-2">
+          {/* Linha 1: Barra de Vida + [1/Q] Cura ao lado direito na mesma linha */}
+          <div className="flex items-end gap-3">
+            <PixelStatBar
+              label="Vida"
+              percent={displayedHealthPct}
+              tone="health"
+              widthClass="w-48 sm:w-56"
+            />
 
-          <div className="pointer-events-auto mt-1 flex flex-wrap items-center gap-x-4 gap-y-1">
-            <button
-              type="button"
-              tabIndex={-1}
-              onClick={(e) => {
-                e.currentTarget.blur();
-                onToggleLanternMode();
-              }}
-              className="ps1-hud-btn cursor-pointer text-base font-bold"
-            >
-              [F/Dir.] {lanternLabel}
-            </button>
-            <button
-              type="button"
-              tabIndex={-1}
-              onClick={(e) => {
-                e.currentTarget.blur();
-                onUseOilFlask();
-              }}
-              className="ps1-hud-btn cursor-pointer text-base font-bold"
-            >
-              [R] Óleo ({hud.oilFlasks}/{hud.maxOilFlasks})
-            </button>
             <button
               type="button"
               tabIndex={-1}
@@ -249,10 +412,22 @@ export const GameHud: React.FC<GameHudProps> = ({
                 e.currentTarget.blur();
                 onUseHealingPotion();
               }}
-              className="ps1-hud-btn cursor-pointer text-base font-bold"
+              className="ps1-hud-btn pointer-events-auto cursor-pointer whitespace-nowrap pb-0.5 text-base font-bold leading-none"
             >
               [1/Q] Cura ({hud.potionsCarried}/{hud.maxPotions})
             </button>
+          </div>
+
+          {/* Linha 2: Barra de Cansaço (mais curta que a de Vida: ~71% a 75%) */}
+          <PixelStatBar
+            label="Cansaço"
+            percent={staminaPct}
+            tone="stamina"
+            widthClass="w-36 sm:w-40"
+          />
+
+          {/* Linha 3 (Base): [2] Lista e [3] Mapa */}
+          <div className="pointer-events-auto mt-0.5 flex flex-wrap items-center gap-x-4 gap-y-1">
             <button
               type="button"
               tabIndex={-1}
@@ -279,75 +454,119 @@ export const GameHud: React.FC<GameHudProps> = ({
             >
               {hud.activeOverlay === 'map' ? '> ' : ''}[3] Mapa
             </button>
-            {hud.hasWateringCan && (
-              <span className="ps1-hud-text text-base font-bold">Regador em mãos</span>
-            )}
-            {totalPackedBoxes > 0 && (
-              <button
-                type="button"
-                tabIndex={-1}
-                onClick={(e) => {
-                  e.currentTarget.blur();
-                  onToggleCarryBox();
-                }}
-                className={`ps1-hud-btn cursor-pointer text-base font-bold ${
-                  hud.isCarryingBox ? 'underline decoration-2 underline-offset-4' : ''
-                }`}
-              >
-                {hud.isCarryingBox ? '> ' : ''}[5] Caixa (
-                {activeParcelOrder ? activeParcelOrder.townName.split(' ')[0] : totalPackedBoxes})
-              </button>
-            )}
           </div>
         </div>
 
-        {/* Bottom-Right: Consumables */}
+        {/* Bottom-Right: Line 1 ([F] Lampião (estado) + Barra de Óleo) -> Line 2 ([R] Óleo (x/2)) */}
         <div className="pointer-events-auto flex flex-col items-end gap-1.5">
           {hud.sprintBoostTimer > 0 && (
             <div className="ps1-hud-text text-base font-bold">
               Tônico Ativo {Math.ceil(hud.sprintBoostTimer)}s
             </div>
           )}
-          <div className="flex flex-wrap items-center justify-end gap-4">
-            {hud.consumables.soundFlasks > 0 && (
-              <button
-                type="button"
-                tabIndex={-1}
-                onClick={(e) => {
-                  e.currentTarget.blur();
-                  onUseSoundFlask();
-                }}
-                className="ps1-hud-btn cursor-pointer whitespace-nowrap text-base font-bold"
-              >
-                [G] Suspiro ({hud.consumables.soundFlasks})
-              </button>
-            )}
-            {hud.consumables.fairySweets > 0 && (
-              <button
-                type="button"
-                tabIndex={-1}
-                onClick={(e) => {
-                  e.currentTarget.blur();
-                  onUseFairySweet();
-                }}
-                className="ps1-hud-btn cursor-pointer whitespace-nowrap text-base font-bold"
-              >
-                [T] Doces ({hud.consumables.fairySweets})
-              </button>
-            )}
-            {hud.consumables.sprintTonics > 0 && (
-              <button
-                type="button"
-                tabIndex={-1}
-                onClick={(e) => {
-                  e.currentTarget.blur();
-                  onUseSprintTonic();
-                }}
-                className="ps1-hud-btn cursor-pointer whitespace-nowrap text-base font-bold"
-              >
-                [V] Corrida ({hud.consumables.sprintTonics})
-              </button>
-            )}
+
+          {(hud.consumables.soundFlasks > 0 ||
+            hud.consumables.fairySweets > 0 ||
+            hud.consumables.sprintTonics > 0 ||
+            hud.hasWateringCan ||
+            totalPackedBoxes > 0) && (
+            <div className="flex flex-wrap items-center justify-end gap-x-4 gap-y-1">
+              {hud.hasWateringCan && (
+                <span className="ps1-hud-text text-base font-bold">Regador em mãos</span>
+              )}
+              {totalPackedBoxes > 0 && (
+                <button
+                  type="button"
+                  tabIndex={-1}
+                  onClick={(e) => {
+                    e.currentTarget.blur();
+                    onToggleCarryBox();
+                  }}
+                  className={`ps1-hud-btn cursor-pointer whitespace-nowrap text-base font-bold ${
+                    hud.isCarryingBox ? 'underline decoration-2 underline-offset-4' : ''
+                  }`}
+                >
+                  {hud.isCarryingBox ? '> ' : ''}[5] Caixa (
+                  {activeParcelOrder ? activeParcelOrder.townName.split(' ')[0] : totalPackedBoxes})
+                </button>
+              )}
+              {hud.consumables.soundFlasks > 0 && (
+                <button
+                  type="button"
+                  tabIndex={-1}
+                  onClick={(e) => {
+                    e.currentTarget.blur();
+                    onUseSoundFlask();
+                  }}
+                  className="ps1-hud-btn cursor-pointer whitespace-nowrap text-base font-bold"
+                >
+                  [G] Suspiro ({hud.consumables.soundFlasks})
+                </button>
+              )}
+              {hud.consumables.fairySweets > 0 && (
+                <button
+                  type="button"
+                  tabIndex={-1}
+                  onClick={(e) => {
+                    e.currentTarget.blur();
+                    onUseFairySweet();
+                  }}
+                  className="ps1-hud-btn cursor-pointer whitespace-nowrap text-base font-bold"
+                >
+                  [T] Doces ({hud.consumables.fairySweets})
+                </button>
+              )}
+              {hud.consumables.sprintTonics > 0 && (
+                <button
+                  type="button"
+                  tabIndex={-1}
+                  onClick={(e) => {
+                    e.currentTarget.blur();
+                    onUseSprintTonic();
+                  }}
+                  className="ps1-hud-btn cursor-pointer whitespace-nowrap text-base font-bold"
+                >
+                  [V] Corrida ({hud.consumables.sprintTonics})
+                </button>
+              )}
+            </div>
+          )}
+
+          {/* Linha 1: [F] Lampião (estado) ao lado esquerdo da Barra de Óleo */}
+          <div className="flex items-end justify-end gap-3">
+            <button
+              type="button"
+              tabIndex={-1}
+              onClick={(e) => {
+                e.currentTarget.blur();
+                onToggleLanternMode();
+              }}
+              className="ps1-hud-btn cursor-pointer whitespace-nowrap pb-0.5 text-base font-bold leading-none"
+            >
+              [F] Lampião ({lanternLabel})
+            </button>
+
+            <PixelStatBar
+              label="Óleo"
+              percent={oilPct}
+              tone="oil"
+              widthClass="w-44 sm:w-52"
+            />
+          </div>
+
+          {/* Linha de base (inferior): [R] Óleo (x/2) logo abaixo da barra de óleo */}
+          <div className="mt-0.5 flex flex-wrap items-center justify-end gap-x-4 gap-y-1">
+            <button
+              type="button"
+              tabIndex={-1}
+              onClick={(e) => {
+                e.currentTarget.blur();
+                onUseOilFlask();
+              }}
+              className="ps1-hud-btn cursor-pointer whitespace-nowrap text-base font-bold"
+            >
+              [R] Óleo ({hud.oilFlasks}/{hud.maxOilFlasks})
+            </button>
           </div>
         </div>
       </div>

@@ -15,7 +15,7 @@ import {
 import { VesperaEngine } from './game/engine';
 import { createInitialGardenBeds } from './game/garden';
 import { START_HOUR } from './game/timeCycle';
-import { createInitialConsumables, createInitialUpgrades } from './game/townCatalog';
+import { createInitialConsumables, createInitialUpgrades, MAX_OIL_FLASKS } from './game/townCatalog';
 import type { HudSnapshot } from './game/types';
 
 const INITIAL_HUD: HudSnapshot = {
@@ -41,7 +41,7 @@ const INITIAL_HUD: HudSnapshot = {
   potionsCarried: 1,
   maxPotions: 4,
   maxIngredients: 18,
-  maxOilFlasks: 3,
+  maxOilFlasks: MAX_OIL_FLASKS,
   barkCoins: 35,
   upgrades: createInitialUpgrades(),
   consumables: createInitialConsumables(),
@@ -49,6 +49,7 @@ const INITIAL_HUD: HudSnapshot = {
   ingredients: createEmptyIngredients(),
   seeds: createEmptySeeds(),
   craftedPotions: createEmptyPotions(),
+  shelfPotions: createEmptyPotions(),
   packedBoxes: createEmptyPackedBoxes(),
   activeParcelTownId: null,
   hasWateringCan: false,
@@ -63,18 +64,23 @@ const INITIAL_HUD: HudSnapshot = {
   struggleProgress: 0,
   dragMonsterName: null,
   nightEscalation: 0,
+  weatherState: 'clear',
+  rainIntensity: 0,
   inCrossroadsFog: false,
   onSafeShortcut: false,
   playerX: 0,
   playerZ: 0,
   playerYaw: Math.PI,
   altitude: 0,
+  completedDeliveriesCount: 0,
   currentDeliveryNumber: 1,
   activeContractOrderId: null,
   deliveries: createOrdersForDay(1, 1),
   faunaMarkers: [],
   activePrompt: null,
   toastMessage: null,
+  healAnimActive: false,
+  healAnimId: 0,
   settings: {
     headBobEnabled: true,
     ps1JitterEnabled: true,
@@ -162,9 +168,12 @@ export default function App() {
           hud={hud}
           onClose={() => engineRef.current?.closeStationModal()}
           onSelectOrder={(orderId) => engineRef.current?.selectActiveOrder(orderId)}
+          onAbandonOrder={() => engineRef.current?.abandonActiveOrder()}
           onCraft={(a, b) => engineRef.current?.craftInCauldron(a, b)}
           onPackOrder={(orderId) => engineRef.current?.packOrderBox(orderId)}
           onPlantSeed={(seedId) => engineRef.current?.plantSeedInActiveBed(seedId)}
+          onStorePotion={(potionId) => engineRef.current?.storePotionOnShelf(potionId)}
+          onTakePotion={(potionId) => engineRef.current?.takePotionFromShelf(potionId)}
         />
       )}
 
@@ -185,6 +194,7 @@ export default function App() {
           onNextDay={() => engineRef.current?.startNextDay()}
           onReturnTitle={() => engineRef.current?.returnToTitle()}
           onToggleHeadBob={() => engineRef.current?.toggleHeadBob()}
+          onToggleMute={() => engineRef.current?.toggleMute()}
           onTogglePs1Jitter={() => engineRef.current?.togglePs1Jitter()}
         />
       )}

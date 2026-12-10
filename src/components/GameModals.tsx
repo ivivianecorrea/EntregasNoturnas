@@ -8,6 +8,7 @@ interface GameModalsProps {
   onNextDay: () => void;
   onReturnTitle: () => void;
   onToggleHeadBob: () => void;
+  onToggleMute: () => void;
   onTogglePs1Jitter: () => void;
 }
 
@@ -18,6 +19,7 @@ export const GameModals: React.FC<GameModalsProps> = ({
   onNextDay,
   onReturnTitle,
   onToggleHeadBob,
+  onToggleMute,
   onTogglePs1Jitter,
 }) => {
   if (hud.mode === 'paused') {
@@ -27,30 +29,43 @@ export const GameModals: React.FC<GameModalsProps> = ({
           role="dialog"
           aria-modal="true"
           aria-labelledby="pause-title"
-          className="ps1-wood-panel w-full max-w-md p-6 sm:p-7"
+          className="ps1-wood-panel font-pixel w-full max-w-lg p-6 sm:p-7"
         >
-          <h2 id="pause-title" className="text-2xl font-bold text-white">
-            Jogo Pausado
+          <h2
+            id="pause-title"
+            className="text-2xl font-bold uppercase tracking-wider text-white [text-shadow:2px_2px_0px_#000000]"
+          >
+            Configurações
           </h2>
-          <p className="mt-1 text-base text-white">
+          <p className="mt-1 text-base text-white [text-shadow:2px_2px_0px_#000000]">
             Dia {hud.day} · {hud.clockText} ({hud.phase})
           </p>
 
-          <div className="mt-4 flex flex-col gap-3 border-y-2 ps1-wood-divider py-4">
+          <div className="ps1-wood-divider mt-4 flex flex-col gap-3 border-y-2 py-4">
             <button
               type="button"
               onClick={onToggleHeadBob}
-              className="ps1-wood-btn flex cursor-pointer items-center justify-between px-4 py-2.5 text-base font-bold"
+              className="ps1-wood-btn flex cursor-pointer items-center justify-between px-4 py-2.5 text-base font-bold text-white [text-shadow:2px_2px_0px_#000000]"
             >
               <span>
-                {hud.settings.headBobEnabled ? '> ' : ''}Balanço de Câmera
+                {hud.settings.headBobEnabled ? '> ' : ''}Balanço da Câmera ([B])
               </span>
               <span>{hud.settings.headBobEnabled ? '[Ligado]' : '[Desligado]'}</span>
             </button>
             <button
               type="button"
+              onClick={onToggleMute}
+              className="ps1-wood-btn flex cursor-pointer items-center justify-between px-4 py-2.5 text-base font-bold text-white [text-shadow:2px_2px_0px_#000000]"
+            >
+              <span>
+                {!hud.settings.muted ? '> ' : ''}Som ([M])
+              </span>
+              <span>{hud.settings.muted ? '[Mudo]' : '[Ligado]'}</span>
+            </button>
+            <button
+              type="button"
               onClick={onTogglePs1Jitter}
-              className="ps1-wood-btn flex cursor-pointer items-center justify-between px-4 py-2.5 text-base font-bold"
+              className="ps1-wood-btn flex cursor-pointer items-center justify-between px-4 py-2.5 text-base font-bold text-white [text-shadow:2px_2px_0px_#000000]"
             >
               <span>
                 {hud.settings.ps1JitterEnabled ? '> ' : ''}Tremor de Vértices PS1
@@ -63,24 +78,24 @@ export const GameModals: React.FC<GameModalsProps> = ({
             <button
               type="button"
               onClick={onResume}
-              className="ps1-wood-btn-selected cursor-pointer px-5 py-3 text-lg font-bold"
+              className="ps1-wood-btn-selected cursor-pointer px-5 py-3 text-lg font-bold text-white [text-shadow:2px_2px_0px_#000000]"
             >
-              &gt; Continuar
+              &gt; Continuar Jogo
             </button>
             <div className="grid grid-cols-2 gap-3">
               <button
                 type="button"
                 onClick={onRestartDay}
-                className="ps1-wood-btn cursor-pointer px-4 py-2.5 text-base font-bold"
+                className="ps1-wood-btn cursor-pointer px-4 py-2.5 text-base font-bold text-white [text-shadow:2px_2px_0px_#000000]"
               >
                 Reiniciar Dia
               </button>
               <button
                 type="button"
                 onClick={onReturnTitle}
-                className="ps1-wood-btn cursor-pointer px-4 py-2.5 text-base font-bold"
+                className="ps1-wood-btn cursor-pointer px-4 py-2.5 text-base font-bold text-white [text-shadow:2px_2px_0px_#000000]"
               >
-                Voltar ao Título
+                Sair ao Título
               </button>
             </div>
           </div>
@@ -99,7 +114,7 @@ export const GameModals: React.FC<GameModalsProps> = ({
           role="dialog"
           aria-modal="true"
           aria-labelledby="outcome-title"
-          className="ps1-wood-panel w-full max-w-md p-6 sm:p-7"
+          className="ps1-wood-panel font-pixel w-full max-w-lg p-6 sm:p-7"
         >
           {!isVictory && (
             <div className="mb-1 text-base font-bold uppercase tracking-wider text-white">
@@ -115,7 +130,9 @@ export const GameModals: React.FC<GameModalsProps> = ({
           </h2>
           <p className="mt-2 text-base leading-relaxed text-white">
             {isVictory
-              ? 'Você descansou na cabana até o início da tarde seguinte, pronto para uma nova jornada.'
+              ? hud.activeContractOrderId
+                ? 'Você descansou na cabana até a tarde seguinte. Seu contrato em andamento permanece salvo e aguarda o anoitecer.'
+                : 'Você descansou na cabana até o início da tarde seguinte, pronto para uma nova jornada.'
               : hud.outcome === 'oil_depleted'
               ? 'Sem óleo no lampião, a névoa noturna engoliu a trilha.'
               : 'As criaturas da mata arrastaram você para longe da estrada e sua vitalidade zerou.'}

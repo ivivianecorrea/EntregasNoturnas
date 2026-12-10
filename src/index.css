@@ -11,23 +11,32 @@
     overflow: hidden;
     background-color: #120b06;
     color: #ffffff;
-    font-family: "Pixelify Sans", "VT323", monospace;
+    font-family: "Silkscreen", "Press Start 2P", monospace;
     font-size: 16px;
-    line-height: 1.45;
-    letter-spacing: 0.03em;
+    line-height: 1.55;
+    letter-spacing: 0.05em;
+    word-spacing: 0.08em;
     font-variant-numeric: tabular-nums;
+    font-synthesis: none;
     -webkit-font-smoothing: none;
     -moz-osx-font-smoothing: grayscale;
     font-smooth: never;
     text-rendering: optimizeSpeed;
+    image-rendering: pixelated;
   }
 }
 
 .font-pixel {
-  font-family: "Pixelify Sans", "VT323", monospace;
+  font-family: "Silkscreen", "Press Start 2P", monospace;
+  letter-spacing: 0.05em;
+  word-spacing: 0.08em;
   font-variant-numeric: tabular-nums;
+  font-synthesis: none;
   -webkit-font-smoothing: none;
+  -moz-osx-font-smoothing: grayscale;
   font-smooth: never;
+  text-rendering: optimizeSpeed;
+  image-rendering: pixelated;
 }
 
 /* 1. Transparent In-Game HUD Text Only */
@@ -302,4 +311,116 @@ canvas[data-testid="game-canvas"] {
 .completed-delivery-slide {
   animation: slideCompletedDown 260ms ease-out;
 }
+
+@keyframes ps1HealFlaskDrink {
+  0% {
+    opacity: 0;
+    transform: translate3d(-12px, 34px, 0) scale(0.84) rotate(-4deg);
+  }
+  14% {
+    opacity: 1;
+    transform: translate3d(4px, 10px, 0) scale(1.0) rotate(6deg);
+  }
+  42% {
+    opacity: 1;
+    transform: translate3d(20px, -8px, 0) scale(1.12) rotate(28deg);
+  }
+  72% {
+    opacity: 1;
+    transform: translate3d(28px, -16px, 0) scale(1.18) rotate(44deg);
+  }
+  88% {
+    opacity: 0.92;
+    transform: translate3d(30px, -18px, 0) scale(1.18) rotate(46deg);
+  }
+  100% {
+    opacity: 0;
+    transform: translate3d(32px, -26px, 0) scale(1.08) rotate(52deg);
+  }
+}
+
+@keyframes ps1HealCorkPop {
+  0% {
+    opacity: 1;
+    transform: translate3d(0px, 0px, 0) rotate(0deg);
+  }
+  20% {
+    opacity: 1;
+    transform: translate3d(2px, -5px, 0) rotate(12deg);
+  }
+  50% {
+    opacity: 0;
+    transform: translate3d(6px, -11px, 0) rotate(24deg);
+  }
+  100% {
+    opacity: 0;
+    transform: translate3d(6px, -11px, 0) rotate(24deg);
+  }
+}
+
+@keyframes ps1HealSpark1 {
+  0% {
+    opacity: 0;
+    transform: translate3d(0px, 0px, 0);
+  }
+  25% {
+    opacity: 0.95;
+  }
+  100% {
+    opacity: 0;
+    transform: translate3d(14px, -36px, 0);
+  }
+}
+
+@keyframes ps1HealSpark2 {
+  0% {
+    opacity: 0;
+    transform: translate3d(0px, 0px, 0);
+  }
+  30% {
+    opacity: 0.9;
+  }
+  100% {
+    opacity: 0;
+    transform: translate3d(-12px, -42px, 0);
+  }
+}
+
+@keyframes ps1HealSpark3 {
+  0% {
+    opacity: 0;
+    transform: translate3d(0px, 0px, 0);
+  }
+  35% {
+    opacity: 0.85;
+  }
+  100% {
+    opacity: 0;
+    transform: translate3d(22px, -28px, 0);
+  }
+}
+
+.ps1-heal-flask {
+  animation: ps1HealFlaskDrink 880ms steps(22, end) forwards;
+  transform-origin: 50% 65%;
+  image-rendering: pixelated;
+}
+
+.ps1-heal-cork {
+  animation: ps1HealCorkPop 880ms steps(12, end) forwards;
+  transform-origin: 50% 50%;
+}
+
+.ps1-heal-spark-1 {
+  animation: ps1HealSpark1 780ms steps(12, end) 80ms forwards;
+}
+
+.ps1-heal-spark-2 {
+  animation: ps1HealSpark2 820ms steps(12, end) 160ms forwards;
+}
+
+.ps1-heal-spark-3 {
+  animation: ps1HealSpark3 760ms steps(12, end) 260ms forwards;
+}
+
 

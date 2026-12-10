@@ -55,6 +55,27 @@ const INGREDIENT_LIQUIDS: Record<IngredientId, LiquidPalette> = {
     bubble: '#a5eb91',
     highlight: '#e8ffd9',
   },
+  esporo_dourado: {
+    deep: '#704406',
+    mid: '#c98614',
+    swirl: '#ffca45',
+    bubble: '#ffe58f',
+    highlight: '#fffbe0',
+  },
+  lagrima_espelho: {
+    deep: '#183f66',
+    mid: '#367ab8',
+    swirl: '#7ecbff',
+    bubble: '#bce8ff',
+    highlight: '#f0fbff',
+  },
+  seiva_salgueiro: {
+    deep: '#194a36',
+    mid: '#2d825d',
+    swirl: '#64d19c',
+    bubble: '#a5f0c7',
+    highlight: '#e6fff0',
+  },
 };
 
 function getLiquidPalette(

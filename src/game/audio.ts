@@ -106,6 +106,95 @@ export function computeDragonflyFlightAudioParams(
   };
 }
 
+export interface Thunder3DAudioInput {
+  kind: 'distant' | 'near';
+  strikeX: number;
+  strikeY: number;
+  strikeZ: number;
+  listenerX: number;
+  listenerY: number;
+  listenerZ: number;
+  listenerFwdX?: number;
+  listenerFwdZ?: number;
+  outdoors: boolean;
+}
+
+export interface Thunder3DAudioParams {
+  distance: number;
+  stereoPan: number;
+  elevationRatio: number;
+  rumblePeakGain: number;
+  lowpassStartHz: number;
+  lowpassEndHz: number;
+  crackGain: number;
+  subGain: number;
+  echoDelaySec: number;
+  echoGain: number;
+  strikeSparkGain: number;
+}
+
+export function computeThunder3DAudioParams(
+  input: Thunder3DAudioInput
+): Thunder3DAudioParams {
+  const dx = input.strikeX - input.listenerX;
+  const dy = input.strikeY - input.listenerY;
+  const dz = input.strikeZ - input.listenerZ;
+  const distance = Math.max(1, Math.hypot(dx, dy, dz));
+  const shelterMult = input.outdoors ? 1.0 : 0.38;
+
+  const fwdX = input.listenerFwdX ?? 0;
+  const fwdZ = input.listenerFwdZ ?? -1;
+  const fwdLen = Math.hypot(fwdX, fwdZ) || 1;
+  const nfX = fwdX / fwdLen;
+  const nfZ = fwdZ / fwdLen;
+  // Right vector in XZ plane: (-nfZ, nfX) -> matches THREE right-handed world
+  const rightX = -nfZ;
+  const rightZ = nfX;
+  const horizLen = Math.hypot(dx, dz) || 1;
+  const stereoPan = clamp((dx * rightX + dz * rightZ) / horizLen, -1, 1);
+
+  const elevationRatio = clamp(dy / distance, -1, 1);
+
+  // Air absorption reduces high frequencies as distance increases (18m..125m)
+  const distNorm = clamp((distance - 18) / 105, 0, 1);
+  const isNear = input.kind === 'near';
+
+  const rumblePeakGain =
+    (isNear ? 0.34 - distNorm * 0.06 : 0.16 - distNorm * 0.05) * shelterMult;
+  const lowpassStartHz = isNear
+    ? (input.outdoors ? 1480 - distNorm * 420 : 420)
+    : (input.outdoors ? 340 - distNorm * 110 : 160);
+  const lowpassEndHz = isNear ? 68 : 50;
+
+  const crackGain = isNear
+    ? (0.21 - distNorm * 0.06) * shelterMult
+    : 0.022 * (1 - distNorm * 0.45) * shelterMult;
+  const subGain = isNear ? 0.22 * shelterMult : 0.048 * shelterMult;
+
+  const echoDelaySec = isNear
+    ? 0.46 + distNorm * 0.14
+    : 0.68 + distNorm * 0.24;
+  const echoGain =
+    (isNear ? 0.115 : 0.068) * shelterMult;
+  const strikeSparkGain = isNear
+    ? 0.15 * shelterMult
+    : 0.028 * shelterMult;
+
+  return {
+    distance,
+    stereoPan,
+    elevationRatio,
+    rumblePeakGain,
+    lowpassStartHz,
+    lowpassEndHz,
+    crackGain,
+    subGain,
+    echoDelaySec,
+    echoGain,
+    strikeSparkGain,
+  };
+}
+
 export class GameAudio {
   private ctx: AudioContext | null = null;
   private muted = false;
@@ -137,6 +226,14 @@ export class GameAudio {
   private flightWindPanner: StereoPannerNode | null = null;
   private flightWindGain: GainNode | null = null;
 
+  // Dynamic rain ambience nodes (light drizzle patter + heavy downpour roar)
+  private rainLightSource: AudioBufferSourceNode | null = null;
+  private rainLightFilter: BiquadFilterNode | null = null;
+  private rainLightGain: GainNode | null = null;
+  private rainHeavySource: AudioBufferSourceNode | null = null;
+  private rainHeavyFilter: BiquadFilterNode | null = null;
+  private rainHeavyGain: GainNode | null = null;
+
   private lastListenerPos = { x: 0, y: 0, z: 0 };
   private lastListenerFwd = { x: 0, y: 0, z: -1 };
 
@@ -155,6 +252,12 @@ export class GameAudio {
       }
       if (this.flightWindGain) {
         this.flightWindGain.gain.setTargetAtTime(0, now, 0.05);
+      }
+      if (this.rainLightGain) {
+        this.rainLightGain.gain.setTargetAtTime(0, now, 0.06);
+      }
+      if (this.rainHeavyGain) {
+        this.rainHeavyGain.gain.setTargetAtTime(0, now, 0.06);
       }
     }
   }
@@ -332,6 +435,52 @@ export class GameAudio {
       this.flightWindFilter = bandpass;
       this.flightWindSmoothFilter = smoothLp;
       this.flightWindGain = gain;
+    }
+
+    if (!this.rainLightGain) {
+      const lightSrc = ctx.createBufferSource();
+      lightSrc.buffer = this.createPinkNoiseBuffer(ctx, 3.0);
+      lightSrc.loop = true;
+
+      const lightFilter = ctx.createBiquadFilter();
+      lightFilter.type = 'bandpass';
+      lightFilter.frequency.value = 1850;
+      lightFilter.Q.value = 0.65;
+
+      const lightGain = ctx.createGain();
+      lightGain.gain.value = 0;
+
+      lightSrc.connect(lightFilter);
+      lightFilter.connect(lightGain);
+      lightGain.connect(ctx.destination);
+      lightSrc.start();
+
+      this.rainLightSource = lightSrc;
+      this.rainLightFilter = lightFilter;
+      this.rainLightGain = lightGain;
+    }
+
+    if (!this.rainHeavyGain) {
+      const heavySrc = ctx.createBufferSource();
+      heavySrc.buffer = this.createPinkNoiseBuffer(ctx, 3.4);
+      heavySrc.loop = true;
+
+      const heavyFilter = ctx.createBiquadFilter();
+      heavyFilter.type = 'lowpass';
+      heavyFilter.frequency.value = 720;
+      heavyFilter.Q.value = 0.55;
+
+      const heavyGain = ctx.createGain();
+      heavyGain.gain.value = 0;
+
+      heavySrc.connect(heavyFilter);
+      heavyFilter.connect(heavyGain);
+      heavyGain.connect(ctx.destination);
+      heavySrc.start();
+
+      this.rainHeavySource = heavySrc;
+      this.rainHeavyFilter = heavyFilter;
+      this.rainHeavyGain = heavyGain;
     }
   }
 
@@ -555,6 +704,358 @@ export class GameAudio {
     if (this.flightWindGain) {
       this.flightWindGain.gain.setTargetAtTime(0, now, 0.07);
     }
+    if (this.rainLightGain) {
+      this.rainLightGain.gain.setTargetAtTime(0, now, 0.08);
+    }
+    if (this.rainHeavyGain) {
+      this.rainHeavyGain.gain.setTargetAtTime(0, now, 0.08);
+    }
+  }
+
+  public updateRainAudio(rainIntensity: number, outdoors: boolean, active = true) {
+    const ctx = this.ctx;
+    if (!ctx) return;
+    if (this.muted || !active || rainIntensity <= 0.01) {
+      const now = ctx.currentTime;
+      if (this.rainLightGain) this.rainLightGain.gain.setTargetAtTime(0, now, 0.14);
+      if (this.rainHeavyGain) this.rainHeavyGain.gain.setTargetAtTime(0, now, 0.14);
+      return;
+    }
+    this.ensureFlightAndWingNodes(ctx);
+
+    const now = ctx.currentTime;
+    const r = clamp(rainIntensity, 0, 1);
+    const shelterMult = outdoors ? 1.0 : 0.24;
+
+    const lightTarget = (0.018 + Math.min(1, r * 1.4) * 0.048) * shelterMult;
+    const heavyNorm = clamp((r - 0.32) / 0.68, 0, 1);
+    const heavyTarget = heavyNorm * heavyNorm * 0.085 * shelterMult;
+
+    if (this.rainLightFilter) {
+      this.rainLightFilter.frequency.setTargetAtTime(
+        outdoors ? 1650 + r * 750 : 620,
+        now,
+        0.2
+      );
+    }
+    if (this.rainLightGain) {
+      this.rainLightGain.gain.setTargetAtTime(lightTarget, now, 0.18);
+    }
+    if (this.rainHeavyFilter) {
+      this.rainHeavyFilter.frequency.setTargetAtTime(
+        outdoors ? 540 + heavyNorm * 580 : 280,
+        now,
+        0.22
+      );
+    }
+    if (this.rainHeavyGain) {
+      this.rainHeavyGain.gain.setTargetAtTime(heavyTarget, now, 0.2);
+    }
+  }
+
+  private createSpatialOutput3D(
+    ctx: AudioContext,
+    x: number,
+    y: number,
+    z: number,
+    refDistance: number,
+    maxDistance: number,
+    rolloffFactor: number,
+    fallbackPan: number,
+    fallbackGainScale = 1
+  ): AudioNode {
+    const now = ctx.currentTime;
+    if (typeof ctx.createPanner === 'function') {
+      const panner = ctx.createPanner();
+      try {
+        panner.panningModel = 'HRTF';
+      } catch {
+        panner.panningModel = 'equalpower';
+      }
+      panner.distanceModel = 'inverse';
+      panner.refDistance = refDistance;
+      panner.maxDistance = maxDistance;
+      panner.rolloffFactor = rolloffFactor;
+      panner.coneInnerAngle = 360;
+      panner.coneOuterAngle = 360;
+      panner.coneOuterGain = 1;
+
+      if (panner.positionX) {
+        panner.positionX.setValueAtTime(x, now);
+        panner.positionY.setValueAtTime(y, now);
+        panner.positionZ.setValueAtTime(z, now);
+      } else {
+        try {
+          panner.setPosition?.(x, y, z);
+        } catch {
+          // ignore
+        }
+      }
+      panner.connect(ctx.destination);
+      return panner;
+    }
+
+    const attenGain = ctx.createGain();
+    attenGain.gain.setValueAtTime(fallbackGainScale, now);
+    if (typeof ctx.createStereoPanner === 'function') {
+      const stereo = ctx.createStereoPanner();
+      stereo.pan.setValueAtTime(clamp(fallbackPan, -1, 1), now);
+      attenGain.connect(stereo);
+      stereo.connect(ctx.destination);
+    } else {
+      attenGain.connect(ctx.destination);
+    }
+    return attenGain;
+  }
+
+  private scheduleDisconnect(node: AudioNode, delayMs: number) {
+    setTimeout(() => {
+      try {
+        node.disconnect();
+      } catch {
+        // ignore
+      }
+    }, delayMs);
+  }
+
+  /**
+   * Instantaneous 3D electric arc snap / sky ionization flash at the lightning bolt's 3D coordinates.
+   */
+  public playLightningStrike3D(
+    kind: 'distant' | 'near',
+    strikeX: number,
+    strikeY: number,
+    strikeZ: number,
+    outdoors = true
+  ) {
+    const ctx = this.ensureContext();
+    if (!ctx || this.muted) return;
+
+    const params = computeThunder3DAudioParams({
+      kind,
+      strikeX,
+      strikeY,
+      strikeZ,
+      listenerX: this.lastListenerPos.x,
+      listenerY: this.lastListenerPos.y,
+      listenerZ: this.lastListenerPos.z,
+      listenerFwdX: this.lastListenerFwd.x,
+      listenerFwdZ: this.lastListenerFwd.z,
+      outdoors,
+    });
+
+    const now = ctx.currentTime;
+    const isNear = kind === 'near';
+    const dur = isNear ? 0.24 : 0.16;
+
+    const spatialOut = this.createSpatialOutput3D(
+      ctx,
+      strikeX,
+      strikeY,
+      strikeZ,
+      isNear ? 16 : 30,
+      isNear ? 110 : 210,
+      isNear ? 0.95 : 0.62,
+      params.stereoPan
+    );
+
+    const sparkSrc = ctx.createBufferSource();
+    sparkSrc.buffer = this.createPinkNoiseBuffer(ctx, dur + 0.08);
+
+    const sparkBp = ctx.createBiquadFilter();
+    sparkBp.type = 'bandpass';
+    sparkBp.frequency.setValueAtTime(isNear ? 2550 : 1120, now);
+    sparkBp.frequency.exponentialRampToValueAtTime(isNear ? 840 : 420, now + dur);
+    sparkBp.Q.value = isNear ? 1.35 : 0.9;
+
+    const sparkGain = ctx.createGain();
+    sparkGain.gain.setValueAtTime(0.0005, now);
+    sparkGain.gain.linearRampToValueAtTime(params.strikeSparkGain, now + 0.012);
+    sparkGain.gain.exponentialRampToValueAtTime(0.0006, now + dur);
+
+    sparkSrc.connect(sparkBp);
+    sparkBp.connect(sparkGain);
+    sparkGain.connect(spatialOut);
+    sparkSrc.start(now);
+    sparkSrc.stop(now + dur + 0.03);
+
+    if (isNear) {
+      const arcOsc = ctx.createOscillator();
+      arcOsc.type = 'sawtooth';
+      arcOsc.frequency.setValueAtTime(640, now);
+      arcOsc.frequency.exponentialRampToValueAtTime(145, now + 0.11);
+
+      const arcGain = ctx.createGain();
+      arcGain.gain.setValueAtTime(params.strikeSparkGain * 0.45, now);
+      arcGain.gain.exponentialRampToValueAtTime(0.0006, now + 0.12);
+
+      arcOsc.connect(arcGain);
+      arcGain.connect(spatialOut);
+      arcOsc.start(now);
+      arcOsc.stop(now + 0.13);
+    }
+
+    this.scheduleDisconnect(spatialOut, Math.round((dur + 0.2) * 1000));
+  }
+
+  /**
+   * 3D spatialized thunderclap & rolling forest valley echo placed at the lightning bolt's world position.
+   */
+  public playThunder3D(
+    kind: 'distant' | 'near',
+    strikeX: number,
+    strikeY: number,
+    strikeZ: number,
+    outdoors = true
+  ) {
+    const ctx = this.ensureContext();
+    if (!ctx || this.muted) return;
+
+    const params = computeThunder3DAudioParams({
+      kind,
+      strikeX,
+      strikeY,
+      strikeZ,
+      listenerX: this.lastListenerPos.x,
+      listenerY: this.lastListenerPos.y,
+      listenerZ: this.lastListenerPos.z,
+      listenerFwdX: this.lastListenerFwd.x,
+      listenerFwdZ: this.lastListenerFwd.z,
+      outdoors,
+    });
+
+    const now = ctx.currentTime;
+    const isNear = kind === 'near';
+    const dur = isNear ? 3.1 + Math.random() * 0.75 : 2.8 + Math.random() * 1.1;
+
+    const spatialOut = this.createSpatialOutput3D(
+      ctx,
+      strikeX,
+      strikeY,
+      strikeZ,
+      isNear ? 22 : 44,
+      isNear ? 160 : 280,
+      isNear ? 0.85 : 0.55,
+      params.stereoPan
+    );
+
+    // Primary rolling thunder body
+    const noiseSrc = ctx.createBufferSource();
+    noiseSrc.buffer = this.createPinkNoiseBuffer(ctx, dur + 0.25);
+
+    const lowpass = ctx.createBiquadFilter();
+    lowpass.type = 'lowpass';
+    lowpass.Q.value = isNear ? 1.2 : 0.78;
+    lowpass.frequency.setValueAtTime(params.lowpassStartHz, now);
+    lowpass.frequency.exponentialRampToValueAtTime(params.lowpassEndHz, now + dur * 0.88);
+
+    const gain = ctx.createGain();
+    const peakVol = params.rumblePeakGain;
+    gain.gain.setValueAtTime(0.0008, now);
+    if (isNear) {
+      gain.gain.linearRampToValueAtTime(peakVol, now + 0.04);
+      gain.gain.linearRampToValueAtTime(peakVol * 0.54, now + 0.36);
+      gain.gain.linearRampToValueAtTime(peakVol * 0.76, now + 0.68);
+      gain.gain.exponentialRampToValueAtTime(0.0008, now + dur);
+    } else {
+      gain.gain.linearRampToValueAtTime(peakVol * 0.78, now + 0.34);
+      gain.gain.linearRampToValueAtTime(peakVol, now + 0.92);
+      gain.gain.linearRampToValueAtTime(peakVol * 0.62, now + 1.55);
+      gain.gain.exponentialRampToValueAtTime(0.0008, now + dur);
+    }
+
+    noiseSrc.connect(lowpass);
+    lowpass.connect(gain);
+    gain.connect(spatialOut);
+    noiseSrc.start(now);
+    noiseSrc.stop(now + dur + 0.05);
+
+    // Secondary 3D forest canopy / ravine echo reflected across the opposite quadrant
+    const echoStart = now + params.echoDelaySec;
+    const echoDur = dur * 0.82;
+    const dx = strikeX - this.lastListenerPos.x;
+    const dz = strikeZ - this.lastListenerPos.z;
+    const echoX = this.lastListenerPos.x - dx * 0.65 + dz * 0.45;
+    const echoY = Math.max(this.lastListenerPos.y + 4, strikeY * 0.6);
+    const echoZ = this.lastListenerPos.z - dz * 0.65 - dx * 0.45;
+    const echoSpatial = this.createSpatialOutput3D(
+      ctx,
+      echoX,
+      echoY,
+      echoZ,
+      30,
+      260,
+      0.55,
+      -params.stereoPan * 0.75
+    );
+
+    const echoSrc = ctx.createBufferSource();
+    echoSrc.buffer = this.createPinkNoiseBuffer(ctx, echoDur + 0.2);
+    const echoLp = ctx.createBiquadFilter();
+    echoLp.type = 'lowpass';
+    echoLp.frequency.setValueAtTime(outdoors ? 210 : 120, echoStart);
+    echoLp.frequency.exponentialRampToValueAtTime(46, echoStart + echoDur * 0.9);
+    echoLp.Q.value = 0.7;
+
+    const echoGain = ctx.createGain();
+    echoGain.gain.setValueAtTime(0.0005, echoStart);
+    echoGain.gain.linearRampToValueAtTime(params.echoGain, echoStart + 0.38);
+    echoGain.gain.exponentialRampToValueAtTime(0.0006, echoStart + echoDur);
+
+    echoSrc.connect(echoLp);
+    echoLp.connect(echoGain);
+    echoGain.connect(echoSpatial);
+    echoSrc.start(echoStart);
+    echoSrc.stop(echoStart + echoDur + 0.05);
+
+    // Sub-bass pressure wave (strong on near strikes, subtle atmospheric boom on distant)
+    const subOsc = ctx.createOscillator();
+    const subGain = ctx.createGain();
+    subOsc.type = 'sine';
+    subOsc.frequency.setValueAtTime(isNear ? 116 : 74, now);
+    subOsc.frequency.exponentialRampToValueAtTime(isNear ? 28 : 34, now + (isNear ? 0.62 : 0.85));
+    subGain.gain.setValueAtTime(params.subGain, now);
+    subGain.gain.exponentialRampToValueAtTime(0.0008, now + (isNear ? 0.66 : 0.92));
+    subOsc.connect(subGain);
+    subGain.connect(spatialOut);
+    subOsc.start(now);
+    subOsc.stop(now + 0.95);
+
+    // Sharp close lightning crack for near strikes
+    if (isNear) {
+      const snapSrc = ctx.createBufferSource();
+      snapSrc.buffer = this.createPinkNoiseBuffer(ctx, 0.28);
+      const snapBp = ctx.createBiquadFilter();
+      snapBp.type = 'bandpass';
+      snapBp.frequency.setValueAtTime(outdoors ? 1320 : 480, now);
+      snapBp.Q.value = 1.25;
+      const snapGain = ctx.createGain();
+      snapGain.gain.setValueAtTime(params.crackGain, now);
+      snapGain.gain.exponentialRampToValueAtTime(0.0008, now + 0.19);
+      snapSrc.connect(snapBp);
+      snapBp.connect(snapGain);
+      snapGain.connect(spatialOut);
+      snapSrc.start(now);
+      snapSrc.stop(now + 0.22);
+    }
+
+    const cleanupMs = Math.round((params.echoDelaySec + echoDur + 0.4) * 1000);
+    this.scheduleDisconnect(spatialOut, cleanupMs);
+    this.scheduleDisconnect(echoSpatial, cleanupMs);
+  }
+
+  public playThunder(kind: 'distant' | 'near', pan = 0, outdoors = true) {
+    const dist = kind === 'near' ? 24 : 85;
+    const clampedPan = clamp(pan, -1, 1);
+    const rightX = -this.lastListenerFwd.z;
+    const rightZ = this.lastListenerFwd.x;
+    const fwdWeight = Math.sqrt(Math.max(0, 1 - clampedPan * clampedPan));
+    const dirX = this.lastListenerFwd.x * fwdWeight + rightX * clampedPan;
+    const dirZ = this.lastListenerFwd.z * fwdWeight + rightZ * clampedPan;
+    const strikeX = this.lastListenerPos.x + dirX * dist;
+    const strikeY = this.lastListenerPos.y + (kind === 'near' ? 14 : 24);
+    const strikeZ = this.lastListenerPos.z + dirZ * dist;
+    this.playThunder3D(kind, strikeX, strikeY, strikeZ, outdoors);
   }
 
   private playBranchCreak() {
@@ -653,6 +1154,57 @@ export class GameAudio {
 
   public playLanternSwitch(isBright: boolean) {
     this.playTone(isBright ? 520 : 280, 0.08, 'triangle', 0.06);
+  }
+
+  public playHealPotionDrink() {
+    const ctx = this.ensureContext();
+    if (!ctx || this.muted) return;
+    const now = ctx.currentTime;
+
+    // 1. Crisp rustic glass clink + cork pop
+    const clinkOsc = ctx.createOscillator();
+    const clinkGain = ctx.createGain();
+    clinkOsc.type = 'triangle';
+    clinkOsc.frequency.setValueAtTime(1240, now);
+    clinkOsc.frequency.exponentialRampToValueAtTime(1680, now + 0.055);
+    clinkGain.gain.setValueAtTime(0.055, now);
+    clinkGain.gain.exponentialRampToValueAtTime(0.001, now + 0.1);
+    clinkOsc.connect(clinkGain);
+    clinkGain.connect(ctx.destination);
+    clinkOsc.start(now);
+    clinkOsc.stop(now + 0.11);
+
+    const corkOsc = ctx.createOscillator();
+    const corkGain = ctx.createGain();
+    corkOsc.type = 'sine';
+    corkOsc.frequency.setValueAtTime(220, now + 0.08);
+    corkOsc.frequency.exponentialRampToValueAtTime(460, now + 0.13);
+    corkGain.gain.setValueAtTime(0.065, now + 0.08);
+    corkGain.gain.exponentialRampToValueAtTime(0.001, now + 0.15);
+    corkOsc.connect(corkGain);
+    corkGain.connect(ctx.destination);
+    corkOsc.start(now + 0.08);
+    corkOsc.stop(now + 0.16);
+
+    // 2. Three gentle liquid gulps timed with the bottle tilt
+    const gulpTimes = [0.22, 0.42, 0.62];
+    gulpTimes.forEach((offset, idx) => {
+      const start = now + offset;
+      const gulpOsc = ctx.createOscillator();
+      const gulpGain = ctx.createGain();
+      gulpOsc.type = 'sine';
+      const baseFreq = 240 + idx * 32;
+      gulpOsc.frequency.setValueAtTime(baseFreq, start);
+      gulpOsc.frequency.exponentialRampToValueAtTime(baseFreq * 0.62, start + 0.06);
+      gulpOsc.frequency.exponentialRampToValueAtTime(baseFreq * 1.24, start + 0.12);
+      gulpGain.gain.setValueAtTime(0.001, start);
+      gulpGain.gain.linearRampToValueAtTime(0.07, start + 0.025);
+      gulpGain.gain.exponentialRampToValueAtTime(0.001, start + 0.13);
+      gulpOsc.connect(gulpGain);
+      gulpGain.connect(ctx.destination);
+      gulpOsc.start(start);
+      gulpOsc.stop(start + 0.14);
+    });
   }
 
   public playFairyScreech() {
@@ -778,6 +1330,20 @@ export class GameAudio {
     this.flightWindPanner = null;
     this.stopAndDisconnect(this.flightWindGain);
     this.flightWindGain = null;
+
+    this.stopAndDisconnect(this.rainLightSource);
+    this.rainLightSource = null;
+    this.stopAndDisconnect(this.rainLightFilter);
+    this.rainLightFilter = null;
+    this.stopAndDisconnect(this.rainLightGain);
+    this.rainLightGain = null;
+
+    this.stopAndDisconnect(this.rainHeavySource);
+    this.rainHeavySource = null;
+    this.stopAndDisconnect(this.rainHeavyFilter);
+    this.rainHeavyFilter = null;
+    this.stopAndDisconnect(this.rainHeavyGain);
+    this.rainHeavyGain = null;
 
     if (this.ctx) {
       void this.ctx.close().catch(() => {});

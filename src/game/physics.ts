@@ -11,7 +11,11 @@ export const WORLD_RADIUS = 560;
 export const PLAYER_RADIUS = 0.45;
 export const PLAYER_EYE_HEIGHT = 1.68;
 export const WALK_SPEED = 5.4;
+export const EXHAUSTED_WALK_SPEED = 3.5;
 export const SPRINT_SPEED = 8.6;
+export const STAMINA_SPRINT_DRAIN_PER_SEC = 100 / 12;
+export const STAMINA_REGEN_PER_SEC = 100 / 5;
+export const STAMINA_RECOVERY_THRESHOLD = 22;
 export const JUMP_VELOCITY = 6.8;
 export const GRAVITY = 18.5;
 export const COYOTE_TIME = 0.11;
@@ -54,6 +58,7 @@ export interface PlayerBodyState {
   jumpBufferTimer: number;
   walkDistance: number;
   isMounted: boolean;
+  staminaExhausted?: boolean;
 }
 
 export interface MoveInput {
@@ -150,6 +155,8 @@ export function createStaticColliders(): AabbCollider[] {
     { minX: 1.35, maxX: 3.7, minZ: 3.2, maxZ: 3.7, maxY: 4.0 },
     // Interior workbench (left-back)
     { minX: -3.1, maxX: -1.5, minZ: -2.9, maxZ: -1.7, maxY: 1.2 },
+    // Interior potion shelf (left wall between cauldron and bed)
+    { minX: -3.25, maxX: -2.6, minZ: -1.35, maxZ: 0.05, maxY: 2.25 },
     // Interior oil tank (right-back)
     { minX: 1.7, maxX: 3.1, minZ: -2.9, maxZ: -1.7, maxY: 1.4 },
     // Interior bed (left-front corner)
@@ -357,23 +364,47 @@ export function stepPlayerMovement(
     }
     body.grounded = false;
     body.walkDistance += Math.hypot(body.vx, body.vz) * clampedDt;
-    return { stamina, jumped: false, landed: false };
+    // Dragonfly flight never consumes player stamina; allow calm recovery while flying
+    const flightStamina = Math.min(100, stamina + STAMINA_REGEN_PER_SEC * clampedDt);
+    if (body.staminaExhausted && flightStamina >= STAMINA_RECOVERY_THRESHOLD) {
+      body.staminaExhausted = false;
+    }
+    return { stamina: flightStamina, jumped: false, landed: false };
   }
 
   // On-foot FPP physics
   const wantsMove = Math.abs(input.forward) > 0.01 || Math.abs(input.strafe) > 0.01;
   const boostActive = Boolean(input.sprintBoostActive);
-  const canSprint = (input.sprint || boostActive) && wantsMove && (stamina > 4 || boostActive);
-  const speed = canSprint ? SPRINT_SPEED * (boostActive ? 1.38 : 1) : WALK_SPEED;
+  let exhausted = Boolean(body.staminaExhausted) && !boostActive;
+  if (stamina <= 0 && !boostActive) {
+    exhausted = true;
+  }
+
+  const canSprint =
+    (input.sprint || boostActive) && wantsMove && !exhausted && (stamina > 0 || boostActive);
+  const speed = canSprint
+    ? SPRINT_SPEED * (boostActive ? 1.38 : 1)
+    : exhausted
+    ? EXHAUSTED_WALK_SPEED
+    : WALK_SPEED;
 
   let nextStamina = stamina;
   if (boostActive) {
     nextStamina = 100;
+    exhausted = false;
   } else if (canSprint) {
-    nextStamina = Math.max(0, stamina - 22 * clampedDt);
+    nextStamina = Math.max(0, stamina - STAMINA_SPRINT_DRAIN_PER_SEC * clampedDt);
+    if (nextStamina <= 0) {
+      nextStamina = 0;
+      exhausted = true;
+    }
   } else {
-    nextStamina = Math.min(100, stamina + 16 * clampedDt);
+    nextStamina = Math.min(100, stamina + STAMINA_REGEN_PER_SEC * clampedDt);
+    if (exhausted && nextStamina >= STAMINA_RECOVERY_THRESHOLD) {
+      exhausted = false;
+    }
   }
+  body.staminaExhausted = exhausted;
 
   const sinYaw = Math.sin(body.yaw);
   const cosYaw = Math.cos(body.yaw);

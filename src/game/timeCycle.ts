@@ -21,6 +21,7 @@ export interface AtmosphereState {
 
 export const START_HOUR = 13.5; // 13:30 - Inicio da Tarde
 export const DUSK_HOUR = 17.5; // 17:30 - Anoitecer
+export const REST_TO_DUSK_HOUR = 17.75; // 17:45 - Horário após descansar do dia para o anoitecer
 export const NIGHT_HOUR = 19.5; // 19:30 - Noite
 export const DAWN_HOUR = 3.0; // 03:00 - Madrugada
 export const DAY_HOURS = 24;
@@ -35,6 +36,7 @@ export function normalizeHour(hour: number): number {
 
 export function getTimePhase(hourFloat: number): TimePhase {
   const h = normalizeHour(hourFloat);
+  if (h >= 5.5 && h < 12.0) return 'Manhã';
   if (h >= 12.0 && h < 17.5) return 'Tarde';
   if (h >= 17.5 && h < 19.5) return 'Anoitecer';
   if (h >= 19.5 || h < 3.0) return 'Noite';
@@ -48,15 +50,35 @@ export function formatClock(hourFloat: number): string {
   return `${String(wholeHours).padStart(2, '0')}:${String(minutes).padStart(2, '0')}`;
 }
 
-export function isDragonflyFlightWindow(hourFloat: number): boolean {
+export function isNightPeriod(hourFloat: number): boolean {
   const phase = getTimePhase(hourFloat);
   return phase === 'Anoitecer' || phase === 'Noite' || phase === 'Madrugada';
+}
+
+export function isDragonflyFlightWindow(hourFloat: number): boolean {
+  return isNightPeriod(hourFloat);
 }
 
 export function canPlayerSleep(hourFloat: number): boolean {
   const h = normalizeHour(hourFloat);
   // Late night or early morning (22:00 through 08:00)
   return h >= 22.0 || h < 8.0;
+}
+
+export function computeBedTransition(hourFloat: number): {
+  kind: 'to_night' | 'to_next_day';
+  nextHourFloat: number;
+} {
+  if (!isNightPeriod(hourFloat)) {
+    return {
+      kind: 'to_night',
+      nextHourFloat: REST_TO_DUSK_HOUR,
+    };
+  }
+  return {
+    kind: 'to_next_day',
+    nextHourFloat: START_HOUR,
+  };
 }
 
 function lerpColorHex(hexA: number, hexB: number, t: number): number {

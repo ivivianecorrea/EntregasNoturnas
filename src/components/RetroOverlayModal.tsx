@@ -1,5 +1,6 @@
 import React from 'react';
 import { getPackedBoxLabel, POTION_NAMES } from '../game/alchemy';
+import { isNightPeriod } from '../game/timeCycle';
 import { computeDeliveryReward } from '../game/townCatalog';
 import type { HudSnapshot, PotionId } from '../game/types';
 import { ParchmentScrollFrame } from './ParchmentScrollFrame';
@@ -33,6 +34,8 @@ export const RetroOverlayModal: React.FC<RetroOverlayModalProps> = ({
     : null;
   const openOrders = hud.deliveries.filter((d) => !d.delivered);
   const completedOrders = hud.deliveries.filter((d) => d.delivered);
+
+  const isNight = isNightPeriod(hud.hourFloat);
 
   // 1. LISTA DE ENTREGAS — Pergaminho vertical desenrolado em pixel art (fundo externo transparente)
   if (hud.activeOverlay === 'list') {
@@ -95,7 +98,9 @@ export const RetroOverlayModal: React.FC<RetroOverlayModalProps> = ({
               </div>
 
               <div className="mt-4 border-t border-[#5c3a1d]/40 pt-3 text-base font-bold text-[#1f1208]">
-                {activePacked > 0
+                {!isNight
+                  ? 'Aguardando o anoitecer para concluir a entrega nas cidades.'
+                  : activePacked > 0
                   ? `Encomenda lacrada: ${getPackedBoxLabel(activeOrder.townName)} (${activePacked}x)`
                   : activeLoose > 0
                   ? `Poção preparada (${activeLoose}x) — embale na Bancada da cabana`
@@ -108,7 +113,9 @@ export const RetroOverlayModal: React.FC<RetroOverlayModalProps> = ({
                 Nenhum pedido selecionado no momento.
               </p>
               <p className="mt-2 text-base text-[#1f1208]">
-                {openOrders.length > 0
+                {!isNight
+                  ? 'Nenhum pedido disponível durante o dia. Volte ao anoitecer.'
+                  : openOrders.length > 0
                   ? 'Consulte o Mural de Pedidos na cabana para aceitar um contrato.'
                   : 'Todas as entregas deste dia foram carimbadas. Descanse na cabana.'}
               </p>

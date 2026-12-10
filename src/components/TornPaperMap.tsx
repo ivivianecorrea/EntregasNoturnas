@@ -1,15 +1,13 @@
-import React, { useEffect, useRef } from 'react';
+import React, { useEffect, useMemo, useRef } from 'react';
 import { TOWN_A, TOWN_B, TOWN_C } from '../game/alchemy';
 import {
   CABIN_POS,
-  MIRROR_PUDDLES,
   NARROW_BRIDGES,
   PIER_POS,
-  ROUTE_CROSSROADS,
   TOWN_ROUTES,
   TRUNK_PATH,
 } from '../game/routes';
-import type { FaunaSpecies, HudSnapshot, TownId } from '../game/types';
+import type { FaunaMapMarker, FaunaSpecies, HudSnapshot, TownId } from '../game/types';
 
 interface TornPaperMapProps {
   hud: HudSnapshot;
@@ -25,6 +23,23 @@ const TOWN_DISPLAY_NAMES: Record<TownId, string> = {
   mirror_bridge: "Ponte do Espelho d'Água",
   willow_root: 'Raiz Oca do Salgueiro',
 };
+
+// Fixed, road-free, label-free habitat coordinates (strictly 1 icon per species/habitat zone)
+const HABITAT_ZONES: Array<{
+  species: FaunaSpecies;
+  habitatName: string;
+  wx: number;
+  wz: number;
+}> = [
+  { species: 'frog', habitatName: 'Lago e Riachos', wx: 40, wz: 22 },
+  { species: 'rabbit', habitatName: 'Clareira Noroeste', wx: -118, wz: 14 },
+  { species: 'fox', habitatName: 'Mata Oeste', wx: -262, wz: 95 },
+  { species: 'deer', habitatName: 'Campos Leste', wx: 242, wz: 34 },
+  { species: 'squirrel', habitatName: 'Pinhal Nordeste', wx: 122, wz: 210 },
+  { species: 'owl', habitatName: 'Copas Centrais', wx: -132, wz: 246 },
+  { species: 'boar', habitatName: 'Mata Profunda Sul', wx: -148, wz: 386 },
+  { species: 'beetle', habitatName: 'Bosque Musgoso Sudeste', wx: 156, wz: 374 },
+];
 
 function toMapCoords(wx: number, wz: number): { px: number; py: number } {
   return {
@@ -96,31 +111,31 @@ function drawTornMapCanvas(
     ctx.fillRect(x, y, w, h);
   };
 
-  // 1. Irregularly torn edges on all 4 sides + lighter frayed inner paper lip + crumpled/aged beige-sepia texture
+  // 1. Clean, smooth aged-beige torn paper sheet (torn outer borders + single light center fold crease, zero dark blotches/scribbles)
   const topEdges = new Int16Array(CANVAS_W);
   const botEdges = new Int16Array(CANVAS_W);
   const leftEdges = new Int16Array(CANVAS_H);
   const rightEdges = new Int16Array(CANVAS_H);
 
   for (let x = 0; x < CANVAS_W; x++) {
-    const cornerDip = Math.max(0, 14 - Math.min(x, CANVAS_W - 1 - x)) * 0.25;
+    const cornerDip = Math.max(0, 12 - Math.min(x, CANVAS_W - 1 - x)) * 0.22;
     const jagT =
-      Math.round(Math.sin(x * 0.085) * 1.8 + Math.cos(x * 0.23) * 1.1) +
-      (hash2d(x, 11) < 0.22 ? 2 : hash2d(x, 12) < 0.22 ? 1 : 0);
+      Math.round(Math.sin(x * 0.085) * 1.6 + Math.cos(x * 0.22) * 0.9) +
+      (hash2d(x, 11) < 0.18 ? 1 : 0);
     const jagB =
-      Math.round(Math.cos(x * 0.09 + 0.8) * 1.8 + Math.sin(x * 0.24) * 1.1) +
-      (hash2d(x, 21) < 0.22 ? 2 : hash2d(x, 22) < 0.22 ? 1 : 0);
+      Math.round(Math.cos(x * 0.09 + 0.8) * 1.6 + Math.sin(x * 0.23) * 0.9) +
+      (hash2d(x, 21) < 0.18 ? 1 : 0);
     topEdges[x] = Math.round(5 + cornerDip + Math.max(0, jagT));
     botEdges[x] = Math.round(CANVAS_H - 6 - cornerDip - Math.max(0, jagB));
   }
 
   for (let y = 0; y < CANVAS_H; y++) {
     const jagL =
-      Math.round(Math.sin(y * 0.095 + 0.4) * 1.8 + Math.cos(y * 0.25) * 1.2) +
-      (hash2d(31, y) < 0.22 ? 2 : hash2d(32, y) < 0.22 ? 1 : 0);
+      Math.round(Math.sin(y * 0.09 + 0.4) * 1.6 + Math.cos(y * 0.24) * 0.9) +
+      (hash2d(31, y) < 0.18 ? 1 : 0);
     const jagR =
-      Math.round(Math.cos(y * 0.09 + 1.5) * 1.8 + Math.sin(y * 0.22) * 1.2) +
-      (hash2d(41, y) < 0.22 ? 2 : hash2d(42, y) < 0.22 ? 1 : 0);
+      Math.round(Math.cos(y * 0.085 + 1.5) * 1.6 + Math.sin(y * 0.21) * 0.9) +
+      (hash2d(41, y) < 0.18 ? 1 : 0);
     leftEdges[y] = Math.round(5 + Math.max(0, jagL));
     rightEdges[y] = Math.round(CANVAS_W - 6 - Math.max(0, jagR));
   }
@@ -136,107 +151,78 @@ function drawTornMapCanvas(
       const dEdge = Math.min(x - edgeL, edgeR - x, y - edgeT, edgeB - y);
 
       if (dEdge === 0) {
-        px(x, y, 1, 1, '#4a2d15');
+        px(x, y, 1, 1, '#5a3a1e');
         continue;
       }
       if (dEdge === 1) {
-        // Lighter frayed torn-fiber inner lip
-        px(x, y, 1, 1, hash2d(x, y) < 0.4 ? '#f6ebd0' : '#ead4a4');
+        px(x, y, 1, 1, '#f7ecd1');
         continue;
       }
       if (dEdge === 2) {
-        px(x, y, 1, 1, hash2d(x, y) < 0.3 ? '#f4e6c4' : '#d5b374');
+        px(x, y, 1, 1, '#e6cf9b');
         continue;
       }
 
-      // Crumpled/aged yellowish-beige & sepia wash + fold creases + age blotches
-      const crumple =
-        Math.sin(x * 0.07 + Math.cos(y * 0.06) * 2.1) +
-        Math.cos(y * 0.075 - Math.sin(x * 0.055) * 1.9);
-      const stain =
-        Math.sin((x - 75) * 0.045) * Math.cos((y - 60) * 0.05) +
-        Math.sin((x - 210) * 0.05) * Math.sin((y - 180) * 0.045);
-
-      let col = '#ead49b';
-      if (crumple > 0.72) col = '#f2e2b6';
-      else if (crumple < -0.78) col = '#d8b774';
-      else if (crumple < -0.25) col = '#e2c588';
-
-      if (stain > 0.58) col = '#cfb070';
-      if (dEdge <= 5) col = '#d8b97c';
-
-      // Soft fold creases across the loose sheet (vertical center + horizontal + diagonal corner fold)
-      const vFoldDist = Math.abs(x - 149 + Math.sin(y * 0.04) * 1.5);
-      const hFoldDist = Math.abs(y - 126 + Math.cos(x * 0.035) * 1.5);
-      const diagFoldDist = Math.abs(x - y * 1.18 - 115);
-
-      if (vFoldDist < 1.1 || hFoldDist < 1.1 || diagFoldDist < 1.0) {
-        col = '#c59d5b';
-      } else if (
-        (vFoldDist >= 1.1 && vFoldDist < 2.2) ||
-        (hFoldDist >= 1.1 && hFoldDist < 2.2)
-      ) {
-        col = '#f4e6c1';
+      // Uniform, gentle aged beige paper with subtle edge shading and 1 faint center fold crease
+      let col = '#f1e3be';
+      if (dEdge <= 5) {
+        col = '#e7d2a1';
       }
 
-      const speck = hash2d(x, y);
-      if (speck < 0.018) col = '#c29c5e';
-      else if (speck > 0.985) col = '#f5e8c6';
+      const vFoldDist = Math.abs(x - 150);
+      if (vFoldDist < 1) {
+        col = '#e3cc98';
+      } else if (vFoldDist === 1) {
+        col = '#f5ead0';
+      }
 
       px(x, y, 1, 1, col);
     }
   }
 
-  // Subtle hand-inked border tick frame slightly inside the torn edges
-  drawPixelLine(ctx, 13, 38, CANVAS_W - 14, 38, 'rgba(43, 24, 10, 0.35)', 1, true);
-  drawPixelLine(ctx, 13, CANVAS_H - 22, CANVAS_W - 14, CANVAS_H - 22, 'rgba(43, 24, 10, 0.35)', 1, true);
+  // Subtle clean top & bottom divider lines inside paper margins
+  drawPixelLine(ctx, 16, 37, CANVAS_W - 17, 37, '#b99b66', 1);
+  drawPixelLine(ctx, 16, CANVAS_H - 21, CANVAS_W - 17, CANVAS_H - 21, '#b99b66', 1);
 
-  // 2. Hand-drawn streams/rivers crossing beneath the 6 bridges (dark brown ink banks + pale water wash)
+  // 2. Soft clean streams beneath bridges & small Cabin pond (no clutter dots on roads)
   for (const b of NARROW_BRIDGES) {
-    const bp = toMapCoords(b.x, b.z);
-    // Stream runs perpendicular to bridge yaw
     const sx = Math.cos(b.yaw);
     const sz = -Math.sin(b.yaw);
     const pts: Array<{ x: number; y: number }> = [];
-    for (let s = -22; s <= 22; s += 4) {
-      const wave = Math.sin(s * 0.25 + b.x * 0.1) * 2.5;
+    for (let s = -16; s <= 16; s += 4) {
+      const wave = Math.sin(s * 0.25 + b.x * 0.1) * 1.8;
       const wx = b.x + sx * s - Math.sin(b.yaw) * wave;
       const wz = b.z + sz * s + Math.cos(b.yaw) * wave;
       const mp = toMapCoords(wx, wz);
       pts.push({ x: mp.px, y: mp.py });
     }
     for (let i = 0; i < pts.length - 1; i++) {
-      drawPixelLine(ctx, pts[i].x, pts[i].y, pts[i + 1].x, pts[i + 1].y, '#8fa399', 3);
-      drawPixelLine(ctx, pts[i].x - 1, pts[i].y - 1, pts[i + 1].x - 1, pts[i + 1].y - 1, '#2b180a', 1);
-      drawPixelLine(ctx, pts[i].x + 1, pts[i].y + 1, pts[i + 1].x + 1, pts[i + 1].y + 1, '#2b180a', 1);
+      drawPixelLine(ctx, pts[i].x, pts[i].y, pts[i + 1].x, pts[i + 1].y, '#9cb6ba', 2);
     }
   }
 
-  // Cabin Misty Pond & Mirror Puddles water washes so wetland frog habitats read clearly on map
-  const pondCenter = toMapCoords(PIER_POS.x, PIER_POS.z + 6.5);
-  px(pondCenter.px - 3, pondCenter.py - 2, 7, 5, '#2b180a');
-  px(pondCenter.px - 2, pondCenter.py - 1, 5, 3, '#8fa399');
-  for (const puddle of MIRROR_PUDDLES) {
-    const pp = toMapCoords(puddle.x, puddle.z);
-    px(pp.px - 1, pp.py - 1, 3, 3, '#2b180a');
-    px(pp.px, pp.py, 1, 1, '#8fa399');
-  }
+  const pondCenter = toMapCoords(PIER_POS.x + 12, PIER_POS.z + 6);
+  px(pondCenter.px - 4, pondCenter.py - 2, 9, 4, '#9cb6ba');
+  px(pondCenter.px - 3, pondCenter.py - 3, 7, 6, '#9cb6ba');
 
-  // 3. Hand-drawn dirt roads in dark brown ink (#2b180a)
-  const drawRoad = (pts: Array<{ x: number; z: number }>) => {
+  // 3. Crisp continuous roads connecting Cabin -> 3 Towns (zero dots/specks on top)
+  const drawCleanRoad = (pts: Array<{ x: number; z: number }>) => {
     for (let i = 0; i < pts.length - 1; i++) {
       const a = toMapCoords(pts[i].x, pts[i].z);
       const b = toMapCoords(pts[i + 1].x, pts[i + 1].z);
-      drawPixelLine(ctx, a.px, a.py, b.px, b.py, '#b88f52', 3);
-      drawPixelLine(ctx, a.px, a.py, b.px, b.py, '#2b180a', 1);
+      drawPixelLine(ctx, a.px, a.py, b.px, b.py, '#d8b779', 3);
+    }
+    for (let i = 0; i < pts.length - 1; i++) {
+      const a = toMapCoords(pts[i].x, pts[i].z);
+      const b = toMapCoords(pts[i + 1].x, pts[i + 1].z);
+      drawPixelLine(ctx, a.px, a.py, b.px, b.py, '#3b210e', 1);
     }
   };
-  drawRoad(TRUNK_PATH);
-  drawRoad(TOWN_ROUTES.mushroom_skylight);
-  drawRoad(TOWN_ROUTES.mirror_bridge);
-  drawRoad(TOWN_ROUTES.willow_root);
+  drawCleanRoad(TRUNK_PATH);
+  drawCleanRoad(TOWN_ROUTES.mushroom_skylight);
+  drawCleanRoad(TOWN_ROUTES.mirror_bridge);
+  drawCleanRoad(TOWN_ROUTES.willow_root);
 
-  // Safe shortcuts if purchased
   const cab = toMapCoords(CABIN_POS.x, CABIN_POS.z);
   const pier = toMapCoords(PIER_POS.x, PIER_POS.z);
   const tA = toMapCoords(TOWN_A.x, TOWN_A.z);
@@ -244,94 +230,52 @@ function drawTornMapCanvas(
   const tC = toMapCoords(TOWN_C.x, TOWN_C.z);
 
   if (shortcutsUnlocked) {
-    drawPixelLine(ctx, pier.px, pier.py, tA.px, tA.py, '#23593f', 1, true);
-    drawPixelLine(ctx, pier.px, pier.py, tB.px, tB.py, '#23593f', 1, true);
-    drawPixelLine(ctx, tA.px, tA.py, tC.px, tC.py, '#23593f', 1, true);
-    drawPixelLine(ctx, tC.px, tC.py, tB.px, tB.py, '#23593f', 1, true);
+    drawPixelLine(ctx, pier.px, pier.py, tA.px, tA.py, '#286649', 1, true);
+    drawPixelLine(ctx, pier.px, pier.py, tB.px, tB.py, '#286649', 1, true);
+    drawPixelLine(ctx, tA.px, tA.py, tC.px, tC.py, '#286649', 1, true);
+    drawPixelLine(ctx, tC.px, tC.py, tB.px, tB.py, '#286649', 1, true);
   }
 
-  // Crossroads faint ink rings
-  for (const cr of ROUTE_CROSSROADS) {
-    const cpt = toMapCoords(cr.x, cr.z);
-    for (let a = 0; a < 12; a++) {
-      const ang = (a / 12) * Math.PI * 2;
-      px(
-        Math.round(cpt.px + Math.cos(ang) * 4),
-        Math.round(cpt.py + Math.sin(ang) * 4),
-        1,
-        1,
-        '#4a2d15'
-      );
-    }
-  }
-
-  // 4. Bridges across streams (wooden deck + dark ink rails)
-  for (const b of NARROW_BRIDGES) {
-    const bp = toMapCoords(b.x, b.z);
-    px(bp.px - 3, bp.py - 2, 6, 4, '#2b180a');
-    px(bp.px - 2, bp.py - 1, 4, 2, '#ecd8a8');
-  }
-
-  // 5. Hand-drawn miniature forest tree sketches in dark ink (#2b180a)
-  const drawSketchTree = (tx: number, ty: number, kind: number) => {
+  // 4. Only 5 small discrete decorative trees in empty corners (well away from trails & labels)
+  const drawDiscreteTree = (tx: number, ty: number, kind: number) => {
+    const treeCol = '#6e5233';
     if (kind % 2 === 0) {
-      // Pine sketch
-      px(tx, ty - 5, 1, 1, '#2b180a');
-      px(tx - 1, ty - 4, 3, 1, '#2b180a');
-      px(tx - 2, ty - 3, 5, 1, '#2b180a');
-      px(tx - 1, ty - 2, 3, 1, '#2b180a');
-      px(tx - 3, ty - 1, 7, 1, '#2b180a');
-      px(tx, ty, 1, 2, '#2b180a');
+      px(tx, ty - 4, 1, 1, treeCol);
+      px(tx - 1, ty - 3, 3, 1, treeCol);
+      px(tx - 2, ty - 2, 5, 1, treeCol);
+      px(tx, ty - 1, 1, 2, treeCol);
     } else {
-      // Rounded woodland tree sketch
-      px(tx - 1, ty - 4, 3, 1, '#2b180a');
-      px(tx - 2, ty - 3, 1, 2, '#2b180a');
-      px(tx + 2, ty - 3, 1, 2, '#2b180a');
-      px(tx - 1, ty - 1, 3, 1, '#2b180a');
-      px(tx, ty, 1, 2, '#2b180a');
+      px(tx - 1, ty - 3, 3, 1, treeCol);
+      px(tx - 2, ty - 2, 5, 1, treeCol);
+      px(tx - 1, ty - 1, 3, 1, treeCol);
+      px(tx, ty, 1, 1, treeCol);
     }
   };
-
-  const treeCoords: Array<[number, number]> = [
-    [28, 62], [44, 52], [35, 86], [24, 114], [52, 128], [28, 146], [42, 182],
-    [68, 198], [94, 178], [108, 142], [102, 102], [116, 62], [184, 58], [198, 92],
-    [190, 144], [218, 134], [248, 86], [268, 64], [264, 118], [266, 178], [228, 192],
-    [182, 196], [112, 196], [84, 152], [134, 158], [164, 150], [202, 74], [88, 72],
-    [60, 168], [242, 156],
+  const cornerTrees: Array<[number, number]> = [
+    [32, 60],
+    [216, 52],
+    [34, 200],
+    [262, 198],
+    [268, 114],
   ];
-  treeCoords.forEach(([tx, ty], i) => drawSketchTree(tx, ty, i));
+  cornerTrees.forEach(([tx, ty], i) => drawDiscreteTree(tx, ty, i));
 
-  // 6. Simple hand-inked Compass Rose in the top-right corner
-  const rx = CANVAS_W - 34;
-  const ry = 66;
-  drawPixelLine(ctx, rx, ry - 12, rx, ry + 12, '#2b180a', 1);
-  drawPixelLine(ctx, rx - 12, ry, rx + 12, ry, '#2b180a', 1);
-  drawPixelLine(ctx, rx - 6, ry - 6, rx + 6, ry + 6, '#5c391b', 1);
-  drawPixelLine(ctx, rx - 6, ry + 6, rx + 6, ry - 6, '#5c391b', 1);
-  // North arrow head
-  px(rx - 1, ry - 11, 3, 2, '#2b180a');
-  px(rx - 2, ry - 9, 5, 1, '#2b180a');
-  // Small circle ring
-  for (let i = 0; i < 16; i++) {
-    const ang = (i / 16) * Math.PI * 2;
-    px(
-      Math.round(rx + Math.cos(ang) * 8),
-      Math.round(ry + Math.sin(ang) * 8),
-      1,
-      1,
-      '#2b180a'
-    );
-  }
+  // 5. Clean minimal Compass Rose in top-right corner
+  const rx = CANVAS_W - 30;
+  const ry = 63;
+  drawPixelLine(ctx, rx, ry - 10, rx, ry + 10, '#3b210e', 1);
+  drawPixelLine(ctx, rx - 10, ry, rx + 10, ry, '#3b210e', 1);
+  px(rx - 1, ry - 9, 3, 2, '#3b210e');
+  px(rx - 2, ry - 7, 5, 1, '#3b210e');
 
-  // 7. Cabin pixelated cottage icon
-  px(cab.px - 4, cab.py - 3, 9, 6, '#2b180a');
-  px(cab.px - 5, cab.py - 3, 11, 1, '#2b180a');
-  px(cab.px - 3, cab.py - 5, 7, 2, '#4a2d15');
-  px(cab.px - 1, cab.py - 6, 3, 1, '#4a2d15');
-  px(cab.px - 2, cab.py - 1, 5, 3, '#c89b5a');
-  px(cab.px - 1, cab.py, 2, 2, '#ffe082');
+  // 6. Distinct Cabin cottage icon (warm brown roof & gold walls)
+  px(cab.px - 5, cab.py - 3, 11, 7, '#2b180a');
+  px(cab.px - 4, cab.py - 5, 9, 2, '#5c2f16');
+  px(cab.px - 2, cab.py - 6, 5, 1, '#5c2f16');
+  px(cab.px - 3, cab.py - 2, 7, 5, '#d6a456');
+  px(cab.px - 1, cab.py, 2, 3, '#4a2610');
 
-  // 8. 3 Town Pixel Icons + Dark Red Hand-Drawn Circle/X for Active Contract Town
+  // 7. 3 Town Icons + Clear Crimson Ring/X for Active Contract
   const towns: Array<{ id: TownId; pt: { px: number; py: number } }> = [
     { id: 'mushroom_skylight', pt: tA },
     { id: 'mirror_bridge', pt: tB },
@@ -342,35 +286,32 @@ function drawTornMapCanvas(
     const { px: tx, py: ty } = t.pt;
     const isContract = activeTownId === t.id;
 
-    // Pixelated town gatehouse/lantern marker
     px(tx - 4, ty - 4, 9, 8, '#2b180a');
-    px(tx - 3, ty - 3, 7, 6, '#f2dfaf');
-    px(tx - 1, ty - 1, 3, 3, isContract ? '#8c1712' : '#4a2d15');
+    px(tx - 3, ty - 3, 7, 6, '#f7ebd0');
+    px(tx - 1, ty - 1, 3, 3, isContract ? '#9e1914' : '#59371b');
 
     if (isContract) {
-      // Hand-drawn rough dark crimson circle + 'X' mark
-      const red = '#8a140f';
-      for (let i = 0; i < 24; i++) {
-        const ang = (i / 24) * Math.PI * 2;
-        const wobble = (i % 3 === 0 ? 1 : 0) * 0.8;
-        const cx = Math.round(tx + Math.cos(ang) * (9 + wobble));
-        const cy = Math.round(ty + Math.sin(ang) * (9 - wobble * 0.5));
+      const red = '#9e1914';
+      for (let i = 0; i < 20; i++) {
+        const ang = (i / 20) * Math.PI * 2;
+        const cx = Math.round(tx + Math.cos(ang) * 8);
+        const cy = Math.round(ty + Math.sin(ang) * 8);
         px(cx, cy, 2, 2, red);
       }
-      drawPixelLine(ctx, tx - 6, ty - 6, tx + 6, ty + 6, red, 2);
-      drawPixelLine(ctx, tx - 6, ty + 6, tx + 6, ty - 6, red, 2);
+      drawPixelLine(ctx, tx - 5, ty - 5, tx + 5, ty + 5, red, 2);
+      drawPixelLine(ctx, tx - 5, ty + 5, tx + 5, ty - 5, red, 2);
     }
   }
 }
 
 const PixelFaunaMapIcon: React.FC<{ species: FaunaSpecies }> = ({ species }) => {
-  const ink = '#1f1208';
-  const paper = '#f2e2b6';
+  const ink = '#241509';
+  const paper = '#f1e3be';
 
   switch (species) {
     case 'frog':
       return (
-        <svg width="11" height="11" viewBox="0 0 10 10" shapeRendering="crispEdges" className="block [image-rendering:pixelated]">
+        <svg width="13" height="13" viewBox="0 0 10 10" shapeRendering="crispEdges" className="block [image-rendering:pixelated]">
           <rect x="2" y="1" width="2" height="2" fill={ink} />
           <rect x="6" y="1" width="2" height="2" fill={ink} />
           <rect x="2" y="2" width="1" height="1" fill={paper} />
@@ -386,7 +327,7 @@ const PixelFaunaMapIcon: React.FC<{ species: FaunaSpecies }> = ({ species }) => 
       );
     case 'fox':
       return (
-        <svg width="11" height="11" viewBox="0 0 10 10" shapeRendering="crispEdges" className="block [image-rendering:pixelated]">
+        <svg width="13" height="13" viewBox="0 0 10 10" shapeRendering="crispEdges" className="block [image-rendering:pixelated]">
           <rect x="1" y="1" width="1" height="2" fill={ink} />
           <rect x="3" y="1" width="1" height="2" fill={ink} />
           <rect x="0" y="3" width="4" height="2" fill={ink} />
@@ -400,7 +341,7 @@ const PixelFaunaMapIcon: React.FC<{ species: FaunaSpecies }> = ({ species }) => 
       );
     case 'deer':
       return (
-        <svg width="11" height="11" viewBox="0 0 10 10" shapeRendering="crispEdges" className="block [image-rendering:pixelated]">
+        <svg width="13" height="13" viewBox="0 0 10 10" shapeRendering="crispEdges" className="block [image-rendering:pixelated]">
           <rect x="1" y="0" width="1" height="2" fill={ink} />
           <rect x="3" y="0" width="1" height="2" fill={ink} />
           <rect x="2" y="1" width="1" height="1" fill={ink} />
@@ -413,7 +354,7 @@ const PixelFaunaMapIcon: React.FC<{ species: FaunaSpecies }> = ({ species }) => 
       );
     case 'owl':
       return (
-        <svg width="11" height="11" viewBox="0 0 10 10" shapeRendering="crispEdges" className="block [image-rendering:pixelated]">
+        <svg width="13" height="13" viewBox="0 0 10 10" shapeRendering="crispEdges" className="block [image-rendering:pixelated]">
           <rect x="2" y="1" width="1" height="1" fill={ink} />
           <rect x="7" y="1" width="1" height="1" fill={ink} />
           <rect x="2" y="2" width="6" height="5" fill={ink} />
@@ -426,7 +367,7 @@ const PixelFaunaMapIcon: React.FC<{ species: FaunaSpecies }> = ({ species }) => 
       );
     case 'boar':
       return (
-        <svg width="11" height="11" viewBox="0 0 10 10" shapeRendering="crispEdges" className="block [image-rendering:pixelated]">
+        <svg width="13" height="13" viewBox="0 0 10 10" shapeRendering="crispEdges" className="block [image-rendering:pixelated]">
           <rect x="3" y="2" width="4" height="1" fill={ink} />
           <rect x="1" y="3" width="7" height="3" fill={ink} />
           <rect x="0" y="4" width="2" height="2" fill={ink} />
@@ -438,7 +379,7 @@ const PixelFaunaMapIcon: React.FC<{ species: FaunaSpecies }> = ({ species }) => 
       );
     case 'beetle':
       return (
-        <svg width="11" height="11" viewBox="0 0 10 10" shapeRendering="crispEdges" className="block [image-rendering:pixelated]">
+        <svg width="13" height="13" viewBox="0 0 10 10" shapeRendering="crispEdges" className="block [image-rendering:pixelated]">
           <rect x="4" y="0" width="1" height="2" fill={ink} />
           <rect x="5" y="1" width="1" height="1" fill={ink} />
           <rect x="3" y="2" width="4" height="6" fill={ink} />
@@ -453,7 +394,7 @@ const PixelFaunaMapIcon: React.FC<{ species: FaunaSpecies }> = ({ species }) => 
       );
     case 'rabbit':
       return (
-        <svg width="11" height="11" viewBox="0 0 10 10" shapeRendering="crispEdges" className="block [image-rendering:pixelated]">
+        <svg width="13" height="13" viewBox="0 0 10 10" shapeRendering="crispEdges" className="block [image-rendering:pixelated]">
           <rect x="2" y="0" width="1" height="3" fill={ink} />
           <rect x="4" y="0" width="1" height="3" fill={ink} />
           <rect x="2" y="3" width="3" height="2" fill={ink} />
@@ -467,7 +408,7 @@ const PixelFaunaMapIcon: React.FC<{ species: FaunaSpecies }> = ({ species }) => 
     case 'squirrel':
     default:
       return (
-        <svg width="11" height="11" viewBox="0 0 10 10" shapeRendering="crispEdges" className="block [image-rendering:pixelated]">
+        <svg width="13" height="13" viewBox="0 0 10 10" shapeRendering="crispEdges" className="block [image-rendering:pixelated]">
           <rect x="2" y="2" width="1" height="1" fill={ink} />
           <rect x="1" y="3" width="3" height="2" fill={ink} />
           <rect x="2" y="5" width="4" height="2" fill={ink} />
@@ -509,20 +450,46 @@ export const TornPaperMap: React.FC<TornPaperMapProps> = ({
   const playerPy = Math.max(44, Math.min(CANVAS_H - 28, pl.py));
   const playerAngleDeg = (-hud.playerYaw * 180) / Math.PI;
 
+  // Strictly 1 representative icon per habitat zone (no per-animal repetition)
+  const habitatIcons = useMemo(() => {
+    const bySpecies = new Map<FaunaSpecies, FaunaMapMarker[]>();
+    for (const m of hud.faunaMarkers) {
+      const list = bySpecies.get(m.species);
+      if (list) list.push(m);
+      else bySpecies.set(m.species, [m]);
+    }
+    return HABITAT_ZONES.map((zone) => {
+      const markers = bySpecies.get(zone.species) ?? [];
+      const anyActive = markers.some((m) => m.active);
+      const sample = markers[0];
+      const pt = toMapCoords(zone.wx, zone.wz);
+      return {
+        species: zone.species,
+        habitatName: zone.habitatName,
+        label: sample?.label ?? zone.species,
+        dropLabel: sample?.dropLabel ?? '',
+        active: anyActive,
+        px: pt.px,
+        py: pt.py,
+      };
+    });
+  }, [hud.faunaMarkers]);
+
+  // Town labels positioned cleanly below each town marker, completely clear of all roads
   const townLabels = [
     {
       id: 'mushroom_skylight' as TownId,
       name: TOWN_DISPLAY_NAMES.mushroom_skylight,
-      leftPct: (tAPx.px / CANVAS_W) * 100,
-      topPct: ((tAPx.py - 18) / CANVAS_H) * 100,
-      alignClass: '-translate-x-1/3',
+      leftPct: (Math.max(18, tAPx.px - 22) / CANVAS_W) * 100,
+      topPct: ((tAPx.py + 12) / CANVAS_H) * 100,
+      alignClass: '',
     },
     {
       id: 'mirror_bridge' as TownId,
       name: TOWN_DISPLAY_NAMES.mirror_bridge,
-      leftPct: (tBPx.px / CANVAS_W) * 100,
-      topPct: ((tBPx.py - 18) / CANVAS_H) * 100,
-      alignClass: '-translate-x-2/3',
+      leftPct: (Math.min(CANVAS_W - 18, tBPx.px + 20) / CANVAS_W) * 100,
+      topPct: ((tBPx.py + 12) / CANVAS_H) * 100,
+      alignClass: '-translate-x-full',
     },
     {
       id: 'willow_root' as TownId,
@@ -532,6 +499,9 @@ export const TornPaperMap: React.FC<TornPaperMapProps> = ({
       alignClass: '-translate-x-1/2',
     },
   ];
+
+  const textHalo =
+    '[text-shadow:0_1px_0_#f1e3be,0_-1px_0_#f1e3be,1px_0_0_#f1e3be,-1px_0_0_#f1e3be]';
 
   return (
     <div className="fixed inset-0 z-30 flex items-center justify-center overflow-y-auto bg-transparent p-3 sm:p-5">
@@ -567,27 +537,27 @@ export const TornPaperMap: React.FC<TornPaperMapProps> = ({
               <button
                 type="button"
                 onClick={onSwitchToList}
-                className="cursor-pointer border-2 border-[#2b180a] bg-[#e8cf96]/85 px-2.5 py-1 text-xs font-bold text-[#1f1208] hover:bg-[#d7b670] sm:px-3 sm:text-sm"
+                className="cursor-pointer border-2 border-[#2b180a] bg-[#e9d5a3] px-2.5 py-1 text-xs font-bold text-[#1f1208] hover:bg-[#d8bc7c] sm:px-3 sm:text-sm"
               >
                 [2] Lista
               </button>
               <button
                 type="button"
                 onClick={onClose}
-                className="cursor-pointer border-2 border-[#2b180a] bg-[#e8cf96]/85 px-2.5 py-1 text-xs font-bold text-[#1f1208] hover:bg-[#d7b670] sm:px-3 sm:text-sm"
+                className="cursor-pointer border-2 border-[#2b180a] bg-[#e9d5a3] px-2.5 py-1 text-xs font-bold text-[#1f1208] hover:bg-[#d8bc7c] sm:px-3 sm:text-sm"
               >
                 Fechar [3 / Esc]
               </button>
             </div>
           </div>
 
-          {/* Crisp Pixel Labels for Compass, Cabin & 3 Towns */}
+          {/* Crisp Labels for Compass, Cabin, 3 Towns, 1-per-Habitat Icons & Highlighted Player */}
           <div className="pointer-events-none absolute inset-0">
             {/* Compass letters */}
             <div
               style={{
-                left: `${((CANVAS_W - 34) / CANVAS_W) * 100}%`,
-                top: `${(47 / CANVAS_H) * 100}%`,
+                left: `${((CANVAS_W - 30) / CANVAS_W) * 100}%`,
+                top: `${(44 / CANVAS_H) * 100}%`,
               }}
               className="absolute -translate-x-1/2 text-[11px] font-bold text-[#2b180a]"
             >
@@ -595,21 +565,21 @@ export const TornPaperMap: React.FC<TornPaperMapProps> = ({
             </div>
             <div
               style={{
-                left: `${((CANVAS_W - 34) / CANVAS_W) * 100}%`,
-                top: `${(79 / CANVAS_H) * 100}%`,
+                left: `${((CANVAS_W - 30) / CANVAS_W) * 100}%`,
+                top: `${(74 / CANVAS_H) * 100}%`,
               }}
               className="absolute -translate-x-1/2 text-[11px] font-bold text-[#2b180a]"
             >
               S
             </div>
 
-            {/* Cabin Label */}
+            {/* Cabin Label placed cleanly beside Cabin icon (off the trunk road) */}
             <div
               style={{
-                left: `${(cabPx.px / CANVAS_W) * 100}%`,
-                top: `${((cabPx.py - 16) / CANVAS_H) * 100}%`,
+                left: `${((cabPx.px - 9) / CANVAS_W) * 100}%`,
+                top: `${((cabPx.py - 6) / CANVAS_H) * 100}%`,
               }}
-              className="absolute -translate-x-1/2 whitespace-nowrap text-xs font-bold text-[#1f1208] sm:text-sm"
+              className={`absolute -translate-x-full whitespace-nowrap text-xs font-bold text-[#1f1208] sm:text-sm ${textHalo}`}
             >
               Cabana
             </div>
@@ -624,9 +594,9 @@ export const TornPaperMap: React.FC<TornPaperMapProps> = ({
                     left: `${pin.leftPct}%`,
                     top: `${pin.topPct}%`,
                   }}
-                  className={`absolute whitespace-nowrap text-xs font-bold sm:text-sm ${pin.alignClass} ${
+                  className={`absolute whitespace-nowrap text-xs font-bold sm:text-sm ${textHalo} ${pin.alignClass} ${
                     isContract
-                      ? 'text-[#7a120e] underline decoration-2 underline-offset-2'
+                      ? 'text-[#8c130e] underline decoration-2 underline-offset-2'
                       : 'text-[#1f1208]'
                   }`}
                 >
@@ -635,34 +605,26 @@ export const TornPaperMap: React.FC<TornPaperMapProps> = ({
               );
             })}
 
-            {/* Live Biome Fauna Pixel Icons (Dark Ink #1f1208) */}
-            {hud.faunaMarkers.map((marker) => {
-              const mp = toMapCoords(marker.x, marker.z);
-              const mx = Math.max(16, Math.min(CANVAS_W - 16, mp.px));
-              const my = Math.max(43, Math.min(CANVAS_H - 27, mp.py));
-              const opacityClass = !marker.active
-                ? 'opacity-30'
-                : marker.onCooldown
-                ? 'opacity-55'
-                : 'opacity-100';
-              return (
-                <div
-                  key={marker.id}
-                  style={{
-                    left: `${(mx / CANVAS_W) * 100}%`,
-                    top: `${(my / CANVAS_H) * 100}%`,
-                  }}
-                  title={`${marker.label} · ${marker.dropLabel}${
-                    !marker.active ? ' (recolhido à noite)' : marker.onCooldown ? ' (em descanso)' : ''
-                  }`}
-                  className={`pointer-events-auto absolute -translate-x-1/2 -translate-y-1/2 cursor-help transition-opacity duration-200 ${opacityClass}`}
-                >
-                  <PixelFaunaMapIcon species={marker.species} />
-                </div>
-              );
-            })}
+            {/* Strictly 1 Clean Pixel Icon per Habitat Zone (off the roads) */}
+            {habitatIcons.map((hab) => (
+              <div
+                key={hab.species}
+                style={{
+                  left: `${(hab.px / CANVAS_W) * 100}%`,
+                  top: `${(hab.py / CANVAS_H) * 100}%`,
+                }}
+                title={`${hab.label} (${hab.habitatName})${hab.dropLabel ? ` · ${hab.dropLabel}` : ''}${
+                  !hab.active ? ' · Recolhido à noite' : ''
+                }`}
+                className={`pointer-events-auto absolute -translate-x-1/2 -translate-y-1/2 cursor-help transition-opacity duration-200 ${
+                  hab.active ? 'opacity-100' : 'opacity-45'
+                }`}
+              >
+                <PixelFaunaMapIcon species={hab.species} />
+              </div>
+            ))}
 
-            {/* Pulsing Real-Time Player / Dragonfly Icon */}
+            {/* High-Contrast Player / Dragonfly Marker (bright cyan-blue with crisp white halo so it never blends into Cabin) */}
             <div
               style={{
                 left: `${(playerPx / CANVAS_W) * 100}%`,
@@ -672,42 +634,44 @@ export const TornPaperMap: React.FC<TornPaperMapProps> = ({
             >
               <span
                 aria-hidden="true"
-                className="absolute -inset-2 animate-ping rounded-full border-2 border-[#8a140f]/75"
-              />
-              <span
-                aria-hidden="true"
-                className="absolute -inset-1 animate-pulse rounded-full bg-[#b3281b]/25"
+                className="absolute -inset-1.5 rounded-full border-2 border-[#0e7490] bg-[#38bdf8]/25"
               />
               <svg
-                width="18"
-                height="18"
+                width="20"
+                height="20"
                 viewBox="0 0 12 12"
                 shapeRendering="crispEdges"
                 style={{ transform: `rotate(${playerAngleDeg}deg)` }}
-                className="relative block [image-rendering:pixelated]"
+                className="relative block drop-shadow-[0_1px_0_#ffffff] [image-rendering:pixelated]"
               >
                 {hud.isRidingDragonfly ? (
                   <>
-                    {/* Crisp pixel dragonfly icon pointing up (north) */}
-                    <rect x="5" y="1" width="2" height="10" fill="#1f1208" />
-                    <rect x="5" y="2" width="2" height="8" fill="#a81c16" />
-                    <rect x="1" y="3" width="4" height="2" fill="#2b180a" />
-                    <rect x="7" y="3" width="4" height="2" fill="#2b180a" />
-                    <rect x="2" y="4" width="3" height="1" fill="#f7ead0" />
-                    <rect x="7" y="4" width="3" height="1" fill="#f7ead0" />
-                    <rect x="2" y="6" width="3" height="1" fill="#2b180a" />
-                    <rect x="7" y="6" width="3" height="1" fill="#2b180a" />
+                    {/* High-contrast dragonfly marker pointing in look direction */}
+                    <rect x="5" y="0" width="2" height="12" fill="#ffffff" />
+                    <rect x="1" y="3" width="10" height="3" fill="#ffffff" />
+                    <rect x="2" y="6" width="8" height="2" fill="#ffffff" />
+                    <rect x="5" y="1" width="2" height="10" fill="#084c61" />
+                    <rect x="5" y="2" width="2" height="7" fill="#0ea5e9" />
+                    <rect x="1" y="4" width="4" height="1" fill="#084c61" />
+                    <rect x="7" y="4" width="4" height="1" fill="#084c61" />
+                    <rect x="2" y="6" width="3" height="1" fill="#084c61" />
+                    <rect x="7" y="6" width="3" height="1" fill="#084c61" />
                   </>
                 ) : (
                   <>
-                    {/* Crisp pixel directional player marker */}
-                    <rect x="5" y="1" width="2" height="2" fill="#2b180a" />
-                    <rect x="4" y="3" width="4" height="2" fill="#2b180a" />
-                    <rect x="3" y="5" width="6" height="3" fill="#2b180a" />
-                    <rect x="2" y="8" width="3" height="2" fill="#2b180a" />
-                    <rect x="7" y="8" width="3" height="2" fill="#2b180a" />
-                    <rect x="5" y="2" width="2" height="6" fill="#b3281b" />
-                    <rect x="4" y="4" width="4" height="3" fill="#d93829" />
+                    {/* High-contrast directional player arrow marker */}
+                    <rect x="5" y="0" width="2" height="2" fill="#ffffff" />
+                    <rect x="4" y="2" width="4" height="2" fill="#ffffff" />
+                    <rect x="2" y="4" width="8" height="4" fill="#ffffff" />
+                    <rect x="2" y="8" width="3" height="3" fill="#ffffff" />
+                    <rect x="7" y="8" width="3" height="3" fill="#ffffff" />
+                    <rect x="5" y="1" width="2" height="2" fill="#084c61" />
+                    <rect x="4" y="3" width="4" height="2" fill="#084c61" />
+                    <rect x="3" y="5" width="6" height="3" fill="#084c61" />
+                    <rect x="3" y="8" width="2" height="2" fill="#084c61" />
+                    <rect x="7" y="8" width="2" height="2" fill="#084c61" />
+                    <rect x="5" y="3" width="2" height="4" fill="#38bdf8" />
+                    <rect x="4" y="5" width="4" height="2" fill="#38bdf8" />
                   </>
                 )}
               </svg>
@@ -722,8 +686,7 @@ export const TornPaperMap: React.FC<TornPaperMapProps> = ({
                 : 'Sem contrato ativo'}
             </span>
             <span>
-              Fauna por bioma ({hud.faunaMarkers.filter((m) => m.active).length} ativas) ·{' '}
-              {hud.isRidingDragonfly ? 'Libélula em voo' : 'A pé'}
+              <span className="text-[#084c61]">Marcador Azul: Você</span> · 1 ícone por habitat
             </span>
           </div>
         </div>

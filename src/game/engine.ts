@@ -1,15 +1,23 @@
 import * as THREE from 'three';
 import {
+  abandonActiveOrder as abandonOrderContract,
+  canStartHealPotion,
   createEmptyIngredients,
   createEmptyPackedBoxes,
   createEmptyPotions,
   createEmptySeeds,
   createOrdersForDay,
+  createOrdersPreservingActiveContract,
   getPackedBoxLabel,
+  HEAL_ANIM_DURATION,
   INGREDIENT_NAMES,
   packPotionIntoBox,
+  POTION_NAMES,
   previewCraft,
   selectOrderContract,
+  stepHealingPotionAnim,
+  storePotionInShelf,
+  takePotionFromShelfInventory,
 } from './alchemy';
 import { GameAudio } from './audio';
 import { updateForestFaunaAnimations } from './faunaBuilder';
@@ -68,22 +76,27 @@ import {
 import {
   advanceGameHour,
   computeAtmosphere,
+  computeBedTransition,
   formatClock,
   isDragonflyFlightWindow,
+  isNightPeriod,
   START_HOUR,
 } from './timeCycle';
 import {
   computeDeliveryReward,
   createInitialConsumables,
   createInitialUpgrades,
+  getCauldronExtraBottleChance,
   getDragonflyFlightModifiers,
   getLanternDrainMultiplier,
+  getMaxHealthForUpgrade,
   getMaxIngredientStockForUpgrade,
   getMaxLanternOilForUpgrade,
   getMaxOilFlasksForUpgrade,
   getMaxPotionsForUpgrade,
   getRecipientDialogue,
   hasFragileProtection,
+  MAX_OIL_FLASKS,
   purchaseShopOffer,
   SHOP_CATALOG,
   TOWN_METADATA,
@@ -105,10 +118,18 @@ import type {
   PackedBoxInventory,
   PlantIngredientId,
   PlantSeedInventory,
+  PotionId,
   ShopId,
   TownId,
 } from './types';
 import { createViewmodelRig } from './viewmodel';
+import {
+  computeLightningFlashEnvelope,
+  createInitialWeatherState,
+  stepWeatherDirector,
+  writeLightningBoltSegments,
+  type WeatherState,
+} from './weather';
 import { buildWorld } from './worldBuilder';
 
 const BEST_SCORE_KEY = 'vespera_best_score_v1';
@@ -154,6 +175,36 @@ export class VesperaEngine {
   private particleGeo: THREE.BufferGeometry;
   private particleMat: THREE.PointsMaterial;
 
+  // Dynamic night-flight weather: pooled rain streaks & 3D jagged lightning bolt
+  private weatherState: WeatherState = createInitialWeatherState();
+  private readonly rainCount = 420;
+  private rainDropWorldPos = new Float32Array(420 * 3);
+  private rainDropSpeedScale = new Float32Array(420);
+  private rainLinePositions = new Float32Array(420 * 2 * 3);
+  private rainGeo: THREE.BufferGeometry;
+  private rainMat: THREE.LineBasicMaterial;
+  private rainLines: THREE.LineSegments;
+  private readonly maxBoltSegments = 48;
+  private boltPositions = new Float32Array(48 * 2 * 3);
+  private boltGeo: THREE.BufferGeometry;
+  private boltMat: THREE.LineBasicMaterial;
+  private boltLines: THREE.LineSegments;
+  private lightningTimer = 0;
+  private lightningDuration = 0.45;
+  private lightningPeak = 0;
+  private lightningKind: 'distant' | 'near' = 'distant';
+  private activeLightningFlash = 0;
+  private readonly lightningDir = new THREE.Vector3(0.4, 0.65, -0.6);
+  private readonly _flashColor = new THREE.Color();
+  private pendingThunder: Array<{
+    delay: number;
+    kind: 'distant' | 'near';
+    pan: number;
+    x: number;
+    y: number;
+    z: number;
+  }> = [];
+
   private encounterPlan: RouteEncounterPlan = generateRouteEncounterPlan(1);
   private activeEncounter: {
     slot: RouteEncounterSlot;
@@ -188,14 +239,17 @@ export class VesperaEngine {
   private potionsCarried = 1;
   private maxPotions = 4;
   private maxIngredients = 18;
-  private maxOilFlasks = 3;
+  private maxOilFlasks = MAX_OIL_FLASKS;
   private barkCoins = 35;
   private upgrades = createInitialUpgrades();
   private consumables = createInitialConsumables();
   private sprintBoostTimer = 0;
+  private healAnimTimer = 0;
+  private healAnimId = 0;
   private ingredients = createEmptyIngredients();
   private seeds: PlantSeedInventory = createEmptySeeds();
   private craftedPotions = createEmptyPotions();
+  private shelfPotions = createEmptyPotions();
   private packedBoxes: PackedBoxInventory = createEmptyPackedBoxes();
   private activeParcelTownId: TownId | null = null;
   private takeoffGraceTimer = 0;
@@ -220,9 +274,12 @@ export class VesperaEngine {
     potionsCarried: number;
     hasWateringCan: boolean;
     completedDeliveriesCount: number;
+    activeContractOrderId: string | null;
+    deliveries: DeliveryOrder[];
     ingredients: ReturnType<typeof createEmptyIngredients>;
     seeds: PlantSeedInventory;
     craftedPotions: ReturnType<typeof createEmptyPotions>;
+    shelfPotions: ReturnType<typeof createEmptyPotions>;
     packedBoxes: PackedBoxInventory;
     gardenBeds: GardenBedStatus[];
   } | null = null;
@@ -358,6 +415,44 @@ export class VesperaEngine {
     this.particlePoints.frustumCulled = false;
     this.scene.add(this.particlePoints);
 
+    // Pooled PS1 rain streaks (LineSegments for 1 draw call)
+    for (let i = 0; i < this.rainCount; i++) {
+      const idx = i * 3;
+      this.rainDropWorldPos[idx] = (Math.random() - 0.5) * 36;
+      this.rainDropWorldPos[idx + 1] = (Math.random() - 0.5) * 24 + 4;
+      this.rainDropWorldPos[idx + 2] = (Math.random() - 0.5) * 36;
+      this.rainDropSpeedScale[i] = 0.84 + Math.random() * 0.34;
+    }
+    this.rainGeo = new THREE.BufferGeometry();
+    this.rainGeo.setAttribute('position', new THREE.BufferAttribute(this.rainLinePositions, 3));
+    this.rainGeo.setDrawRange(0, 0);
+    this.rainMat = new THREE.LineBasicMaterial({
+      color: 0xaec8eb,
+      transparent: true,
+      opacity: 0.45,
+      depthWrite: false,
+    });
+    this.rainLines = new THREE.LineSegments(this.rainGeo, this.rainMat);
+    this.rainLines.frustumCulled = false;
+    this.rainLines.visible = false;
+    this.scene.add(this.rainLines);
+
+    // Pooled 3D jagged lightning bolt (fog: false so distant horizon bolts shine through night fog)
+    this.boltGeo = new THREE.BufferGeometry();
+    this.boltGeo.setAttribute('position', new THREE.BufferAttribute(this.boltPositions, 3));
+    this.boltGeo.setDrawRange(0, 0);
+    this.boltMat = new THREE.LineBasicMaterial({
+      color: 0xe3f2ff,
+      transparent: true,
+      opacity: 0,
+      depthWrite: false,
+      fog: false,
+    });
+    this.boltLines = new THREE.LineSegments(this.boltGeo, this.boltMat);
+    this.boltLines.frustumCulled = false;
+    this.boltLines.visible = false;
+    this.scene.add(this.boltLines);
+
     this.syncAllGardenVisuals();
 
     if (!this.isSoftwareGl) {
@@ -425,30 +520,39 @@ export class VesperaEngine {
     this.ingredients = createEmptyIngredients();
     this.seeds = createEmptySeeds();
     this.craftedPotions = createEmptyPotions();
+    this.shelfPotions = createEmptyPotions();
     this.packedBoxes = createEmptyPackedBoxes();
     this.hasWateringCan = false;
     this.completedDeliveriesCount = 0;
     this.gardenBeds = createInitialGardenBeds();
-    this.resetForNewDay(false);
+    this.resetForNewDay(false, false);
     this.captureDayStartSnapshot();
     this.setMode('playing');
     this.audio.startAmbience();
     this.showToast(
-      'Início da Tarde: leia o Mural, colha nos canteiros, prepare no Caldeirão e embale na Bancada.'
+      'Início da Tarde: colete ingredientes, cuide dos canteiros e descanse na cama ao anoitecer para aceitar pedidos.'
     );
   }
 
   public startNextDay() {
     this.day += 1;
-    this.resetForNewDay(true);
+    this.resetForNewDay(true, true);
     this.captureDayStartSnapshot();
     this.setMode('playing');
     const matured = this.maturedBedsToastCount;
-    this.showToast(
-      matured > 0
-        ? `Dia ${this.day}: ${matured} canteiro(s) cresceu(ram) e novas entregas chegaram ao Mural!`
-        : `Dia ${this.day}: tarde acolhedora na cabana — confira o Mural de Pedidos!`
-    );
+    if (this.activeContractOrderId) {
+      this.showToast(
+        matured > 0
+          ? `Dia ${this.day}: ${matured} canteiro(s) cresceu(ram)! Seu contrato ativo aguarda o anoitecer.`
+          : `Dia ${this.day}: seu contrato ativo continua salvo e aguarda o anoitecer para entrega.`
+      );
+    } else {
+      this.showToast(
+        matured > 0
+          ? `Dia ${this.day}: ${matured} canteiro(s) cresceu(ram)! Colete ingredientes até o anoitecer.`
+          : `Dia ${this.day}: tarde tranquila na cabana — colete ingredientes até o anoitecer!`
+      );
+    }
   }
 
   public restartCurrentDay() {
@@ -466,12 +570,15 @@ export class VesperaEngine {
     this.potionsCarried = snap.potionsCarried;
     this.hasWateringCan = snap.hasWateringCan;
     this.completedDeliveriesCount = snap.completedDeliveriesCount;
+    this.activeContractOrderId = snap.activeContractOrderId;
+    this.deliveries = snap.deliveries.map((d) => ({ ...d }));
     this.ingredients = { ...snap.ingredients };
     this.seeds = { ...snap.seeds };
     this.craftedPotions = { ...snap.craftedPotions };
+    this.shelfPotions = { ...snap.shelfPotions };
     this.packedBoxes = { ...snap.packedBoxes };
     this.gardenBeds = snap.gardenBeds.map((b) => ({ ...b }));
-    this.resetForNewDay(false);
+    this.resetForNewDay(false, Boolean(snap.activeContractOrderId));
     this.setMode('playing');
     this.audio.startAmbience();
     this.showToast(`Dia ${this.day} reiniciado — recupere o fôlego na cabana!`);
@@ -488,9 +595,12 @@ export class VesperaEngine {
       potionsCarried: this.potionsCarried,
       hasWateringCan: this.hasWateringCan,
       completedDeliveriesCount: this.completedDeliveriesCount,
+      activeContractOrderId: this.activeContractOrderId,
+      deliveries: this.deliveries.map((d) => ({ ...d })),
       ingredients: { ...this.ingredients },
       seeds: { ...this.seeds },
       craftedPotions: { ...this.craftedPotions },
+      shelfPotions: { ...this.shelfPotions },
       packedBoxes: { ...this.packedBoxes },
       gardenBeds: this.gardenBeds.map((b) => ({ ...b })),
     };
@@ -498,16 +608,19 @@ export class VesperaEngine {
 
   private maturedBedsToastCount = 0;
 
-  private resetForNewDay(advanceNightGrowth: boolean) {
+  private resetForNewDay(advanceNightGrowth: boolean, preserveActiveContract = false) {
     this.outcome = 'none';
     this.activeStation = 'none';
     this.activeBedId = null;
     this.activeDialogue = null;
     this.activeOverlay = 'none';
     this.hourFloat = START_HOUR;
-    this.health = 100;
-    this.stamina = 100;
+    this.maxHealth = getMaxHealthForUpgrade(this.upgrades);
+    this.health = this.maxHealth;
+    this.stamina = this.maxStamina;
+    this.body.staminaExhausted = false;
     this.sprintBoostTimer = 0;
+    this.healAnimTimer = 0;
     this.maxLanternOil = getMaxLanternOilForUpgrade(this.upgrades);
     this.maxPotions = getMaxPotionsForUpgrade(this.upgrades);
     this.maxIngredients = getMaxIngredientStockForUpgrade(this.upgrades);
@@ -517,6 +630,7 @@ export class VesperaEngine {
     this.emberAnnounced = false;
     this.oilFlasks = Math.min(this.maxOilFlasks, Math.max(2, this.oilFlasks));
     this.potionsCarried = Math.min(this.maxPotions, Math.max(1, this.potionsCarried));
+    this.world.syncPotionShelf(this.shelfPotions);
     this.leftHandItem = 'none';
     this.activeParcelTownId = null;
     this.takeoffGraceTimer = 0;
@@ -527,10 +641,28 @@ export class VesperaEngine {
     this.activeDragMonsterName = null;
     this.droppedBoxTownId = null;
     this.world.droppedParcelGroup.visible = false;
-    this.activeContractOrderId = null;
-    this.deliveries = createOrdersForDay(this.day, this.completedDeliveriesCount + 1);
+    if (preserveActiveContract) {
+      const rolled = createOrdersPreservingActiveContract(
+        this.day,
+        this.completedDeliveriesCount,
+        this.deliveries,
+        this.activeContractOrderId
+      );
+      this.activeContractOrderId = rolled.activeContractOrderId;
+      this.deliveries = rolled.deliveries;
+    } else {
+      this.activeContractOrderId = null;
+      this.deliveries = createOrdersForDay(this.day, this.completedDeliveriesCount + 1);
+    }
     this.world.shortcutMarkersGroup.visible = this.upgrades.mapShortcutsUnlocked;
     this.syncActiveParcelVisual();
+    this.weatherState = createInitialWeatherState();
+    this.pendingThunder = [];
+    this.lightningTimer = 0;
+    this.activeLightningFlash = 0;
+    this.rainLines.visible = false;
+    this.boltLines.visible = false;
+    this.audio.updateRainAudio(0, false, false);
 
     this.maturedBedsToastCount = 0;
     if (advanceNightGrowth) {
@@ -643,21 +775,18 @@ export class VesperaEngine {
   }
 
   public buyShopOffer(shopId: ShopId, offerId: string) {
-    if (offerId === 'extra_oil_pouch' && this.oilFlasks >= this.maxOilFlasks) {
-      this.audio.playHurt();
-      this.showToast(
-        `Bolsa de óleo cheia (${this.oilFlasks}/${this.maxOilFlasks})! Expanda em Bolsos Amplos de Forro.`
-      );
-      this.emitHud();
-      return;
-    }
-
     const res = purchaseShopOffer(
       shopId,
       offerId,
       this.barkCoins,
       this.upgrades,
-      this.consumables
+      this.consumables,
+      {
+        oilFlasks: this.oilFlasks,
+        maxOilFlasks: this.maxOilFlasks,
+        ingredientsCount: this.getTotalIngredients(),
+        maxIngredients: this.maxIngredients,
+      }
     );
     if (!res.ok) {
       this.audio.playHurt();
@@ -669,6 +798,10 @@ export class VesperaEngine {
     this.barkCoins = res.barkCoins;
     this.upgrades = res.upgrades;
     this.consumables = res.consumables;
+    this.maxHealth = getMaxHealthForUpgrade(this.upgrades);
+    if (res.healthGain > 0) {
+      this.health = Math.min(this.maxHealth, this.health + res.healthGain);
+    }
     this.maxLanternOil = getMaxLanternOilForUpgrade(this.upgrades);
     this.maxPotions = getMaxPotionsForUpgrade(this.upgrades);
     this.maxIngredients = getMaxIngredientStockForUpgrade(this.upgrades);
@@ -677,6 +810,9 @@ export class VesperaEngine {
     if (res.immediateOilFill > 0) {
       this.lanternOil = Math.min(this.maxLanternOil, this.lanternOil + res.immediateOilFill);
       this.emberAnnounced = false;
+    }
+    if (res.ingredientGain) {
+      this.addIngredientClamped(res.ingredientGain.id, res.ingredientGain.amount);
     }
     this.world.shortcutMarkersGroup.visible = this.upgrades.mapShortcutsUnlocked;
     this.syncActiveParcelVisual();
@@ -782,6 +918,12 @@ export class VesperaEngine {
   }
 
   private deliverOrderBox(order: DeliveryOrder, keepShopOpen = false): boolean {
+    if (!isNightPeriod(this.hourFloat)) {
+      this.audio.playHurt();
+      this.showToast('As entregas nas cidades só podem ser concluídas à noite. Volte ao anoitecer!');
+      this.emitHud();
+      return false;
+    }
     if (order.delivered || this.packedBoxes[order.townId] <= 0) return false;
 
     this.packedBoxes[order.townId] -= 1;
@@ -835,6 +977,13 @@ export class VesperaEngine {
     const dlg = this.activeDialogue;
     if (!dlg) return;
 
+    if (!isNightPeriod(this.hourFloat)) {
+      this.audio.playHurt();
+      this.showToast('As entregas nas cidades só podem ser concluídas à noite. Volte ao anoitecer!');
+      this.emitHud();
+      return;
+    }
+
     const order =
       dlg.kind === 'recipient'
         ? this.deliveries.find((d) => d.id === dlg.orderId)
@@ -871,7 +1020,8 @@ export class VesperaEngine {
       this.activeContractOrderId,
       this.deliveries,
       this.packedBoxes,
-      this.droppedBoxTownId
+      this.droppedBoxTownId,
+      isNightPeriod(this.hourFloat)
     );
     this.activeContractOrderId = res.activeContractOrderId;
     if (!res.ok) {
@@ -882,6 +1032,33 @@ export class VesperaEngine {
     this.showToast(res.message);
     this.emitHud();
     return { ok: res.ok, message: res.message };
+  }
+
+  public abandonActiveOrder() {
+    const res = abandonOrderContract(
+      this.activeContractOrderId,
+      this.deliveries,
+      this.craftedPotions,
+      this.packedBoxes,
+      this.droppedBoxTownId
+    );
+    if (!res.ok) {
+      this.audio.playHurt();
+      this.showToast(res.message);
+      this.emitHud();
+      return;
+    }
+    this.activeContractOrderId = null;
+    this.craftedPotions = res.craftedPotions;
+    this.packedBoxes = res.packedBoxes;
+    this.droppedBoxTownId = res.droppedBoxTownId;
+    if (this.droppedBoxTownId === null) {
+      this.world.droppedParcelGroup.visible = false;
+    }
+    this.syncActiveParcelVisual();
+    this.audio.playInteract();
+    this.showToast(res.message);
+    this.emitHud();
   }
 
   public packOrderBox(orderId: string) {
@@ -990,24 +1167,33 @@ export class VesperaEngine {
       sprintTonics: this.consumables.sprintTonics - 1,
     };
     this.sprintBoostTimer = 20;
-    this.stamina = 100;
+    this.stamina = this.maxStamina;
+    this.body.staminaExhausted = false;
     this.audio.playInteract();
     this.showToast('Tônico de Corrida ativado: velocidade e vigor máximos por 20s!');
     this.emitHud();
   }
 
   public useHealingPotion() {
-    if (this.potionsCarried > 0 && this.health < this.maxHealth) {
-      this.potionsCarried -= 1;
-      this.health = Math.min(this.maxHealth, this.health + 40);
-      this.audio.playInteract();
-      this.showToast(`Poção de cura bebida (+40 Vitalidade · restam ${this.potionsCarried})!`);
-      this.emitHud();
-    } else if (this.potionsCarried <= 0) {
-      this.showToast('Sem poções de cura na bolsa! Misture no Caldeirão.');
-    } else {
-      this.showToast('Sua vitalidade já está cheia.');
+    const check = canStartHealPotion(
+      this.potionsCarried,
+      this.health,
+      this.maxHealth,
+      this.healAnimTimer
+    );
+    if (!check.ok) {
+      if (check.reason === 'empty') {
+        this.showToast('Sem poções de cura na bolsa! Misture no Caldeirão.');
+      } else if (check.reason === 'full') {
+        this.showToast('Sua vitalidade já está cheia.');
+      }
+      return;
     }
+
+    this.healAnimTimer = HEAL_ANIM_DURATION;
+    this.healAnimId += 1;
+    this.audio.playHealPotionDrink();
+    this.emitHud();
   }
 
   public toggleLanternMode() {
@@ -1043,6 +1229,38 @@ export class VesperaEngine {
     this.emitHud();
   }
 
+  public storePotionOnShelf(potionId: PotionId) {
+    const res = storePotionInShelf(potionId, this.craftedPotions, this.shelfPotions);
+    if (!res.ok) {
+      this.audio.playHurt();
+      this.showToast(res.message);
+      this.emitHud();
+      return;
+    }
+    this.craftedPotions = res.craftedPotions;
+    this.shelfPotions = res.shelfPotions;
+    this.world.syncPotionShelf(this.shelfPotions);
+    this.audio.playInteract();
+    this.showToast(res.message);
+    this.emitHud();
+  }
+
+  public takePotionFromShelf(potionId: PotionId) {
+    const res = takePotionFromShelfInventory(potionId, this.craftedPotions, this.shelfPotions);
+    if (!res.ok) {
+      this.audio.playHurt();
+      this.showToast(res.message);
+      this.emitHud();
+      return;
+    }
+    this.craftedPotions = res.craftedPotions;
+    this.shelfPotions = res.shelfPotions;
+    this.world.syncPotionShelf(this.shelfPotions);
+    this.audio.playInteract();
+    this.showToast(res.message);
+    this.emitHud();
+  }
+
   public craftInCauldron(a: IngredientId, b: IngredientId) {
     if (a === b) {
       if (this.ingredients[a] < 2) {
@@ -1062,8 +1280,18 @@ export class VesperaEngine {
     const res = previewCraft(a, b);
     if (res.kind === 'order_potion' && res.potionId) {
       this.craftedPotions[res.potionId] += 1;
+      const extraChance = getCauldronExtraBottleChance(this.upgrades);
+      const gotExtraBottle = extraChance > 0 && Math.random() < extraChance;
+      if (gotExtraBottle) {
+        this.shelfPotions[res.potionId] += 1;
+        this.world.syncPotionShelf(this.shelfPotions);
+      }
       this.audio.playDelivery();
-      this.showToast(`${res.title} preparado! (${res.description})`);
+      this.showToast(
+        gotExtraBottle
+          ? `${res.title} preparado! Caldeirão de Cobre gerou +1 ${POTION_NAMES[res.potionId]} extra na Estante!`
+          : `${res.title} preparado! (${res.description})`
+      );
     } else if (res.kind === 'lantern_oil') {
       if (res.oilGain) {
         this.lanternOil = Math.min(this.maxLanternOil, this.lanternOil + res.oilGain);
@@ -1289,6 +1517,13 @@ export class VesperaEngine {
       return;
     }
 
+    if (code === 'KeyB') {
+      if (this.mode === 'playing' || this.mode === 'paused') {
+        this.toggleHeadBob();
+      }
+      return;
+    }
+
     if (this.mode !== 'playing') return;
 
     if (!this.keysHeld.has(code)) {
@@ -1316,7 +1551,6 @@ export class VesperaEngine {
         );
       }
       if (code === 'Digit5') this.equipLeftHand('parcel_box');
-      if (code === 'KeyB') this.toggleHeadBob();
     }
     this.keysHeld.add(code);
   };
@@ -1439,7 +1673,6 @@ export class VesperaEngine {
     this.elapsed += dt;
     this.ps1Uniforms.uTime.value = this.elapsed;
 
-    this.updateAtmosphere();
     this.updateWorldAnimations(dt);
     this.updateParticles(dt);
 
@@ -1454,13 +1687,18 @@ export class VesperaEngine {
       this.camera.updateMatrixWorld();
       this.playerLanternLight.position.set(0, 2.2, 5.2);
       this.playerLanternLight.intensity = 2.6;
+      this.activeLightningFlash = 0;
+      this.rainLines.visible = false;
+      this.boltLines.visible = false;
       this.audio.silenceDragonflyFlightAudio();
     } else if (this.mode === 'playing') {
       this.stepGameplay(dt);
     } else {
+      this.activeLightningFlash = 0;
       this.audio.silenceDragonflyFlightAudio();
     }
 
+    this.updateAtmosphere();
     this.syncPs1LightUniforms();
 
     // Pass 1: Render low-res PS1 3D world + carried Caixa Embalada (only when isCarryingBox === true)
@@ -1506,10 +1744,32 @@ export class VesperaEngine {
   private updateAtmosphere() {
     const atmo = computeAtmosphere(this.hourFloat);
     const inFog = this.mode === 'playing' && isInCrossroadsFog(this.body.x, this.body.z);
+    const stormDarken = this.mode === 'playing' ? this.weatherState.rainIntensity * 0.25 : 0;
+    const flash = this.mode === 'playing' ? this.activeLightningFlash : 0;
+    const isNearFlash = this.lightningKind === 'near';
+
     this.fog.color.setHex(inFog ? 0x222947 : atmo.fogHex);
-    this.fog.near = inFog ? 3.5 : atmo.fogNear;
-    this.fog.far = inFog ? 19.0 : atmo.fogFar;
+    if (stormDarken > 0.01) {
+      this._flashColor.setHex(0x060a16);
+      this.fog.color.lerp(this._flashColor, stormDarken);
+    }
+    this.fog.near = inFog ? 3.5 : Math.max(1.8, atmo.fogNear - stormDarken * 0.6);
+    this.fog.far = (inFog ? 19.0 : Math.max(14.5, atmo.fogFar - stormDarken * 4.5)) + flash * (isNearFlash ? 28 : 11);
+
     (this.scene.background as THREE.Color).setHex(atmo.skyHex);
+    if (stormDarken > 0.01) {
+      this._flashColor.setHex(0x040712);
+      (this.scene.background as THREE.Color).lerp(this._flashColor, stormDarken);
+    }
+
+    if (flash > 0.005) {
+      this._flashColor.setHex(isNearFlash ? 0xd9edff : 0x8aa8f0);
+      this.fog.color.lerp(this._flashColor, Math.min(0.82, flash * (isNearFlash ? 0.78 : 0.48)));
+      (this.scene.background as THREE.Color).lerp(
+        this._flashColor,
+        Math.min(0.92, flash * (isNearFlash ? 0.88 : 0.56))
+      );
+    }
 
     this.sunLight.color.setHex(atmo.sunColorHex);
     this.sunLight.intensity = atmo.sunIntensity;
@@ -1523,8 +1783,18 @@ export class VesperaEngine {
     this.hemiLight.groundColor.setHex(atmo.hemiGroundHex);
     this.hemiLight.intensity = atmo.hemiIntensity;
 
+    if (flash > 0.005) {
+      this._flashColor.setHex(isNearFlash ? 0xdff2ff : 0x99b8ff);
+      this.sunLight.color.lerp(this._flashColor, Math.min(1, flash * 1.1));
+      this.sunLight.intensity += flash * (isNearFlash ? 2.65 : 0.92);
+      this.sunLight.position.copy(this.lightningDir).multiplyScalar(32);
+
+      this.hemiLight.color.lerp(this._flashColor, Math.min(1, flash * 0.9));
+      this.hemiLight.intensity += flash * (isNearFlash ? 0.95 : 0.42);
+    }
+
     const starMat = this.world.starsPoints.material as THREE.PointsMaterial;
-    starMat.opacity = atmo.starAlpha;
+    starMat.opacity = atmo.starAlpha * Math.max(0.08, 1 - this.weatherState.rainIntensity * 0.92);
     this.world.starsPoints.position.set(this.camera.position.x, 0, this.camera.position.z);
 
     const nightFactor = Math.min(1, Math.max(atmo.starAlpha, computeNightEscalation(this.hourFloat, 1)));
@@ -1625,11 +1895,41 @@ export class VesperaEngine {
     const nextAtmo = computeAtmosphere(this.hourFloat);
     if (nextAtmo.phase !== prevPhase) {
       if (nextAtmo.phase === 'Anoitecer') {
-        this.showToast('Anoitecer chegou! Monte na Libélula Gigante para entregar as poções.');
+        this.showToast(
+          this.activeContractOrderId
+            ? 'Anoitecer chegou! Seu contrato ativo já pode ser entregue nas cidades!'
+            : 'Anoitecer chegou! Novos contratos estão disponíveis no Mural de Pedidos.'
+        );
       } else if (nextAtmo.phase === 'Noite') {
         this.showToast('Noite densa na floresta. Mantenha seu lampião aceso!');
       } else if (nextAtmo.phase === 'Madrugada') {
-        this.showToast('Madrugada: volte à cabana para dormir até a próxima tarde.');
+        this.showToast('Madrugada: volte à cabana para dormir até o próximo dia.');
+      } else if (nextAtmo.phase === 'Manhã' && prevPhase === 'Madrugada') {
+        this.day += 1;
+        for (const bed of this.gardenBeds) {
+          advanceGardenBedNight(bed);
+        }
+        this.syncAllGardenVisuals();
+        const rolled = createOrdersPreservingActiveContract(
+          this.day,
+          this.completedDeliveriesCount,
+          this.deliveries,
+          this.activeContractOrderId
+        );
+        this.activeContractOrderId = rolled.activeContractOrderId;
+        this.deliveries = rolled.deliveries;
+        this.deliveries.forEach((d) => {
+          const vis = this.world.deliveryVisuals.get(d.id);
+          if (vis) {
+            vis.beacon.visible = !d.delivered;
+            vis.parcel.visible = d.delivered;
+          }
+        });
+        this.showToast(
+          this.activeContractOrderId
+            ? `Dia ${this.day} amanheceu! Seu contrato ativo aguarda o próximo anoitecer.`
+            : `Dia ${this.day} amanheceu! Aproveite o dia para coletar ingredientes na floresta.`
+        );
       }
     }
 
@@ -1704,6 +2004,8 @@ export class VesperaEngine {
     const nightFactor = Math.min(1, Math.max(nextAtmo.starAlpha, computeNightEscalation(this.hourFloat, 1)));
     this.audio.updateAmbience(dt, nightFactor, !inCabin && !inTownSanctuary);
 
+    this.updateWeather(dt, isDragonflyFlightWindow(this.hourFloat), !inCabin);
+
     const effectiveOilMult =
       getLanternDrainMultiplier(this.upgrades) *
       (this.body.isMounted ? flightMods.flightOilEfficiencyMult : 1);
@@ -1712,7 +2014,8 @@ export class VesperaEngine {
       this.lanternOil,
       nextAtmo.lanternWarmth,
       inCabin,
-      effectiveOilMult
+      effectiveOilMult,
+      this.upgrades.lanternLevel
     );
 
     this.lanternOil = Math.max(0, this.lanternOil - lightProfile.oilDrainPerSec * dt);
@@ -1748,6 +2051,25 @@ export class VesperaEngine {
     if (this.usePotionJustPressed) {
       this.usePotionJustPressed = false;
       this.useHealingPotion();
+    }
+
+    if (this.healAnimTimer > 0) {
+      const prevHealth = this.health;
+      const healStep = stepHealingPotionAnim(
+        this.healAnimTimer,
+        dt,
+        this.potionsCarried,
+        this.health,
+        this.maxHealth
+      );
+      this.healAnimTimer = healStep.nextTimer;
+      if (healStep.completed) {
+        this.potionsCarried = healStep.nextPotions;
+        this.health = healStep.nextHealth;
+        const gained = Math.max(0, Math.round(this.health - prevHealth));
+        this.showToast(`Poção de cura bebida (+${gained} Vitalidade · restam ${this.potionsCarried})!`);
+        this.emitHud();
+      }
     }
 
     this.world.dragonflyGroup.visible = true;
@@ -1843,7 +2165,8 @@ export class VesperaEngine {
       this.lanternOil,
       nextAtmo.lanternWarmth,
       inCabin,
-      getLanternDrainMultiplier(this.upgrades)
+      getLanternDrainMultiplier(this.upgrades),
+      this.upgrades.lanternLevel
     );
     const oilRatio = this.lanternOil / this.maxLanternOil;
     const flicker = 0.92 + Math.sin(this.elapsed * 14) * 0.08;
@@ -1877,6 +2200,196 @@ export class VesperaEngine {
       this.hudEmitTimer = 0;
       this.emitHud();
     }
+  }
+
+  private updateWeather(dt: number, isNight: boolean, outdoors: boolean) {
+    const res = stepWeatherDirector(
+      this.weatherState,
+      { isNight, isMounted: this.body.isMounted },
+      dt
+    );
+
+    if (res.transitionedTo && isNight && this.body.isMounted) {
+      if (res.transitionedTo === 'light_rain') {
+        this.showToast('Uma chuva leve começa a cair sobre a floresta noturna.');
+      } else if (res.transitionedTo === 'heavy_rain') {
+        this.showToast('Chuva forte e relâmpagos se aproximam na escuridão!');
+      } else if (res.transitionedTo === 'clear') {
+        this.showToast('As nuvens de chuva se afastam pelo céu noturno.');
+      }
+    }
+
+    for (const ev of res.lightningEvents) {
+      const relAngle =
+        Math.random() < 0.78
+          ? (Math.random() - 0.5) * 1.9
+          : (Math.random() - 0.5) * Math.PI * 2;
+      const worldAngle = this.body.yaw + relAngle;
+      const dirX = -Math.sin(worldAngle);
+      const dirZ = -Math.cos(worldAngle);
+      const pan = Math.max(-1, Math.min(1, -Math.sin(relAngle)));
+
+      const boltX = this.body.x + dirX * ev.distance;
+      const boltZ = this.body.z + dirZ * ev.distance;
+      const groundY = floorHeightAt(boltX, boltZ);
+      const bottomY = Math.max(groundY + (ev.kind === 'near' ? 2.5 : 4.5), this.body.y - 4);
+      const topY = Math.max(bottomY + 34, this.body.y + (ev.kind === 'near' ? 42 : 58));
+
+      const vertCount = writeLightningBoltSegments(
+        this.boltPositions,
+        this.maxBoltSegments,
+        boltX,
+        boltZ,
+        bottomY,
+        topY,
+        ev.kind
+      );
+      this.boltGeo.setDrawRange(0, vertCount);
+      this.boltGeo.attributes.position.needsUpdate = true;
+
+      this.lightningKind = ev.kind;
+      this.lightningDuration = ev.kind === 'near' ? 0.52 : 0.42;
+      this.lightningTimer = 0.0001;
+      this.lightningPeak = ev.peakIntensity;
+      this.lightningDir.set(dirX, 0.55, dirZ).normalize();
+      this.boltMat.color.setHex(ev.kind === 'near' ? 0xeaf6ff : 0x9cbcff);
+      this.boltLines.visible = true;
+
+      const strikeY = (bottomY + topY) * 0.5;
+      this.audio.playLightningStrike3D(ev.kind, boltX, strikeY, boltZ, outdoors);
+
+      this.pendingThunder.push({
+        delay: ev.thunderDelay,
+        kind: ev.kind,
+        pan,
+        x: boltX,
+        y: strikeY,
+        z: boltZ,
+      });
+
+      if (ev.kind === 'near') {
+        this.trauma = Math.min(1, this.trauma + 0.24);
+        if (this.body.isMounted) {
+          this.body.vx += (Math.random() - 0.5) * 2.2;
+          this.body.vz += (Math.random() - 0.5) * 2.2;
+        }
+      }
+    }
+
+    // Update active lightning flash curve
+    if (this.lightningTimer > 0) {
+      this.lightningTimer += dt;
+      if (this.lightningTimer >= this.lightningDuration) {
+        this.lightningTimer = 0;
+        this.activeLightningFlash = 0;
+        this.boltLines.visible = false;
+      } else {
+        this.activeLightningFlash = computeLightningFlashEnvelope(
+          this.lightningTimer,
+          this.lightningDuration,
+          this.lightningPeak
+        );
+        this.boltMat.opacity = Math.min(
+          1,
+          this.activeLightningFlash * (this.lightningKind === 'near' ? 1.1 : 0.72)
+        );
+      }
+    } else {
+      this.activeLightningFlash = 0;
+      this.boltLines.visible = false;
+    }
+
+    // Deliver delayed 3D thunderclaps at exact strike coordinates
+    if (this.pendingThunder.length > 0) {
+      for (let i = this.pendingThunder.length - 1; i >= 0; i--) {
+        const t = this.pendingThunder[i];
+        t.delay -= dt;
+        if (t.delay <= 0) {
+          this.audio.playThunder3D(t.kind, t.x, t.y, t.z, outdoors);
+          this.pendingThunder.splice(i, 1);
+        }
+      }
+    }
+
+    // Update rain audio
+    this.audio.updateRainAudio(this.weatherState.rainIntensity, outdoors, true);
+
+    // Update pooled 3D rain streaks around the camera
+    const r = this.weatherState.rainIntensity;
+    if (r <= 0.02) {
+      this.rainLines.visible = false;
+      return;
+    }
+
+    this.rainLines.visible = true;
+    const activeDrops = Math.max(24, Math.round(r * this.rainCount));
+    this.rainGeo.setDrawRange(0, activeDrops * 2);
+
+    this.rainMat.opacity = 0.22 + r * 0.46;
+    this._flashColor.setHex(0x8fa9cf);
+    this.rainMat.color.copy(this._flashColor);
+    if (this.activeLightningFlash > 0.02) {
+      this.rainMat.color.lerp(
+        this._flashColor.setHex(0xebf6ff),
+        Math.min(0.85, this.activeLightningFlash * 0.9)
+      );
+    }
+
+    const camX = this.camera.position.x;
+    const camY = this.camera.position.y;
+    const camZ = this.camera.position.z;
+    const halfXZ = 18;
+    const spanXZ = 36;
+    const halfY = 12;
+    const spanY = 24;
+
+    const windX = (0.8 + r * 2.8) * Math.sin(this.elapsed * 0.15 + 0.6);
+    const windZ = 1.2 + r * 3.4;
+    const baseFallY = -(16 + r * 12);
+    const streakTime = 0.036 + r * 0.018;
+
+    const wrap = (val: number, min: number, span: number) => {
+      const m = ((val - min) % span + span) % span;
+      return min + m;
+    };
+
+    for (let i = 0; i < activeDrops; i++) {
+      const idx = i * 3;
+      const sp = this.rainDropSpeedScale[i];
+      const vy = baseFallY * sp;
+      const vx = windX * sp;
+      const vz = windZ * sp;
+
+      let wx = wrap(this.rainDropWorldPos[idx] + vx * dt, camX - halfXZ, spanXZ);
+      let wy = wrap(this.rainDropWorldPos[idx + 1] + vy * dt, camY - halfY, spanY);
+      let wz = wrap(this.rainDropWorldPos[idx + 2] + vz * dt, camZ - halfXZ, spanXZ);
+
+      this.rainDropWorldPos[idx] = wx;
+      this.rainDropWorldPos[idx + 1] = wy;
+      this.rainDropWorldPos[idx + 2] = wz;
+
+      const lineBase = i * 6;
+      const insideCabinRoof = Math.abs(wx) < 3.85 && Math.abs(wz) < 3.85 && wy < 5.6;
+      if (insideCabinRoof) {
+        this.rainLinePositions[lineBase] = wx;
+        this.rainLinePositions[lineBase + 1] = wy;
+        this.rainLinePositions[lineBase + 2] = wz;
+        this.rainLinePositions[lineBase + 3] = wx;
+        this.rainLinePositions[lineBase + 4] = wy;
+        this.rainLinePositions[lineBase + 5] = wz;
+      } else {
+        const sdx = (vx - this.body.vx * 0.22) * streakTime;
+        const sdy = (vy - this.body.vy * 0.15) * streakTime;
+        const sdz = (vz - this.body.vz * 0.22) * streakTime;
+        this.rainLinePositions[lineBase] = wx;
+        this.rainLinePositions[lineBase + 1] = wy;
+        this.rainLinePositions[lineBase + 2] = wz;
+        this.rainLinePositions[lineBase + 3] = wx + sdx;
+        this.rainLinePositions[lineBase + 4] = wy + sdy;
+        this.rainLinePositions[lineBase + 5] = wz + sdz;
+      }
+    }
+    this.rainGeo.attributes.position.needsUpdate = true;
   }
 
   private setDragonflyInteractablePos(x: number, y: number, z: number) {
@@ -2293,10 +2806,16 @@ export class VesperaEngine {
       this.body.z = resolvedDrag.z;
       this.body.y = floorHeightAt(this.body.x, this.body.z);
       this.health = Math.max(0, this.health - (ev.pullDamage ?? 0));
+      if (struggleInput) {
+        this.stamina = Math.max(0, this.stamina - 4);
+        if (this.stamina <= 0) {
+          this.body.staminaExhausted = true;
+        }
+      }
       this.isBeingDragged = true;
       this.activeDragStruggle = m.sim.struggleProgress ?? 0;
       this.activeDragMonsterName = monsterLabel;
-      this.dragIntensity = Math.min(1, 0.65 + (1 - this.health / 100) * 0.35);
+      this.dragIntensity = Math.min(1, 0.65 + (1 - this.health / Math.max(1, this.maxHealth)) * 0.35);
       this.trauma = Math.max(this.trauma, 0.32);
 
       if (this.health <= 0) {
@@ -2572,12 +3091,15 @@ export class VesperaEngine {
       if (best.kind === 'delivery_box' && best.townId) {
         const order = this.deliveries.find((d) => d.id === best!.id);
         if (order) {
+          const isNight = isNightPeriod(this.hourFloat);
           const hasBox = this.packedBoxes[order.townId] > 0;
           const holdingRightBox =
             this.leftHandItem === 'parcel_box' && this.activeParcelTownId === order.townId && hasBox;
           this.activePrompt = {
             label: `Destinatário · ${order.recipient} (${order.townName})`,
-            hint: holdingRightBox
+            hint: !isNight
+              ? 'Entregas bloqueadas durante o dia · Volte ao anoitecer'
+              : holdingRightBox
               ? '[E] Entregar Caixa Embalada visível & Receber moedas'
               : hasBox
               ? '[5] Segurar Caixa Embalada ou [E] Falar'
@@ -2586,6 +3108,30 @@ export class VesperaEngine {
           };
           return;
         }
+      }
+      if (best.kind === 'bed') {
+        const isNight = isNightPeriod(this.hourFloat);
+        this.activePrompt = {
+          label: best.label,
+          hint: isNight
+            ? '[E] Dormir até a Tarde Seguinte'
+            : '[E] Descansar até o Anoitecer',
+          available: true,
+        };
+        return;
+      }
+      if (best.kind === 'order_board') {
+        const isNight = isNightPeriod(this.hourFloat);
+        this.activePrompt = {
+          label: best.label,
+          hint: isNight
+            ? '[E] Abrir Mural de Pedidos'
+            : this.activeContractOrderId
+            ? '[E] Ver Contrato Ativo (Entregas ao Anoitecer)'
+            : '[E] Conferir Mural (Pedidos ao Anoitecer)',
+          available: true,
+        };
+        return;
       }
       if (best.kind === 'watering_can') {
         this.activePrompt = this.hasWateringCan
@@ -2660,11 +3206,19 @@ export class VesperaEngine {
     if (this.activeInteractable?.kind === 'delivery_box') {
       const order = this.deliveries.find((d) => d.id === this.activeInteractable!.id);
       if (order && !order.delivered) {
+        const isNight = isNightPeriod(this.hourFloat);
         const holdingRightBox =
           this.leftHandItem === 'parcel_box' &&
           this.activeParcelTownId === order.townId &&
           this.packedBoxes[order.townId] > 0;
         if (holdingRightBox) {
+          if (!isNight) {
+            this.audio.playHurt();
+            this.showToast(
+              'As entregas nas cidades só podem ser concluídas à noite. Volte ao anoitecer!'
+            );
+            return;
+          }
           this.deliverOrderBox(order);
           return;
         }
@@ -2731,6 +3285,10 @@ export class VesperaEngine {
         wp.harvested = true;
         wp.group.visible = false;
         this.seeds[wp.ingredientId] += 1;
+        this.stamina = Math.max(0, this.stamina - 6);
+        if (this.stamina <= 0) {
+          this.body.staminaExhausted = true;
+        }
         this.audio.playInteract();
         this.showToast(
           `Colheu ${INGREDIENT_NAMES[wp.ingredientId]} silvestre (+1 ingrediente, +1 muda para plantar no quintal)!`
@@ -2826,6 +3384,10 @@ export class VesperaEngine {
         this.openStationModal('cauldron');
         return;
       }
+      case 'potion_shelf': {
+        this.openStationModal('potion_shelf');
+        return;
+      }
       case 'packing_station': {
         this.openStationModal('packing_station');
         return;
@@ -2841,10 +3403,6 @@ export class VesperaEngine {
         break;
       }
       case 'dragonfly': {
-        const atmo = computeAtmosphere(this.hourFloat);
-        if (atmo.phase === 'Tarde') {
-          this.hourFloat = 17.75; // Avança diretamente para o Anoitecer
-        }
         const mods = getDragonflyFlightModifiers(this.upgrades);
         sanitizeMountedTakeoffState(this.body, this.colliders, mods.takeoffBoost, mods.maxAltitude);
         this.takeoffGraceTimer = 1.65;
@@ -2856,7 +3414,7 @@ export class VesperaEngine {
         this.showToast(
           this.upgrades.dragonflySpeedLevel > 0
             ? 'Decolagem veloz na Libélula! Use WASD + Espaço para voar.'
-            : 'Anoitecer chegou! Você subiu na Libélula Gigante. Use WASD + Espaço.'
+            : 'Você subiu na Libélula Gigante! Use WASD + Espaço para voar.'
         );
         break;
       }
@@ -2878,18 +3436,24 @@ export class VesperaEngine {
         break;
       }
       case 'bed': {
-        const atmo = computeAtmosphere(this.hourFloat);
-        const allDone = this.deliveries.every((d) => d.delivered);
-        if (allDone || atmo.canSleep || atmo.phase === 'Noite' || atmo.phase === 'Madrugada') {
+        const transition = computeBedTransition(this.hourFloat);
+        this.stamina = this.maxStamina;
+        this.body.staminaExhausted = false;
+        if (transition.kind === 'to_night') {
+          this.hourFloat = transition.nextHourFloat;
+          this.health = Math.min(this.maxHealth, this.health + 25);
+          this.audio.playDelivery();
+          this.showToast(
+            this.activeContractOrderId
+              ? 'Anoitecer chegou! Seu contrato ativo já pode ser entregue nas cidades!'
+              : 'Anoitecer chegou! Os pedidos da noite já estão disponíveis no Mural.'
+          );
+        } else {
           const deliveredCount = this.deliveries.filter((d) => d.delivered).length;
           const bonus = deliveredCount * 100 + Math.round(this.lanternOil * 0.5);
           this.score += bonus;
           this.audio.playDelivery();
           this.endGame('day_complete');
-        } else {
-          this.showToast(
-            'Ainda é início da tarde. Prepare as poções, embale as caixas e voe na Libélula ao anoitecer.'
-          );
         }
         break;
       }
@@ -2920,6 +3484,7 @@ export class VesperaEngine {
   }
 
   private endGame(outcome: GameOutcome) {
+    this.healAnimTimer = 0;
     this.outcome = outcome;
     if (this.score > this.bestScore) {
       this.bestScore = this.score;
@@ -2968,6 +3533,7 @@ export class VesperaEngine {
       ingredients: { ...this.ingredients },
       seeds: { ...this.seeds },
       craftedPotions: { ...this.craftedPotions },
+      shelfPotions: { ...this.shelfPotions },
       packedBoxes: { ...this.packedBoxes },
       activeParcelTownId: this.activeParcelTownId,
       hasWateringCan: this.hasWateringCan,
@@ -2982,12 +3548,15 @@ export class VesperaEngine {
       struggleProgress: this.activeDragStruggle,
       dragMonsterName: this.activeDragMonsterName,
       nightEscalation: escalation,
+      weatherState: this.weatherState.kind,
+      rainIntensity: this.weatherState.rainIntensity,
       inCrossroadsFog,
       onSafeShortcut: this.isOnSafeShortcut(),
       playerX: Math.round(this.body.x),
       playerZ: Math.round(this.body.z),
       playerYaw: this.body.yaw,
       altitude: Math.max(0, Math.round(this.body.y - floorHeightAt(this.body.x, this.body.z))),
+      completedDeliveriesCount: this.completedDeliveriesCount,
       currentDeliveryNumber: nextOrder?.orderNumber ?? this.completedDeliveriesCount + 1,
       activeContractOrderId: this.activeContractOrderId,
       deliveries: this.deliveries.map((d) => ({ ...d })),
@@ -3003,6 +3572,8 @@ export class VesperaEngine {
       })),
       activePrompt: this.activePrompt,
       toastMessage: this.toastMessage,
+      healAnimActive: this.healAnimTimer > 0,
+      healAnimId: this.healAnimId,
       settings: { ...this.settings },
       score: Math.round(this.score),
       bestScore: Math.round(this.bestScore),
@@ -3034,6 +3605,10 @@ export class VesperaEngine {
 
     this.particleGeo.dispose();
     this.particleMat.dispose();
+    this.rainGeo.dispose();
+    this.rainMat.dispose();
+    this.boltGeo.dispose();
+    this.boltMat.dispose();
     this.ps1RenderTarget.dispose();
     this.ps1PostPass.dispose();
     this.world.dispose();

@@ -1,10 +1,12 @@
-export type TimePhase = 'Tarde' | 'Anoitecer' | 'Noite' | 'Madrugada';
+export type TimePhase = 'Manhã' | 'Tarde' | 'Anoitecer' | 'Noite' | 'Madrugada';
 
 export type LeftHandItem = 'none' | 'parcel_box';
 
 export type ActiveOverlayScreen = 'none' | 'list' | 'map';
 
 export type LanternMode = 'strong' | 'low' | 'off';
+
+export type WeatherKind = 'clear' | 'light_rain' | 'heavy_rain';
 
 export type MonsterArchetype =
   | 'distant_silhouette'
@@ -57,10 +59,16 @@ export type GameOutcome = 'none' | 'day_complete' | 'oil_depleted' | 'forest_los
 
 export type PlantIngredientId = 'flor_orvalho' | 'cogumelo_vidro' | 'folha_cinza';
 
+export type RareIngredientId =
+  | 'esporo_dourado'
+  | 'lagrima_espelho'
+  | 'seiva_salgueiro';
+
 export type IngredientId =
   | PlantIngredientId
   | 'oleo_luminoso'
-  | 'resina';
+  | 'resina'
+  | RareIngredientId;
 
 export type PotionId =
   | 'elixir_orvalho'
@@ -100,12 +108,14 @@ export interface DeliveryOrder {
 }
 
 export interface PlayerUpgrades {
-  lanternLevel: number; // Ateliê de Lanternas: 0..2 (+capacidade e economia de óleo)
-  bagLevel: number; // Armazém de Bolsos: 0..2 (+slots e proteção a frasco frágil)
+  lanternLevel: number; // Lampião Aprimorado: 0..3 (+raio de luz e duração de óleo)
+  bagLevel: number; // Alforjes da Libélula: 0..3 (+capacidade máxima de ingredientes)
   fragileSeals: number; // Loja de Frascos e Rolhas: lacres resistentes acumuláveis
   mapShortcutsUnlocked: boolean; // Banca de Mapas: marca atalhos no mapa e bosque
-  dragonflySpeedLevel: number; // Oficina da Libélula: 0..2 (+velocidade de voo)
-  dragonflyAgilityLevel: number; // Oficina da Libélula: 0..2 (+agilidade de pouso/decolagem)
+  dragonflySpeedLevel: number; // Arnês de Voo: 0..3 (+velocidade de voo da libélula)
+  dragonflyAgilityLevel: number; // Arnês de Voo: 0..3 (+agilidade de pouso/decolagem)
+  cloakLevel: number; // Capa Reforçada: 0..3 (+vitalidade máxima)
+  cauldronLevel: number; // Caldeirão de Cobre: 0..3 (-tempo de preparo e chance de frasco extra)
 }
 
 export interface SpecialConsumables {
@@ -130,6 +140,7 @@ export type InteractableKind =
   | 'critter'
   | 'order_board'
   | 'cauldron'
+  | 'potion_shelf'
   | 'packing_station'
   | 'oil_barrel'
   | 'bed'
@@ -163,6 +174,7 @@ export type ActiveStationModal =
   | 'none'
   | 'order_board'
   | 'cauldron'
+  | 'potion_shelf'
   | 'packing_station'
   | 'plant_bed';
 
@@ -215,6 +227,7 @@ export interface HudSnapshot {
   ingredients: IngredientInventory;
   seeds: PlantSeedInventory;
   craftedPotions: PotionInventory;
+  shelfPotions: PotionInventory;
   packedBoxes: PackedBoxInventory;
   activeParcelTownId: TownId | null;
   hasWateringCan: boolean;
@@ -225,6 +238,8 @@ export interface HudSnapshot {
   isRidingDragonfly: boolean;
   isPointerLocked: boolean;
   nightEscalation: number;
+  weatherState: WeatherKind;
+  rainIntensity: number;
   isBeingDragged: boolean;
   dragIntensity: number;
   struggleProgress: number;
@@ -235,12 +250,15 @@ export interface HudSnapshot {
   playerZ: number;
   playerYaw: number;
   altitude: number;
+  completedDeliveriesCount: number;
   currentDeliveryNumber: number;
   activeContractOrderId: string | null;
   deliveries: DeliveryOrder[];
   faunaMarkers: FaunaMapMarker[];
   activePrompt: { label: string; hint: string; available: boolean } | null;
   toastMessage: string | null;
+  healAnimActive: boolean;
+  healAnimId: number;
   settings: GameSettings;
   score: number;
   bestScore: number;

@@ -1,5 +1,6 @@
 import React from 'react';
 import { getPackedBoxLabel } from '../game/alchemy';
+import { isNightPeriod } from '../game/timeCycle';
 import { computeDeliveryReward, SHOP_CATALOG } from '../game/townCatalog';
 import type { HudSnapshot, ShopId } from '../game/types';
 import { PixelShopItemIcon } from './PixelShopItemIcon';
@@ -20,6 +21,7 @@ export const TownDialogueModal: React.FC<TownDialogueModalProps> = ({
 }) => {
   const dlg = hud.activeDialogue;
   if (!dlg) return null;
+  const isNight = isNightPeriod(hud.hourFloat);
 
   if (dlg.kind === 'shop') {
     const shop = SHOP_CATALOG[dlg.shopId];
@@ -85,15 +87,23 @@ export const TownDialogueModal: React.FC<TownDialogueModalProps> = ({
                     Contrato #{townOrder.orderNumber} · {townOrder.potionName} (+
                     {deliveryReward.coins} moedas de casca)
                   </div>
+                  {!isNight && (
+                    <div className="mt-1 text-xs font-bold text-[#ffd966]">
+                      Entregas nas cidades só podem ser concluídas à noite. Volte ao anoitecer!
+                    </div>
+                  )}
                 </div>
               </div>
 
               <button
                 type="button"
+                disabled={!isNight}
                 onClick={onConfirmDelivery}
-                className="ps1-wood-btn-selected shrink-0 cursor-pointer whitespace-nowrap px-5 py-2.5 text-base font-bold"
+                className={`shrink-0 whitespace-nowrap px-5 py-2.5 text-base font-bold ${
+                  isNight ? 'ps1-wood-btn-selected cursor-pointer' : 'ps1-wood-btn'
+                }`}
               >
-                [ENTREGAR ENCOMENDA]
+                {isNight ? '[ENTREGAR ENCOMENDA]' : 'Aguardando Anoitecer'}
               </button>
             </div>
           )}
@@ -115,72 +125,103 @@ export const TownDialogueModal: React.FC<TownDialogueModalProps> = ({
             </div>
 
             <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
-              {shop.offers.map((offer) => {
-                const available = offer.isAvailable(hud.upgrades, hud.consumables);
-                const canAfford = hud.barkCoins >= offer.cost;
-                const canBuy = available && canAfford;
-                const status = offer.statusLabel(hud.upgrades, hud.consumables);
-
-                return (
-                  <button
-                    key={offer.id}
-                    type="button"
-                    disabled={!canBuy}
-                    onClick={() => onBuyOffer(shop.id, offer.id)}
-                    className={`flex h-full flex-col justify-between gap-3 p-3.5 text-left ${
-                      canBuy
-                        ? 'ps1-wood-btn cursor-pointer hover:border-[#ffd966]'
-                        : 'ps1-wood-btn'
-                    }`}
-                  >
-                    <div className="flex w-full items-start gap-3">
-                      {/* Ícone pixel art nítido na prateleira */}
-                      <div className="flex h-14 w-14 shrink-0 items-center justify-center border-2 border-[#120904] bg-[#160c05] shadow-[inset_1px_1px_0_0_#4a2d18]">
-                        <PixelShopItemIcon id={offer.id} size={40} />
-                      </div>
-
-                      <div className="min-w-0 flex-1">
-                        <div className="text-lg font-bold leading-snug text-white">
-                          {offer.name}
-                        </div>
-                        <div className="mt-0.5 text-xs font-bold uppercase tracking-wide text-white/90">
-                          {status}
-                        </div>
-                        <p className="mt-1.5 text-sm leading-snug text-white">
-                          {offer.effectText}
-                        </p>
-                      </div>
-                    </div>
-
-                    {/* Divisória de prateleira + Etiqueta de papel rasgado (#1f1208) + Botão rústico [COMPRAR] */}
-                    <div className="flex w-full flex-wrap items-center justify-between gap-2 border-t-2 border-[#120904] pt-2.5 shadow-[inset_0_1px_0_#5c381e]">
-                      <TornPaperNote
-                        pxWidth={92}
-                        className="inline-block"
-                        contentClassName="px-3 py-1.5 text-xs font-bold text-[#1f1208] [text-shadow:none]"
-                      >
-                        {offer.cost} moedas de casca
-                      </TornPaperNote>
-
-                      <span
-                        className={`inline-block border-2 px-3.5 py-1.5 text-sm font-bold uppercase text-white ${
-                          !available
-                            ? 'border-[#5c381e] bg-[#1a0e06]'
-                            : canBuy
-                            ? 'border-white bg-[#2c190c] underline decoration-2 underline-offset-4'
-                            : 'border-[#5c381e] bg-[#1a0e06]'
-                        }`}
-                      >
-                        {!available
-                          ? 'Esgotado'
-                          : canAfford
-                          ? '[COMPRAR]'
-                          : 'Sem Moedas'}
-                      </span>
-                    </div>
-                  </button>
+              {(() => {
+                const totalIngredients = Object.values(hud.ingredients).reduce(
+                  (a, b) => a + b,
+                  0
                 );
-              })}
+                const shopCtx = {
+                  oilFlasks: hud.oilFlasks,
+                  maxOilFlasks: hud.maxOilFlasks,
+                  ingredientsCount: totalIngredients,
+                  maxIngredients: hud.maxIngredients,
+                };
+                return shop.offers.map((offer) => {
+                  const available = offer.isAvailable(hud.upgrades, hud.consumables, shopCtx);
+                  const canAfford = hud.barkCoins >= offer.cost;
+                  const canBuy = available && canAfford;
+                  const status = offer.statusLabel(hud.upgrades, hud.consumables, shopCtx);
+                  const isMaxed = status === 'MÁXIMO';
+                  const isOilFull =
+                    !available &&
+                    (offer.id === 'atelier_oil_refill' ||
+                      offer.id === 'mirror_oil_refill' ||
+                      offer.id === 'willow_oil_refill');
+                  const isBagFull = !available && offer.id.startsWith('rare_');
+
+                  return (
+                    <button
+                      key={offer.id}
+                      type="button"
+                      disabled={!canBuy}
+                      onClick={() => onBuyOffer(shop.id, offer.id)}
+                      className={`flex h-full flex-col justify-between gap-3 p-3.5 text-left ${
+                        canBuy
+                          ? 'ps1-wood-btn cursor-pointer hover:border-[#ffd966]'
+                          : 'ps1-wood-btn'
+                      }`}
+                    >
+                      <div className="flex w-full items-start gap-3">
+                        {/* Ícone pixel art nítido na prateleira */}
+                        <div className="flex h-14 w-14 shrink-0 items-center justify-center border-2 border-[#120904] bg-[#160c05] shadow-[inset_1px_1px_0_0_#4a2d18]">
+                          <PixelShopItemIcon id={offer.id} size={40} />
+                        </div>
+
+                        <div className="min-w-0 flex-1">
+                          <div className="text-lg font-bold leading-snug text-white [text-shadow:2px_2px_0px_#000000]">
+                            {offer.name}
+                          </div>
+                          <div
+                            className={`mt-0.5 text-xs font-bold uppercase tracking-wide [text-shadow:2px_2px_0px_#000000] ${
+                              isMaxed ? 'text-[#ffd966]' : 'text-white/90'
+                            }`}
+                          >
+                            {status}
+                          </div>
+                          <p className="mt-1.5 text-sm leading-snug text-white [text-shadow:2px_2px_0px_#000000]">
+                            {offer.effectText}
+                          </p>
+                        </div>
+                      </div>
+
+                      {/* Divisória de prateleira + Etiqueta de papel rasgado (#1f1208) + Botão rústico [COMPRAR] */}
+                      <div className="flex w-full flex-wrap items-center justify-between gap-2 border-t-2 border-[#120904] pt-2.5 shadow-[inset_0_1px_0_#5c381e]">
+                        <TornPaperNote
+                          pxWidth={92}
+                          className="inline-block"
+                          contentClassName="px-3 py-1.5 text-xs font-bold text-[#1f1208] [text-shadow:none]"
+                        >
+                          {isMaxed ? 'MÁXIMO' : `${offer.cost} moedas de casca`}
+                        </TornPaperNote>
+
+                        <span
+                          className={`inline-block border-2 px-3.5 py-1.5 text-sm font-bold uppercase [text-shadow:2px_2px_0px_#000000] ${
+                            isMaxed
+                              ? 'border-[#ffd966] bg-[#1a0e06] text-[#ffd966]'
+                              : !available
+                              ? 'border-[#5c381e] bg-[#1a0e06] text-white'
+                              : canBuy
+                              ? 'border-white bg-[#2c190c] text-white underline decoration-2 underline-offset-4'
+                              : 'border-[#5c381e] bg-[#1a0e06] text-white'
+                          }`}
+                        >
+                          {isMaxed
+                            ? 'MÁXIMO'
+                            : isOilFull
+                            ? `Limite (${hud.oilFlasks}/${hud.maxOilFlasks})`
+                            : isBagFull
+                            ? 'Mochila Cheia'
+                            : !available
+                            ? 'Esgotado'
+                            : canAfford
+                            ? '[COMPRAR]'
+                            : 'Sem Moedas'}
+                        </span>
+                      </div>
+                    </button>
+                  );
+                });
+              })()}
             </div>
           </div>
         </div>
@@ -192,7 +233,7 @@ export const TownDialogueModal: React.FC<TownDialogueModalProps> = ({
   const order = hud.deliveries.find((d) => d.id === dlg.orderId);
   const looseCount = order ? hud.craftedPotions[order.potionId] : 0;
   const packedCount = order ? hud.packedBoxes[order.townId] : 0;
-  const canDeliver = Boolean(order && !order.delivered && packedCount > 0);
+  const canDeliver = Boolean(order && !order.delivered && packedCount > 0 && isNight);
   const packedLabel = order ? getPackedBoxLabel(order.townName) : 'Caixa Embalada';
 
   return (
@@ -239,7 +280,9 @@ export const TownDialogueModal: React.FC<TownDialogueModalProps> = ({
                 Conteúdo: {order.potionName} ({order.recipeLabel})
               </div>
               <div className="mt-1 text-sm">
-                {packedCount > 0
+                {!isNight
+                  ? 'Entregas bloqueadas durante o dia — este pedido aguarda o anoitecer para ser concluído.'
+                  : packedCount > 0
                   ? `Lacrada na mochila (${packedCount}x) — entregue abaixo.`
                   : looseCount > 0
                   ? `Poção solta na bolsa (${looseCount}x) — embale e lacre na cabana antes de entregar.`
@@ -262,7 +305,11 @@ export const TownDialogueModal: React.FC<TownDialogueModalProps> = ({
               canDeliver ? 'ps1-wood-btn-selected cursor-pointer' : 'ps1-wood-btn'
             }`}
           >
-            {packedCount > 0 ? '[ENTREGAR ENCOMENDA]' : 'Exige Caixa Embalada'}
+            {!isNight
+              ? 'Entregas apenas à noite'
+              : packedCount > 0
+              ? '[ENTREGAR ENCOMENDA]'
+              : 'Exige Caixa Embalada'}
           </button>
         </div>
       </div>

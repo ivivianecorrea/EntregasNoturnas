@@ -1,19 +1,30 @@
-import { TOWN_A, TOWN_B, TOWN_C, TOWN_NAMES } from './alchemy';
+import { INGREDIENT_NAMES, TOWN_A, TOWN_B, TOWN_C, TOWN_NAMES } from './alchemy';
 import type {
   DeliveryOrder,
+  IngredientId,
   PlayerUpgrades,
   ShopId,
   SpecialConsumables,
   TownId,
 } from './types';
 
+export const MAX_OIL_FLASKS = 2;
+export const MAX_UPGRADE_LEVEL = 3;
+
+export interface ShopPurchaseContext {
+  oilFlasks?: number;
+  maxOilFlasks?: number;
+  ingredientsCount?: number;
+  maxIngredients?: number;
+}
+
 export interface ShopItemOffer {
   id: string;
   name: string;
   cost: number;
   effectText: string;
-  isAvailable: (u: PlayerUpgrades, c: SpecialConsumables) => boolean;
-  statusLabel: (u: PlayerUpgrades, c: SpecialConsumables) => string;
+  isAvailable: (u: PlayerUpgrades, c: SpecialConsumables, ctx?: ShopPurchaseContext) => boolean;
+  statusLabel: (u: PlayerUpgrades, c: SpecialConsumables, ctx?: ShopPurchaseContext) => string;
 }
 
 export interface ShopDefinition {
@@ -64,6 +75,35 @@ export const TOWN_METADATA: TownBlockMeta[] = [
   },
 ];
 
+function isOilSlotAvailable(ctx?: ShopPurchaseContext): boolean {
+  if (!ctx || ctx.oilFlasks === undefined) return true;
+  const cap = ctx.maxOilFlasks ?? MAX_OIL_FLASKS;
+  return ctx.oilFlasks < cap;
+}
+
+function oilSlotStatusLabel(ctx?: ShopPurchaseContext): string {
+  const cap = ctx?.maxOilFlasks ?? MAX_OIL_FLASKS;
+  const cur = ctx?.oilFlasks;
+  if (cur !== undefined) {
+    return cur >= cap ? `Mochila cheia (${cur}/${cap})` : `Na mochila: ${cur}/${cap}`;
+  }
+  return `Limite: ${cap} frascos`;
+}
+
+function isIngredientSlotAvailable(ctx?: ShopPurchaseContext): boolean {
+  if (!ctx || ctx.ingredientsCount === undefined || ctx.maxIngredients === undefined) return true;
+  return ctx.ingredientsCount < ctx.maxIngredients;
+}
+
+function rareIngredientStatusLabel(ctx?: ShopPurchaseContext): string {
+  if (ctx?.ingredientsCount !== undefined && ctx?.maxIngredients !== undefined) {
+    return ctx.ingredientsCount >= ctx.maxIngredients
+      ? `Mochila cheia (${ctx.ingredientsCount}/${ctx.maxIngredients})`
+      : 'Raro exclusivo';
+  }
+  return 'Raro exclusivo';
+}
+
 export const SHOP_CATALOG: Record<ShopId, ShopDefinition> = {
   lantern_atelier: {
     id: 'lantern_atelier',
@@ -72,7 +112,7 @@ export const SHOP_CATALOG: Record<ShopId, ShopDefinition> = {
     name: 'Ateliê de Lanternas',
     keeperName: 'Mestre Bolota',
     greeting:
-      'Se a escuridão piscar para você, pisque com mais querosene. Meus esporos juram que funciona.',
+      'Se a escuridão piscar para você, pisque com mais luz e esporos dourados. Só não tente enfiar mais de 2 frascos de óleo na bolsa.',
     signLines: ['ATELIE DE', 'LANTERNAS', 'OLEO & PAVIO'],
     accentHex: 0xffb34d,
     localX: -4.2,
@@ -81,19 +121,28 @@ export const SHOP_CATALOG: Record<ShopId, ShopDefinition> = {
     offers: [
       {
         id: 'lantern_capacity',
-        name: 'Tanque de Vidro Duplo',
+        name: 'Lampião Aprimorado',
         cost: 30,
-        effectText: 'Aumenta capacidade máxima do lampião (+40%) e reduz gasto de óleo',
-        isAvailable: (u) => u.lanternLevel < 2,
-        statusLabel: (u) => (u.lanternLevel >= 2 ? 'Máximo (Nv. 2)' : `Nível ${u.lanternLevel}/2`),
+        effectText: 'Aumenta o raio de iluminação noturna e faz o óleo durar mais tempo',
+        isAvailable: (u) => u.lanternLevel < MAX_UPGRADE_LEVEL,
+        statusLabel: (u) =>
+          u.lanternLevel >= MAX_UPGRADE_LEVEL ? 'MÁXIMO' : `Nível ${u.lanternLevel}/3`,
       },
       {
         id: 'atelier_oil_refill',
-        name: 'Frasco de Óleo de Esporos',
+        name: 'Óleo de Lampião',
         cost: 15,
-        effectText: '+1 Frasco de Óleo [R] e enche o lampião na hora',
-        isAvailable: () => true,
-        statusLabel: () => 'Estoque fresco',
+        effectText: '+1 Frasco de Óleo [R] (máx. 2) e enche o lampião na hora',
+        isAvailable: (_u, _c, ctx) => isOilSlotAvailable(ctx),
+        statusLabel: (_u, _c, ctx) => oilSlotStatusLabel(ctx),
+      },
+      {
+        id: 'rare_esporo_dourado',
+        name: INGREDIENT_NAMES.esporo_dourado,
+        cost: 24,
+        effectText: 'Ingrediente raro exclusivo da Clarabóia para catalisar poções no Caldeirão',
+        isAvailable: (_u, _c, ctx) => isIngredientSlotAvailable(ctx),
+        statusLabel: (_u, _c, ctx) => rareIngredientStatusLabel(ctx),
       },
     ],
   },
@@ -104,8 +153,8 @@ export const SHOP_CATALOG: Record<ShopId, ShopDefinition> = {
     name: 'Armazém de Bolsos',
     keeperName: 'Alfaiate Trapo',
     greeting:
-      'Costurei bolsos extras no forro para você carregar muito mais ingredientes, frascos de óleo reserva e poções sem apertar.',
-    signLines: ['ARMAZEM DE', 'BOLSOS', 'INGRED. & OLEO'],
+      'Alforjes reforçados para a libélula e capas costuradas com musgo espesso para aguentar a floresta noturna.',
+    signLines: ['ARMAZEM DE', 'ALFORJES', 'BOLSOS & CAPAS'],
     accentHex: 0x62f5c0,
     localX: 4.2,
     localZ: 4.5,
@@ -113,19 +162,21 @@ export const SHOP_CATALOG: Record<ShopId, ShopDefinition> = {
     offers: [
       {
         id: 'bag_expansion',
-        name: 'Bolsos Amplos de Forro',
+        name: 'Alforjes da Libélula',
         cost: 35,
-        effectText: '+12 espaços de ingredientes, +2 Frascos de Óleo extra e +2 poções na bolsa',
-        isAvailable: (u) => u.bagLevel < 2,
-        statusLabel: (u) => (u.bagLevel >= 2 ? 'Máximo (Nv. 2)' : `Nível ${u.bagLevel}/2`),
+        effectText: 'Aumenta a capacidade máxima de ingredientes que você carrega na mochila (+10)',
+        isAvailable: (u) => u.bagLevel < MAX_UPGRADE_LEVEL,
+        statusLabel: (u) =>
+          u.bagLevel >= MAX_UPGRADE_LEVEL ? 'MÁXIMO' : `Nível ${u.bagLevel}/3`,
       },
       {
-        id: 'extra_oil_pouch',
-        name: 'Cinturão de Óleo Extra',
-        cost: 18,
-        effectText: 'Ganha +2 Frascos de Óleo [R] imediatamente até o limite da bolsa',
-        isAvailable: () => true,
-        statusLabel: (u) => `Limite: ${getMaxOilFlasksForUpgrade(u)} frascos`,
+        id: 'reinforced_cloak',
+        name: 'Capa Reforçada',
+        cost: 34,
+        effectText: 'Aumenta a vitalidade máxima do jogador (+25 PV por nível)',
+        isAvailable: (u) => u.cloakLevel < MAX_UPGRADE_LEVEL,
+        statusLabel: (u) =>
+          u.cloakLevel >= MAX_UPGRADE_LEVEL ? 'MÁXIMO' : `Nível ${u.cloakLevel}/3`,
       },
     ],
   },
@@ -136,13 +187,38 @@ export const SHOP_CATALOG: Record<ShopId, ShopDefinition> = {
     name: 'Loja de Frascos e Rolhas',
     keeperName: 'Velha Rolha',
     greeting:
-      'Vidro soprado na névoa e caixas reforçadas com breu que não quebram nem se você cair ou for puxado para o mato.',
-    signLines: ['FRASCOS E', 'ROLHAS', 'CAIXA REFORCADA'],
+      'Cobre martelado para o caldeirão render frascos extras na estante, além de lágrimas do espelho e óleo para sua viagem.',
+    signLines: ['FRASCOS E', 'CALDEIRAO', 'COBRE & ROLHAS'],
     accentHex: 0x99b8ff,
     localX: -4.4,
     localZ: 4.4,
     rotY: Math.PI * 0.22,
     offers: [
+      {
+        id: 'copper_cauldron',
+        name: 'Caldeirão de Cobre',
+        cost: 38,
+        effectText: 'Reduz tempo de preparo das poções e dá chance de gerar +1 frasco na estante',
+        isAvailable: (u) => u.cauldronLevel < MAX_UPGRADE_LEVEL,
+        statusLabel: (u) =>
+          u.cauldronLevel >= MAX_UPGRADE_LEVEL ? 'MÁXIMO' : `Nível ${u.cauldronLevel}/3`,
+      },
+      {
+        id: 'mirror_oil_refill',
+        name: 'Óleo de Lampião',
+        cost: 15,
+        effectText: '+1 Frasco de Óleo [R] (máx. 2) e enche o lampião na hora',
+        isAvailable: (_u, _c, ctx) => isOilSlotAvailable(ctx),
+        statusLabel: (_u, _c, ctx) => oilSlotStatusLabel(ctx),
+      },
+      {
+        id: 'rare_lagrima_espelho',
+        name: INGREDIENT_NAMES.lagrima_espelho,
+        cost: 24,
+        effectText: "Ingrediente raro exclusivo de Ponte do Espelho d'Água para poções",
+        isAvailable: (_u, _c, ctx) => isIngredientSlotAvailable(ctx),
+        statusLabel: (_u, _c, ctx) => rareIngredientStatusLabel(ctx),
+      },
       {
         id: 'sound_flask',
         name: 'Frasco de Suspiro/Som [G]',
@@ -181,7 +257,7 @@ export const SHOP_CATALOG: Record<ShopId, ShopDefinition> = {
         cost: 30,
         effectText: 'Marca atalhos seguros no [3] Mapa e protege esses desvios contra emboscadas',
         isAvailable: (u) => !u.mapShortcutsUnlocked,
-        statusLabel: (u) => (u.mapShortcutsUnlocked ? 'Atalhos seguros ativos' : 'Desbloqueia atalhos'),
+        statusLabel: (u) => (u.mapShortcutsUnlocked ? 'MÁXIMO' : 'Desbloqueia atalhos'),
       },
     ],
   },
@@ -192,13 +268,29 @@ export const SHOP_CATALOG: Record<ShopId, ShopDefinition> = {
     name: 'Botica de Viagem',
     keeperName: 'Vovó Sálvia',
     greeting:
-      'Fadas-Gralha adoram açúcar quase tanto quanto roubar suas coisas. E o tônico faz seus pés correrem direto de volta à libélula.',
-    signLines: ['BOTICA DE', 'VIAGEM', 'DOCES & TONICOS'],
+      'Seiva rara das raízes fundas, óleo fresco e doces para enganar Fadas-Gralha no escuro.',
+    signLines: ['BOTICA DE', 'VIAGEM', 'SEIVA & OLEO'],
     accentHex: 0xff82a9,
     localX: -4.2,
     localZ: 4.4,
     rotY: Math.PI * 0.22,
     offers: [
+      {
+        id: 'willow_oil_refill',
+        name: 'Óleo de Lampião',
+        cost: 15,
+        effectText: '+1 Frasco de Óleo [R] (máx. 2) e enche o lampião na hora',
+        isAvailable: (_u, _c, ctx) => isOilSlotAvailable(ctx),
+        statusLabel: (_u, _c, ctx) => oilSlotStatusLabel(ctx),
+      },
+      {
+        id: 'rare_seiva_salgueiro',
+        name: INGREDIENT_NAMES.seiva_salgueiro,
+        cost: 24,
+        effectText: 'Ingrediente raro exclusivo da Raiz Oca do Salgueiro para poções',
+        isAvailable: (_u, _c, ctx) => isIngredientSlotAvailable(ctx),
+        statusLabel: (_u, _c, ctx) => rareIngredientStatusLabel(ctx),
+      },
       {
         id: 'fairy_sweets',
         name: 'Doces Brilhantes [T]',
@@ -224,8 +316,8 @@ export const SHOP_CATALOG: Record<ShopId, ShopDefinition> = {
     name: 'Oficina da Libélula',
     keeperName: 'Mecânica Asa-Verde',
     greeting:
-      'Polindo as quatro asas com cera de salgueiro! Decolagem relâmpago e alcance de voo bem maior pela floresta.',
-    signLines: ['OFICINA DA', 'LIBELULA', 'DECOLAGEM & ALCANCE'],
+      'Arnês aerodinâmico de cipó e couro! Sua libélula vai cortar a chuva noturna muito mais rápido.',
+    signLines: ['OFICINA DA', 'LIBELULA', 'ARNES DE VOO'],
     accentHex: 0x5df2a2,
     localX: 4.2,
     localZ: 4.4,
@@ -233,12 +325,14 @@ export const SHOP_CATALOG: Record<ShopId, ShopDefinition> = {
     offers: [
       {
         id: 'wing_tuning',
-        name: 'Cera de Asa & Sela Leve',
+        name: 'Arnês de Voo',
         cost: 35,
-        effectText: 'Decolagem mais rápida, maior alcance/altitude de voo e menor gasto de óleo no ar',
-        isAvailable: (u) => u.dragonflySpeedLevel < 2,
+        effectText: 'Aumenta a velocidade de voo da libélula e melhora a decolagem',
+        isAvailable: (u) => u.dragonflySpeedLevel < MAX_UPGRADE_LEVEL,
         statusLabel: (u) =>
-          u.dragonflySpeedLevel >= 2 ? 'Máximo (Nv. 2)' : `Nível ${u.dragonflySpeedLevel}/2`,
+          u.dragonflySpeedLevel >= MAX_UPGRADE_LEVEL
+            ? 'MÁXIMO'
+            : `Nível ${u.dragonflySpeedLevel}/3`,
       },
     ],
   },
@@ -252,6 +346,8 @@ export function createInitialUpgrades(): PlayerUpgrades {
     mapShortcutsUnlocked: false,
     dragonflySpeedLevel: 0,
     dragonflyAgilityLevel: 0,
+    cloakLevel: 0,
+    cauldronLevel: 0,
   };
 }
 
@@ -264,11 +360,11 @@ export function createInitialConsumables(): SpecialConsumables {
 }
 
 export function getMaxLanternOilForUpgrade(upgrades: PlayerUpgrades): number {
-  return 100 + upgrades.lanternLevel * 40;
+  return 100 + upgrades.lanternLevel * 35;
 }
 
 export function getLanternDrainMultiplier(upgrades: PlayerUpgrades): number {
-  return Math.max(0.55, 1 - upgrades.lanternLevel * 0.2);
+  return Math.max(0.5, 1 - upgrades.lanternLevel * 0.16);
 }
 
 export function getMaxPotionsForUpgrade(upgrades: PlayerUpgrades): number {
@@ -276,11 +372,23 @@ export function getMaxPotionsForUpgrade(upgrades: PlayerUpgrades): number {
 }
 
 export function getMaxIngredientStockForUpgrade(upgrades: PlayerUpgrades): number {
-  return 18 + upgrades.bagLevel * 12;
+  return 18 + upgrades.bagLevel * 10;
 }
 
-export function getMaxOilFlasksForUpgrade(upgrades: PlayerUpgrades): number {
-  return 3 + upgrades.bagLevel * 2;
+export function getMaxOilFlasksForUpgrade(_upgrades?: PlayerUpgrades): number {
+  return MAX_OIL_FLASKS;
+}
+
+export function getMaxHealthForUpgrade(upgrades: PlayerUpgrades): number {
+  return 100 + upgrades.cloakLevel * 25;
+}
+
+export function getCauldronBrewDurationMs(upgrades: PlayerUpgrades): number {
+  return Math.max(600, 1800 - upgrades.cauldronLevel * 400);
+}
+
+export function getCauldronExtraBottleChance(upgrades: PlayerUpgrades): number {
+  return Math.min(0.6, Math.max(0, upgrades.cauldronLevel * 0.2));
 }
 
 export function hasFragileProtection(upgrades: PlayerUpgrades): boolean {
@@ -296,10 +404,10 @@ export function getDragonflyFlightModifiers(upgrades: PlayerUpgrades): {
 } {
   return {
     speedMult: 1 + upgrades.dragonflySpeedLevel * 0.25,
-    agilityMult: 1 + upgrades.dragonflyAgilityLevel * 0.35,
-    takeoffBoost: 1 + upgrades.dragonflyAgilityLevel * 0.45,
-    maxAltitude: 26 + upgrades.dragonflySpeedLevel * 8,
-    flightOilEfficiencyMult: Math.max(0.55, 1 - upgrades.dragonflySpeedLevel * 0.2),
+    agilityMult: 1 + upgrades.dragonflyAgilityLevel * 0.3,
+    takeoffBoost: 1 + upgrades.dragonflyAgilityLevel * 0.35,
+    maxAltitude: 26 + upgrades.dragonflySpeedLevel * 6,
+    flightOilEfficiencyMult: Math.max(0.55, 1 - upgrades.dragonflySpeedLevel * 0.15),
   };
 }
 
@@ -311,6 +419,8 @@ export interface PurchaseResult {
   consumables: SpecialConsumables;
   oilFlasksGain: number;
   immediateOilFill: number;
+  ingredientGain: { id: IngredientId; amount: number } | null;
+  healthGain: number;
 }
 
 export function purchaseShopOffer(
@@ -318,41 +428,49 @@ export function purchaseShopOffer(
   offerId: string,
   barkCoins: number,
   upgrades: PlayerUpgrades,
-  consumables: SpecialConsumables
+  consumables: SpecialConsumables,
+  ctx?: ShopPurchaseContext
 ): PurchaseResult {
   const shop = SHOP_CATALOG[shopId];
   const offer = shop?.offers.find((o) => o.id === offerId);
+  const emptyResult = {
+    barkCoins,
+    upgrades,
+    consumables,
+    oilFlasksGain: 0,
+    immediateOilFill: 0,
+    ingredientGain: null as { id: IngredientId; amount: number } | null,
+    healthGain: 0,
+  };
+
   if (!shop || !offer) {
     return {
       ok: false,
       message: 'Item indisponível no balcão.',
-      barkCoins,
-      upgrades,
-      consumables,
-      oilFlasksGain: 0,
-      immediateOilFill: 0,
+      ...emptyResult,
     };
   }
-  if (!offer.isAvailable(upgrades, consumables)) {
+  if (!offer.isAvailable(upgrades, consumables, ctx)) {
+    const isOilOffer =
+      offerId === 'atelier_oil_refill' ||
+      offerId === 'mirror_oil_refill' ||
+      offerId === 'willow_oil_refill';
+    const isRareOffer = offerId.startsWith('rare_');
     return {
       ok: false,
-      message: 'Você já possui o limite ou melhoria máxima deste item.',
-      barkCoins,
-      upgrades,
-      consumables,
-      oilFlasksGain: 0,
-      immediateOilFill: 0,
+      message: isOilOffer
+        ? `Limite máximo de Óleo de Lampião atingido (${ctx?.oilFlasks ?? MAX_OIL_FLASKS}/${ctx?.maxOilFlasks ?? MAX_OIL_FLASKS}).`
+        : isRareOffer
+        ? `Mochila de ingredientes cheia (${ctx?.ingredientsCount ?? 0}/${ctx?.maxIngredients ?? 18}).`
+        : 'Você já possui o nível máximo desta melhoria.',
+      ...emptyResult,
     };
   }
   if (barkCoins < offer.cost) {
     return {
       ok: false,
       message: `Faltam ${offer.cost - barkCoins} moedas de casca para ${offer.name}.`,
-      barkCoins,
-      upgrades,
-      consumables,
-      oilFlasksGain: 0,
-      immediateOilFill: 0,
+      ...emptyResult,
     };
   }
 
@@ -360,21 +478,38 @@ export function purchaseShopOffer(
   const nextConsumables: SpecialConsumables = { ...consumables };
   let oilFlasksGain = 0;
   let immediateOilFill = 0;
+  let ingredientGain: { id: IngredientId; amount: number } | null = null;
+  let healthGain = 0;
 
   switch (offerId) {
     case 'lantern_capacity':
-      nextUpgrades.lanternLevel += 1;
-      immediateOilFill = 40;
+      nextUpgrades.lanternLevel = Math.min(MAX_UPGRADE_LEVEL, nextUpgrades.lanternLevel + 1);
+      immediateOilFill = 35;
       break;
     case 'atelier_oil_refill':
+    case 'mirror_oil_refill':
+    case 'willow_oil_refill':
       oilFlasksGain = 1;
       immediateOilFill = 35;
       break;
     case 'bag_expansion':
-      nextUpgrades.bagLevel += 1;
+      nextUpgrades.bagLevel = Math.min(MAX_UPGRADE_LEVEL, nextUpgrades.bagLevel + 1);
       break;
-    case 'extra_oil_pouch':
-      oilFlasksGain = 2;
+    case 'reinforced_cloak':
+      nextUpgrades.cloakLevel = Math.min(MAX_UPGRADE_LEVEL, nextUpgrades.cloakLevel + 1);
+      healthGain = 25;
+      break;
+    case 'copper_cauldron':
+      nextUpgrades.cauldronLevel = Math.min(MAX_UPGRADE_LEVEL, nextUpgrades.cauldronLevel + 1);
+      break;
+    case 'rare_esporo_dourado':
+      ingredientGain = { id: 'esporo_dourado', amount: 1 };
+      break;
+    case 'rare_lagrima_espelho':
+      ingredientGain = { id: 'lagrima_espelho', amount: 1 };
+      break;
+    case 'rare_seiva_salgueiro':
+      ingredientGain = { id: 'seiva_salgueiro', amount: 1 };
       break;
     case 'sound_flask':
       nextConsumables.soundFlasks += 1;
@@ -392,8 +527,14 @@ export function purchaseShopOffer(
       nextConsumables.sprintTonics += 1;
       break;
     case 'wing_tuning':
-      nextUpgrades.dragonflySpeedLevel += 1;
-      nextUpgrades.dragonflyAgilityLevel += 1;
+      nextUpgrades.dragonflySpeedLevel = Math.min(
+        MAX_UPGRADE_LEVEL,
+        nextUpgrades.dragonflySpeedLevel + 1
+      );
+      nextUpgrades.dragonflyAgilityLevel = Math.min(
+        MAX_UPGRADE_LEVEL,
+        nextUpgrades.dragonflyAgilityLevel + 1
+      );
       break;
   }
 
@@ -405,6 +546,8 @@ export function purchaseShopOffer(
     consumables: nextConsumables,
     oilFlasksGain,
     immediateOilFill,
+    ingredientGain,
+    healthGain,
   };
 }
 

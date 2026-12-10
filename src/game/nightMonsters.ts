@@ -307,8 +307,11 @@ export function getLanternLightProfile(
   oil: number,
   atmosphereWarmth: number,
   isInCabin = false,
-  drainMultiplier = 1
+  drainMultiplier = 1,
+  lanternLevel = 0
 ): LanternLightProfile {
+  const radiusMult = 1 + Math.max(0, Math.min(3, lanternLevel)) * 0.22;
+
   if (oil <= 0.01) {
     return {
       effectiveState: 'ember',
@@ -331,7 +334,7 @@ export function getLanternLightProfile(
     return {
       effectiveState: 'low',
       label: 'Luz Baixa',
-      radius: 12.5,
+      radius: Number((12.5 * radiusMult).toFixed(2)),
       intensity: 2.15 * atmosphereWarmth,
       oilDrainPerSec: (isInCabin ? 0.06 : 0.30) * drainMultiplier,
     };
@@ -339,7 +342,7 @@ export function getLanternLightProfile(
   return {
     effectiveState: 'strong',
     label: 'Luz Forte',
-    radius: 28,
+    radius: Number((28 * radiusMult).toFixed(2)),
     intensity: 5.55 * atmosphereWarmth,
     oilDrainPerSec: (isInCabin ? 0.15 : 1.15) * drainMultiplier,
   };

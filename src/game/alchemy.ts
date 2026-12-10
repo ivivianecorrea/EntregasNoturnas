@@ -1,3 +1,4 @@
+import { isNightPeriod } from './timeCycle';
 import type {
   DeliveryOrder,
   HudSnapshot,
@@ -56,6 +57,24 @@ export const INGREDIENT_LIST: IngredientMeta[] = [
     shortHint: 'Sapo-de-Musgo',
     accentHex: '#7ad975',
   },
+  {
+    id: 'esporo_dourado',
+    name: 'Esporo Dourado',
+    shortHint: 'Raro · Clarabóia dos Cogumelos',
+    accentHex: '#ffd966',
+  },
+  {
+    id: 'lagrima_espelho',
+    name: 'Lágrima do Espelho',
+    shortHint: "Raro · Ponte do Espelho d'Água",
+    accentHex: '#94d9ff',
+  },
+  {
+    id: 'seiva_salgueiro',
+    name: 'Seiva de Salgueiro',
+    shortHint: 'Raro · Raiz Oca do Salgueiro',
+    accentHex: '#e68c5c',
+  },
 ];
 
 export const INGREDIENT_NAMES: Record<IngredientId, string> = {
@@ -64,6 +83,9 @@ export const INGREDIENT_NAMES: Record<IngredientId, string> = {
   folha_cinza: 'Folha de Cinza',
   oleo_luminoso: 'Óleo Luminoso',
   resina: 'Resina de Musgo',
+  esporo_dourado: 'Esporo Dourado',
+  lagrima_espelho: 'Lágrima do Espelho',
+  seiva_salgueiro: 'Seiva de Salgueiro',
 };
 
 export const POTION_NAMES: Record<PotionId, string> = {
@@ -88,8 +110,9 @@ export function getDeliveryHudStatus(
   hud: Pick<
     HudSnapshot,
     'activeContractOrderId' | 'deliveries' | 'ingredients' | 'craftedPotions' | 'packedBoxes'
-  >
+  > & { hourFloat?: number }
 ): DeliveryHudStatus {
+  const isNight = hud.hourFloat === undefined ? true : isNightPeriod(hud.hourFloat);
   const activeContract = hud.activeContractOrderId
     ? hud.deliveries.find((d) => d.id === hud.activeContractOrderId && !d.delivered) ?? null
     : null;
@@ -101,7 +124,9 @@ export function getDeliveryHudStatus(
       return {
         state: 3,
         contractLine,
-        stepLine: `Chegue em segurança até ${activeContract.townName} e entregue o pacote.`,
+        stepLine: isNight
+          ? `Chegue em segurança até ${activeContract.townName} e entregue o pacote.`
+          : `Aguarda o anoitecer para entregar em ${activeContract.townName}.`,
       };
     }
 
@@ -109,7 +134,9 @@ export function getDeliveryHudStatus(
       return {
         state: 2,
         contractLine,
-        stepLine: 'Vá até a estação de embalagem para lacrar a caixa.',
+        stepLine: isNight
+          ? 'Vá até a estação de embalagem para lacrar a caixa.'
+          : 'Aguarda o anoitecer · Embale a caixa na bancada.',
       };
     }
 
@@ -119,7 +146,9 @@ export function getDeliveryHudStatus(
     return {
       state: 1,
       contractLine,
-      stepLine: `Caldeirão: ${activeContract.potionName} (${countA}/1x ${INGREDIENT_NAMES[ingA]}, ${countB}/1x ${INGREDIENT_NAMES[ingB]})`,
+      stepLine: isNight
+        ? `Caldeirão: ${activeContract.potionName} (${countA}/1x ${INGREDIENT_NAMES[ingA]}, ${countB}/1x ${INGREDIENT_NAMES[ingB]})`
+        : `Aguarda o anoitecer · Caldeirão: ${activeContract.potionName} (${countA}/1x ${INGREDIENT_NAMES[ingA]}, ${countB}/1x ${INGREDIENT_NAMES[ingB]})`,
     };
   }
 
@@ -136,7 +165,9 @@ export function getDeliveryHudStatus(
   return {
     state: 0,
     contractLine: 'Contrato: Nenhum ativo',
-    stepLine: 'Selecione um pedido no mural.',
+    stepLine: isNight
+      ? 'Selecione um pedido no mural.'
+      : 'Dia: colete e prepare suprimentos (pedidos ao anoitecer).',
   };
 }
 
@@ -157,6 +188,9 @@ export function createEmptyIngredients(): IngredientInventory {
     folha_cinza: 0,
     oleo_luminoso: 0,
     resina: 0,
+    esporo_dourado: 0,
+    lagrima_espelho: 0,
+    seiva_salgueiro: 0,
   };
 }
 
@@ -173,6 +207,70 @@ export function createEmptyPotions(): PotionInventory {
     elixir_orvalho: 0,
     tonico_nevoa: 0,
     essencia_cinzas: 0,
+  };
+}
+
+export function storePotionInShelf(
+  potionId: PotionId,
+  craftedPotions: PotionInventory,
+  shelfPotions: PotionInventory
+): {
+  ok: boolean;
+  craftedPotions: PotionInventory;
+  shelfPotions: PotionInventory;
+  message: string;
+} {
+  if ((craftedPotions[potionId] ?? 0) <= 0) {
+    return {
+      ok: false,
+      craftedPotions,
+      shelfPotions,
+      message: `Você não tem ${POTION_NAMES[potionId]} na mochila para guardar.`,
+    };
+  }
+  return {
+    ok: true,
+    craftedPotions: {
+      ...craftedPotions,
+      [potionId]: craftedPotions[potionId] - 1,
+    },
+    shelfPotions: {
+      ...shelfPotions,
+      [potionId]: shelfPotions[potionId] + 1,
+    },
+    message: `${POTION_NAMES[potionId]} guardada na Estante da Cabana.`,
+  };
+}
+
+export function takePotionFromShelfInventory(
+  potionId: PotionId,
+  craftedPotions: PotionInventory,
+  shelfPotions: PotionInventory
+): {
+  ok: boolean;
+  craftedPotions: PotionInventory;
+  shelfPotions: PotionInventory;
+  message: string;
+} {
+  if ((shelfPotions[potionId] ?? 0) <= 0) {
+    return {
+      ok: false,
+      craftedPotions,
+      shelfPotions,
+      message: `Não há ${POTION_NAMES[potionId]} guardada na Estante.`,
+    };
+  }
+  return {
+    ok: true,
+    craftedPotions: {
+      ...craftedPotions,
+      [potionId]: craftedPotions[potionId] + 1,
+    },
+    shelfPotions: {
+      ...shelfPotions,
+      [potionId]: shelfPotions[potionId] - 1,
+    },
+    message: `${POTION_NAMES[potionId]} retirada para sua mochila.`,
   };
 }
 
@@ -193,12 +291,21 @@ export function selectOrderContract(
   activeContractOrderId: string | null,
   deliveries: DeliveryOrder[],
   packedBoxes: PackedBoxInventory,
-  droppedBoxTownId: TownId | null = null
+  droppedBoxTownId: TownId | null = null,
+  isNight = true
 ): {
   ok: boolean;
   activeContractOrderId: string | null;
   message: string;
 } {
+  if (!isNight) {
+    return {
+      ok: false,
+      activeContractOrderId,
+      message: 'Nenhum pedido disponível durante o dia. Volte ao anoitecer.',
+    };
+  }
+
   const target = deliveries.find((d) => d.id === orderId);
   if (!target) {
     return {
@@ -248,6 +355,106 @@ export function selectOrderContract(
     ok: true,
     activeContractOrderId: target.id,
     message: `Contrato aceito: ${target.potionName} para ${target.townName}!`,
+  };
+}
+
+export function abandonActiveOrder(
+  activeContractOrderId: string | null,
+  deliveries: DeliveryOrder[],
+  craftedPotions: PotionInventory,
+  packedBoxes: PackedBoxInventory,
+  droppedBoxTownId: TownId | null = null
+): {
+  ok: boolean;
+  activeContractOrderId: null;
+  craftedPotions: PotionInventory;
+  packedBoxes: PackedBoxInventory;
+  droppedBoxTownId: TownId | null;
+  refundedPotion: boolean;
+  message: string;
+} {
+  const active = activeContractOrderId
+    ? deliveries.find((d) => d.id === activeContractOrderId && !d.delivered) ?? null
+    : null;
+
+  if (!active) {
+    return {
+      ok: false,
+      activeContractOrderId: null,
+      craftedPotions,
+      packedBoxes,
+      droppedBoxTownId,
+      refundedPotion: false,
+      message: 'Nenhum contrato ativo para cancelar.',
+    };
+  }
+
+  const boxCount = packedBoxes[active.townId] ?? 0;
+  const nextBoxes: PackedBoxInventory =
+    boxCount > 0 ? { ...packedBoxes, [active.townId]: 0 } : { ...packedBoxes };
+  const nextPotions: PotionInventory =
+    boxCount > 0
+      ? {
+          ...craftedPotions,
+          [active.potionId]: craftedPotions[active.potionId] + boxCount,
+        }
+      : { ...craftedPotions };
+  const nextDropped = droppedBoxTownId === active.townId ? null : droppedBoxTownId;
+
+  return {
+    ok: true,
+    activeContractOrderId: null,
+    craftedPotions: nextPotions,
+    packedBoxes: nextBoxes,
+    droppedBoxTownId: nextDropped,
+    refundedPotion: boxCount > 0,
+    message:
+      boxCount > 0
+        ? `Você desistiu do Pedido #${active.orderNumber}. A poção retornou solta para sua bolsa.`
+        : `Você desistiu do Pedido #${active.orderNumber}.`,
+  };
+}
+
+export function createOrdersPreservingActiveContract(
+  day: number,
+  completedDeliveriesCount: number,
+  previousDeliveries: DeliveryOrder[],
+  activeContractOrderId: string | null
+): {
+  deliveries: DeliveryOrder[];
+  activeContractOrderId: string | null;
+} {
+  const preserved = activeContractOrderId
+    ? previousDeliveries.find((d) => d.id === activeContractOrderId && !d.delivered) ?? null
+    : null;
+  const fresh = createOrdersForDay(day, completedDeliveriesCount + 1);
+
+  if (!preserved) {
+    return {
+      deliveries: fresh,
+      activeContractOrderId: null,
+    };
+  }
+
+  let nextOrderNum = completedDeliveriesCount + 1;
+  const deliveries = fresh.map((order) => {
+    if (order.townId === preserved.townId) {
+      return { ...preserved };
+    }
+    while (nextOrderNum === preserved.orderNumber) {
+      nextOrderNum += 1;
+    }
+    const assigned = {
+      ...order,
+      orderNumber: nextOrderNum,
+    };
+    nextOrderNum += 1;
+    return assigned;
+  });
+
+  return {
+    deliveries,
+    activeContractOrderId: preserved.id,
   };
 }
 
@@ -314,6 +521,8 @@ export function packPotionIntoBox(
 
 export function previewCraft(a: IngredientId, b: IngredientId): CraftResult {
   const pair = [a, b].sort().join('+');
+  const has = (id: IngredientId) => a === id || b === id;
+  const hasPlant = has('flor_orvalho') || has('cogumelo_vidro') || has('folha_cinza');
 
   if (pair === 'cogumelo_vidro+flor_orvalho') {
     return {
@@ -339,6 +548,30 @@ export function previewCraft(a: IngredientId, b: IngredientId): CraftResult {
       description: 'Encomenda da Raiz Oca do Salgueiro — embale antes de entregar',
     };
   }
+  if (has('esporo_dourado') && hasPlant) {
+    return {
+      kind: 'order_potion',
+      potionId: 'elixir_orvalho',
+      title: 'Elixir de Orvalho (Raro)',
+      description: 'Catalisado com Esporo Dourado — pronto para embalar ou guardar',
+    };
+  }
+  if (has('lagrima_espelho') && hasPlant) {
+    return {
+      kind: 'order_potion',
+      potionId: 'tonico_nevoa',
+      title: 'Tônico de Névoa (Raro)',
+      description: 'Catalisado com Lágrima do Espelho — pronto para embalar ou guardar',
+    };
+  }
+  if (has('seiva_salgueiro') && hasPlant) {
+    return {
+      kind: 'order_potion',
+      potionId: 'essencia_cinzas',
+      title: 'Essência de Cinzas (Rara)',
+      description: 'Catalisado com Seiva de Salgueiro — pronto para embalar ou guardar',
+    };
+  }
   if (pair === 'oleo_luminoso+resina') {
     return {
       kind: 'lantern_oil',
@@ -346,6 +579,15 @@ export function previewCraft(a: IngredientId, b: IngredientId): CraftResult {
       oilFlaskGain: 2,
       title: 'Frascos de Óleo Solar',
       description: '+2 frascos de óleo [R] e +30% no lampião',
+    };
+  }
+  if (has('esporo_dourado') || has('lagrima_espelho') || has('seiva_salgueiro')) {
+    return {
+      kind: 'field_tonic',
+      oilGain: 45,
+      healthPotionGain: 2,
+      title: 'Elixir Concentrado da Cidade',
+      description: '+2 frascos de cura [Q] e +45% de óleo no lampião',
     };
   }
   if (a === 'oleo_luminoso' || b === 'oleo_luminoso') {
@@ -438,3 +680,62 @@ export function createOrdersForDay(day: number, startingOrderNumber?: number): D
     },
   ];
 }
+
+export const HEAL_ANIM_DURATION = 0.88;
+export const HEAL_POTION_AMOUNT = 40;
+
+export function canStartHealPotion(
+  potionsCarried: number,
+  health: number,
+  maxHealth: number,
+  healAnimTimer: number
+): { ok: boolean; reason: 'active' | 'empty' | 'full' | 'ok' } {
+  if (healAnimTimer > 0) {
+    return { ok: false, reason: 'active' };
+  }
+  if (potionsCarried <= 0) {
+    return { ok: false, reason: 'empty' };
+  }
+  if (health >= maxHealth) {
+    return { ok: false, reason: 'full' };
+  }
+  return { ok: true, reason: 'ok' };
+}
+
+export function stepHealingPotionAnim(
+  healAnimTimer: number,
+  dt: number,
+  potionsCarried: number,
+  health: number,
+  maxHealth: number
+): {
+  nextTimer: number;
+  completed: boolean;
+  nextPotions: number;
+  nextHealth: number;
+} {
+  if (healAnimTimer <= 0) {
+    return {
+      nextTimer: 0,
+      completed: false,
+      nextPotions: potionsCarried,
+      nextHealth: health,
+    };
+  }
+  const nextTimer = Math.max(0, healAnimTimer - Math.max(0, dt));
+  if (nextTimer <= 0) {
+    return {
+      nextTimer: 0,
+      completed: true,
+      nextPotions: Math.max(0, potionsCarried - 1),
+      nextHealth: Math.min(maxHealth, health + HEAL_POTION_AMOUNT),
+    };
+  }
+  return {
+    nextTimer,
+    completed: false,
+    nextPotions: potionsCarried,
+    nextHealth: health,
+  };
+}
+

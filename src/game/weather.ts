@@ -1,0 +1,306 @@
+import type { WeatherKind } from './types';
+
+export interface WeatherState {
+  kind: WeatherKind;
+  targetKind: WeatherKind;
+  rainIntensity: number; // 0..1 smooth current intensity
+  phaseTimer: number; // seconds remaining in current weather phase
+  lightningCooldown: number; // seconds until next lightning check/strike
+  nearLightningCooldown: number; // enforces spacing between close strikes
+  wasMountedAtNight: boolean;
+}
+
+export interface WeatherStepInput {
+  isNight: boolean;
+  isMounted: boolean;
+}
+
+export interface LightningStrikeEvent {
+  kind: 'distant' | 'near';
+  azimuthRad: number; // world angle around player
+  distance: number; // meters from player
+  thunderDelay: number; // seconds until thunderclap arrives
+  peakIntensity: number; // 0..1 flash brightness
+}
+
+export interface WeatherStepResult {
+  lightningEvents: LightningStrikeEvent[];
+  transitionedTo: WeatherKind | null;
+}
+
+const clamp = (v: number, min: number, max: number) => Math.max(min, Math.min(max, v));
+
+export function createInitialWeatherState(): WeatherState {
+  return {
+    kind: 'clear',
+    targetKind: 'clear',
+    rainIntensity: 0,
+    phaseTimer: 8,
+    lightningCooldown: 6,
+    nearLightningCooldown: 10,
+    wasMountedAtNight: false,
+  };
+}
+
+export function getTargetRainIntensity(kind: WeatherKind): number {
+  if (kind === 'heavy_rain') return 1.0;
+  if (kind === 'light_rain') return 0.42;
+  return 0.0;
+}
+
+function rollNextNightFlightWeather(
+  current: WeatherKind,
+  rng: () => number
+): { nextKind: WeatherKind; duration: number } {
+  const r = rng();
+  if (current === 'clear') {
+    if (r < 0.55) {
+      return { nextKind: 'light_rain', duration: 15 + rng() * 11 };
+    }
+    return { nextKind: 'heavy_rain', duration: 16 + rng() * 12 };
+  }
+  if (current === 'light_rain') {
+    if (r < 0.52) {
+      return { nextKind: 'heavy_rain', duration: 16 + rng() * 12 };
+    }
+    return { nextKind: 'clear', duration: 9 + rng() * 9 };
+  }
+  // heavy_rain
+  if (r < 0.65) {
+    return { nextKind: 'light_rain', duration: 14 + rng() * 10 };
+  }
+  return { nextKind: 'clear', duration: 10 + rng() * 10 };
+}
+
+/**
+ * Steps the dynamic rain & lightning director.
+ * Light rain and heavy storms with distant/near lightning trigger dynamically
+ * during night dragonfly flights, while gracefully clearing during day or after landing.
+ */
+export function stepWeatherDirector(
+  state: WeatherState,
+  input: WeatherStepInput,
+  dt: number,
+  rng: () => number = Math.random
+): WeatherStepResult {
+  const lightningEvents: LightningStrikeEvent[] = [];
+  let transitionedTo: WeatherKind | null = null;
+  const safeDt = Math.max(0, Math.min(dt, 0.25));
+
+  state.nearLightningCooldown = Math.max(0, state.nearLightningCooldown - safeDt);
+
+  const flyingAtNight = input.isNight && input.isMounted;
+
+  if (!input.isNight) {
+    // Daytime clears any lingering storm smoothly
+    if (state.targetKind !== 'clear') {
+      state.targetKind = 'clear';
+      state.kind = 'clear';
+      transitionedTo = 'clear';
+    }
+    state.wasMountedAtNight = false;
+  } else if (flyingAtNight) {
+    if (!state.wasMountedAtNight) {
+      state.wasMountedAtNight = true;
+      // Taking off at night: if clear, ensure weather rolls in soon during the flight
+      if (state.targetKind === 'clear') {
+        state.phaseTimer = Math.min(state.phaseTimer, 4.5 + rng() * 5.5);
+      }
+      state.lightningCooldown = Math.min(state.lightningCooldown, 2.5 + rng() * 3.0);
+    }
+
+    state.phaseTimer -= safeDt;
+    if (state.phaseTimer <= 0) {
+      const rolled = rollNextNightFlightWeather(state.targetKind, rng);
+      if (rolled.nextKind !== state.targetKind) {
+        transitionedTo = rolled.nextKind;
+      }
+      state.targetKind = rolled.nextKind;
+      state.kind = rolled.nextKind;
+      state.phaseTimer = rolled.duration;
+
+      if (rolled.nextKind === 'heavy_rain') {
+        state.lightningCooldown = 1.2 + rng() * 2.6;
+      } else if (rolled.nextKind === 'light_rain') {
+        state.lightningCooldown = 6.5 + rng() * 6.5;
+      }
+    }
+  } else {
+    // On foot at night: let active rain wind down smoothly rather than snapping off
+    state.wasMountedAtNight = false;
+    if (state.targetKind !== 'clear') {
+      state.phaseTimer = Math.min(state.phaseTimer, 9.0) - safeDt;
+      if (state.phaseTimer <= 0) {
+        state.targetKind = 'clear';
+        state.kind = 'clear';
+        transitionedTo = 'clear';
+      }
+    }
+  }
+
+  // Smooth rain intensity ramp (builds faster into storms, tapers gently)
+  const targetIntensity = getTargetRainIntensity(state.targetKind);
+  const rampRate = targetIntensity > state.rainIntensity ? 0.22 : 0.16;
+  const diff = targetIntensity - state.rainIntensity;
+  const maxStep = rampRate * safeDt;
+  if (Math.abs(diff) <= maxStep) {
+    state.rainIntensity = targetIntensity;
+  } else {
+    state.rainIntensity += Math.sign(diff) * maxStep;
+  }
+  state.rainIntensity = clamp(state.rainIntensity, 0, 1);
+
+  if (state.rainIntensity < 0.05 && state.targetKind === 'clear') {
+    state.kind = 'clear';
+  } else if (state.rainIntensity >= 0.62) {
+    state.kind = 'heavy_rain';
+  } else if (state.rainIntensity >= 0.15) {
+    state.kind = 'light_rain';
+  }
+
+  // Lightning spawns during night dragonfly flights when rain is active
+  if (flyingAtNight && state.rainIntensity >= 0.25) {
+    state.lightningCooldown -= safeDt;
+    if (state.lightningCooldown <= 0) {
+      if (state.targetKind === 'heavy_rain' && state.rainIntensity >= 0.55) {
+        const allowNear = state.nearLightningCooldown <= 0;
+        const isNear = allowNear && rng() < 0.34;
+        if (isNear) {
+          state.nearLightningCooldown = 9.5 + rng() * 6.5;
+          const distance = 19 + rng() * 15; // 19..34m (close strike!)
+          lightningEvents.push({
+            kind: 'near',
+            azimuthRad: rng() * Math.PI * 2,
+            distance,
+            thunderDelay: 0.08 + rng() * 0.18,
+            peakIntensity: 0.88 + rng() * 0.12,
+          });
+        } else {
+          const distance = 68 + rng() * 42; // 68..110m (distant horizon flash)
+          lightningEvents.push({
+            kind: 'distant',
+            azimuthRad: rng() * Math.PI * 2,
+            distance,
+            thunderDelay: 0.95 + rng() * 1.25,
+            peakIntensity: 0.44 + rng() * 0.24,
+          });
+        }
+        state.lightningCooldown = 3.0 + rng() * 4.5;
+      } else {
+        // Light rain: occasional distant horizon lightning only
+        const distance = 78 + rng() * 38;
+        lightningEvents.push({
+          kind: 'distant',
+          azimuthRad: rng() * Math.PI * 2,
+          distance,
+          thunderDelay: 1.2 + rng() * 1.4,
+          peakIntensity: 0.32 + rng() * 0.18,
+        });
+        state.lightningCooldown = 10.5 + rng() * 9.0;
+      }
+    }
+  }
+
+  return {
+    lightningEvents,
+    transitionedTo,
+  };
+}
+
+/**
+ * Multi-flicker realistic lightning brightness curve (0..1) over flash duration.
+ */
+export function computeLightningFlashEnvelope(
+  ageSeconds: number,
+  durationSeconds: number,
+  peakIntensity: number
+): number {
+  if (ageSeconds < 0 || ageSeconds >= durationSeconds || durationSeconds <= 0) {
+    return 0;
+  }
+  const t = ageSeconds / durationSeconds;
+  // Crisp primary spike + secondary re-strike flicker + exponential decay tail
+  const pulse1 = Math.exp(-Math.pow((t - 0.08) / 0.06, 2));
+  const pulse2 = 0.85 * Math.exp(-Math.pow((t - 0.28) / 0.07, 2));
+  const pulse3 = 0.38 * Math.exp(-Math.pow((t - 0.52) / 0.12, 2));
+  const tail = Math.max(0, 1 - t) * 0.18;
+  return clamp((pulse1 + pulse2 + pulse3 + tail) * peakIntensity, 0, 1);
+}
+
+/**
+ * Populates a jagged 3D lightning bolt + forked branches into a pre-allocated LineSegments buffer.
+ * Returns the number of vertices written (always even, <= maxSegments * 2).
+ */
+export function writeLightningBoltSegments(
+  outPositions: Float32Array,
+  maxSegments: number,
+  originX: number,
+  originZ: number,
+  bottomY: number,
+  topY: number,
+  kind: 'distant' | 'near',
+  rng: () => number = Math.random
+): number {
+  let segIdx = 0;
+  const pushSeg = (
+    ax: number,
+    ay: number,
+    az: number,
+    bx: number,
+    by: number,
+    bz: number
+  ) => {
+    if (segIdx >= maxSegments) return;
+    const base = segIdx * 6;
+    outPositions[base] = ax;
+    outPositions[base + 1] = ay;
+    outPositions[base + 2] = az;
+    outPositions[base + 3] = bx;
+    outPositions[base + 4] = by;
+    outPositions[base + 5] = bz;
+    segIdx += 1;
+  };
+
+  const trunkSteps = kind === 'near' ? 12 : 9;
+  const jitterAmp = kind === 'near' ? 2.4 : 4.2;
+  let curX = originX + (rng() - 0.5) * jitterAmp * 1.4;
+  let curY = topY;
+  let curZ = originZ + (rng() - 0.5) * jitterAmp * 1.4;
+
+  const forks: Array<{ x: number; y: number; z: number; stepLeft: number }> = [];
+
+  for (let i = 1; i <= trunkSteps; i++) {
+    const t = i / trunkSteps;
+    const nextY = topY + (bottomY - topY) * t;
+    const nextX = curX + (rng() - 0.5) * jitterAmp;
+    const nextZ = curZ + (rng() - 0.5) * jitterAmp;
+    pushSeg(curX, curY, curZ, nextX, nextY, nextZ);
+
+    if (i >= 2 && i <= trunkSteps - 2 && rng() < 0.45 && forks.length < 3) {
+      forks.push({ x: nextX, y: nextY, z: nextZ, stepLeft: 3 + Math.floor(rng() * 3) });
+    }
+
+    curX = nextX;
+    curY = nextY;
+    curZ = nextZ;
+  }
+
+  for (const fork of forks) {
+    let fx = fork.x;
+    let fy = fork.y;
+    let fz = fork.z;
+    const driftX = (rng() > 0.5 ? 1 : -1) * (kind === 'near' ? 2.2 : 3.6);
+    const driftZ = (rng() > 0.5 ? 1 : -1) * (kind === 'near' ? 2.2 : 3.6);
+    for (let s = 0; s < fork.stepLeft; s++) {
+      const nx = fx + driftX + (rng() - 0.5) * jitterAmp * 0.7;
+      const ny = fy - (topY - bottomY) * (0.07 + rng() * 0.04);
+      const nz = fz + driftZ + (rng() - 0.5) * jitterAmp * 0.7;
+      pushSeg(fx, fy, fz, nx, ny, nz);
+      fx = nx;
+      fy = ny;
+      fz = nz;
+    }
+  }
+
+  return segIdx * 2;
+}

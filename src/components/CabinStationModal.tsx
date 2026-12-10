@@ -8,7 +8,12 @@ import {
   POTION_RECIPES,
   previewCraft,
 } from '../game/alchemy';
-import { computeDeliveryReward } from '../game/townCatalog';
+import { isNightPeriod } from '../game/timeCycle';
+import {
+  computeDeliveryReward,
+  getCauldronBrewDurationMs,
+  getCauldronExtraBottleChance,
+} from '../game/townCatalog';
 import type {
   HudSnapshot,
   IngredientId,
@@ -26,30 +31,78 @@ interface CabinStationModalProps {
   hud: HudSnapshot;
   onClose: () => void;
   onSelectOrder: (orderId: string) => { ok: boolean; message: string } | void;
+  onAbandonOrder: () => void;
   onCraft: (a: IngredientId, b: IngredientId) => void;
   onPackOrder: (orderId: string) => void;
   onPlantSeed: (seedId: PlantIngredientId) => void;
+  onStorePotion: (potionId: PotionId) => void;
+  onTakePotion: (potionId: PotionId) => void;
 }
 
 export const CabinStationModal: React.FC<CabinStationModalProps> = ({
   hud,
   onClose,
   onSelectOrder,
+  onAbandonOrder,
   onCraft,
   onPackOrder,
   onPlantSeed,
+  onStorePotion,
+  onTakePotion,
 }) => {
   const [slotA, setSlotA] = useState<IngredientId | null>(null);
   const [slotB, setSlotB] = useState<IngredientId | null>(null);
   const [boardWarning, setBoardWarning] = useState<string | null>(null);
+  const [confirmAbandon, setConfirmAbandon] = useState(false);
   const [hoveredOrderId, setHoveredOrderId] = useState<string | null>(null);
   const [placedPotion, setPlacedPotion] = useState<PotionId | null>(null);
+  const [isBrewing, setIsBrewing] = useState(false);
+  const [brewProgress, setBrewProgress] = useState(0);
 
   useEffect(() => {
     if (hud.activeStation !== 'packing_station') {
       setPlacedPotion(null);
     }
+    if (hud.activeStation !== 'order_board') {
+      setConfirmAbandon(false);
+      setBoardWarning(null);
+    }
+    if (hud.activeStation !== 'cauldron') {
+      setIsBrewing(false);
+      setBrewProgress(0);
+    }
   }, [hud.activeStation]);
+
+  useEffect(() => {
+    setConfirmAbandon(false);
+  }, [hud.activeContractOrderId]);
+
+  useEffect(() => {
+    if (!isBrewing || !slotA || !slotB) return;
+    const durationMs = getCauldronBrewDurationMs(hud.upgrades);
+    const startTime = performance.now();
+    let rafId = 0;
+
+    const tick = (now: number) => {
+      const elapsed = now - startTime;
+      const pct = Math.min(1, elapsed / durationMs);
+      setBrewProgress(pct);
+      if (pct >= 1) {
+        onCraft(slotA, slotB);
+        setSlotA(null);
+        setSlotB(null);
+        setIsBrewing(false);
+        setBrewProgress(0);
+        return;
+      }
+      rafId = window.requestAnimationFrame(tick);
+    };
+
+    rafId = window.requestAnimationFrame(tick);
+    return () => {
+      if (rafId) window.cancelAnimationFrame(rafId);
+    };
+  }, [isBrewing, slotA, slotB, hud.upgrades, onCraft]);
 
   if (hud.activeStation === 'none') return null;
 
@@ -62,8 +115,9 @@ export const CabinStationModal: React.FC<CabinStationModalProps> = ({
     ? openOrders.find((d) => d.id === hud.activeContractOrderId) ?? null
     : null;
 
-  // 1. MURAL DE PEDIDOS — Quadro de madeira escura com 3 pergaminhos individuais pregados lado a lado
+  // 1. MURAL DE PEDIDOS — Quadro de madeira escura com destaque do contrato ativo, botão [DESISTIR DO PEDIDO] e pedidos noturnos
   if (hud.activeStation === 'order_board') {
+    const isNight = isNightPeriod(hud.hourFloat);
     const handlePickOrder = (orderId: string) => {
       const res = onSelectOrder(orderId);
       if (res && !res.ok) {
@@ -72,6 +126,12 @@ export const CabinStationModal: React.FC<CabinStationModalProps> = ({
         setBoardWarning(null);
       }
     };
+
+    const activeReward = activeContract
+      ? computeDeliveryReward(activeContract, hud.upgrades)
+      : null;
+    const activePackedCount = activeContract ? hud.packedBoxes[activeContract.townId] : 0;
+    const activeLooseCount = activeContract ? hud.craftedPotions[activeContract.potionId] : 0;
 
     return (
       <div className="fixed inset-0 z-30 flex items-center justify-center bg-black/75 p-4">
@@ -90,7 +150,11 @@ export const CabinStationModal: React.FC<CabinStationModalProps> = ({
                 MURAL DE PEDIDOS
               </h2>
               <p className="mt-1 text-base text-white [text-shadow:2px_2px_0px_#000000]">
-                Dia {hud.day} · Escolha 1 contrato por viagem
+                Dia {hud.day} · {hud.phase} ·{' '}
+                {isNight ? 'Escolha 1 contrato por viagem' : 'Entregas disponíveis apenas à noite'}
+              </p>
+              <p className="mt-0.5 text-sm font-bold text-[#ffd966] [text-shadow:2px_2px_0px_#000000]">
+                Caixas Entregues: {hud.completedDeliveriesCount}
               </p>
             </div>
             <button
@@ -111,7 +175,80 @@ export const CabinStationModal: React.FC<CabinStationModalProps> = ({
             </div>
           )}
 
-          {openOrders.length === 0 ? (
+          {activeContract && activeReward && (
+            <div className="ps1-wood-box mt-4 flex flex-wrap items-center justify-between gap-4 border-2 !border-[#ffd966] p-4 shadow-[inset_0_0_0_2px_#7a5118]">
+              <div className="min-w-0 flex-1 text-left">
+                <div className="text-xs font-bold uppercase tracking-wider text-[#ffd966] [text-shadow:2px_2px_0px_#000000]">
+                  Contrato Ativo em Destaque · Pedido #{activeContract.orderNumber}
+                </div>
+                <div className="mt-1 text-lg font-bold text-white [text-shadow:2px_2px_0px_#000000]">
+                  {activeContract.townName} — {activeContract.potionName}
+                </div>
+                <div className="mt-0.5 text-sm text-white [text-shadow:2px_2px_0px_#000000]">
+                  Destinatário: {activeContract.recipient} · {activeReward.coins} moedas de casca (
+                  {activeContract.tag})
+                </div>
+                <div className="mt-1.5 text-sm font-bold text-white [text-shadow:2px_2px_0px_#000000]">
+                  {!isNight
+                    ? 'Aguardando o anoitecer para poder concluir a entrega nas cidades.'
+                    : activePackedCount > 0
+                    ? `Caixa lacrada (${activePackedCount}x) — entregue em ${activeContract.townName}!`
+                    : activeLooseCount > 0
+                    ? `Poção pronta (${activeLooseCount}x) — embale na Bancada da cabana.`
+                    : 'Prepare os 2 ingredientes no Caldeirão e embale na Bancada.'}
+                </div>
+              </div>
+
+              <div className="flex shrink-0 flex-wrap items-center gap-2">
+                {!confirmAbandon ? (
+                  <button
+                    type="button"
+                    onClick={() => setConfirmAbandon(true)}
+                    className="ps1-wood-btn font-pixel cursor-pointer whitespace-nowrap px-4 py-2 text-base font-bold text-white [text-shadow:2px_2px_0px_#000000]"
+                  >
+                    [DESISTIR DO PEDIDO]
+                  </button>
+                ) : (
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="text-sm font-bold text-white [text-shadow:2px_2px_0px_#000000]">
+                      Confirmar desistência?
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        onAbandonOrder();
+                        setConfirmAbandon(false);
+                        setBoardWarning(null);
+                      }}
+                      className="ps1-wood-btn-selected font-pixel cursor-pointer whitespace-nowrap px-3.5 py-2 text-sm font-bold text-white [text-shadow:2px_2px_0px_#000000]"
+                    >
+                      [CONFIRMAR]
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setConfirmAbandon(false)}
+                      className="ps1-wood-btn font-pixel cursor-pointer whitespace-nowrap px-3.5 py-2 text-sm font-bold text-white [text-shadow:2px_2px_0px_#000000]"
+                    >
+                      [MANTER]
+                    </button>
+                  </div>
+                )}
+              </div>
+            </div>
+          )}
+
+          {!isNight ? (
+            <div className="ps1-wood-box mt-5 p-6 text-center text-white [text-shadow:2px_2px_0px_#000000]">
+              <div className="text-lg font-bold">
+                Nenhum pedido disponível durante o dia. Volte ao anoitecer.
+              </div>
+              <p className="mt-2 text-sm text-white/90">
+                {activeContract
+                  ? 'Seu contrato atual segue ativo e aguarda o anoitecer para entrega. Use o dia para coletar ingredientes ou descansar na cama.'
+                  : 'Use o dia para coletar ingredientes na floresta, cuidar dos canteiros e preparar suprimentos. Descanse na cama para avançar ao anoitecer.'}
+              </p>
+            </div>
+          ) : openOrders.length === 0 ? (
             <div className="ps1-wood-box mt-5 p-6 text-center text-lg font-bold text-white">
               Todos os pedidos deste turno foram entregues. Descanse na cama até amanhã.
             </div>
@@ -233,7 +370,9 @@ export const CabinStationModal: React.FC<CabinStationModalProps> = ({
           )}
 
           <p className="ps1-wood-divider mt-5 border-t-2 pt-3 text-center text-base text-white [text-shadow:2px_2px_0px_#000000]">
-            Aceite 1 pedido por vez, misture a poção no Caldeirão e embale na Bancada.
+            {isNight
+              ? 'Aceite 1 pedido por vez, misture a poção no Caldeirão e embale na Bancada.'
+              : 'As entregas noturnas abrem no Mural ao anoitecer — descanse na cama quando estiver pronto.'}
           </p>
         </div>
       </div>
@@ -517,8 +656,140 @@ export const CabinStationModal: React.FC<CabinStationModalProps> = ({
     );
   }
 
+  // 3B. ESTANTE DE ESTOQUE DE POÇÕES — Madeira escura pixelada em 2 colunas (Mochila | Estante da Cabana)
+  if (hud.activeStation === 'potion_shelf') {
+    const potionIds: PotionId[] = ['elixir_orvalho', 'tonico_nevoa', 'essencia_cinzas'];
+    const totalBackpackPotions = (Object.values(hud.craftedPotions) as number[]).reduce(
+      (a, b) => a + b,
+      0
+    );
+    const totalShelfPotions = (Object.values(hud.shelfPotions) as number[]).reduce(
+      (a, b) => a + b,
+      0
+    );
+
+    return (
+      <div className="fixed inset-0 z-30 flex items-center justify-center bg-black/75 p-4">
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="potion-shelf-title"
+          className="ps1-wood-panel font-pixel max-h-[94vh] w-full max-w-4xl overflow-y-auto p-6 sm:p-7"
+        >
+          <div className="ps1-wood-divider flex flex-wrap items-start justify-between gap-4 border-b-2 pb-3">
+            <div>
+              <h2
+                id="potion-shelf-title"
+                className="text-2xl font-bold uppercase tracking-wider text-white [text-shadow:2px_2px_0px_#000000] sm:text-3xl"
+              >
+                ESTANTE DE POÇÕES
+              </h2>
+              <p className="mt-1 text-base text-white [text-shadow:2px_2px_0px_#000000]">
+                Clique em uma poção para guardar na estante ou retirar para sua mochila.
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={onClose}
+              className="ps1-wood-btn shrink-0 cursor-pointer whitespace-nowrap px-4 py-2 text-base font-bold text-white [text-shadow:2px_2px_0px_#000000]"
+            >
+              Fechar [E / Esc]
+            </button>
+          </div>
+
+          <div className="mt-5 grid grid-cols-1 gap-5 md:grid-cols-2">
+            {/* COLUNA ESQUERDA: Seu Inventário (Poções na Mochila) */}
+            <div className="ps1-wood-box p-4">
+              <div className="ps1-wood-divider mb-3 flex items-center justify-between border-b-2 pb-2 text-base font-bold text-white [text-shadow:2px_2px_0px_#000000]">
+                <span>Seu Inventário</span>
+                <span>{totalBackpackPotions} na mochila</span>
+              </div>
+
+              <div className="flex flex-col gap-3">
+                {potionIds.map((pid) => {
+                  const count = hud.craftedPotions[pid];
+                  return (
+                    <button
+                      key={pid}
+                      type="button"
+                      disabled={count <= 0}
+                      onClick={() => onStorePotion(pid)}
+                      className={`ps1-wood-btn flex w-full items-center gap-3 p-3 text-left ${
+                        count > 0 ? 'cursor-pointer hover:border-[#ffd966]' : 'opacity-60'
+                      }`}
+                    >
+                      <div className="flex h-12 w-12 shrink-0 items-center justify-center border-2 border-[#120904] bg-[#160c05] shadow-[inset_1px_1px_0_0_#4a2d18]">
+                        <PixelPotionIcon id={pid} size={32} />
+                      </div>
+                      <div className="min-w-0 flex-1">
+                        <div className="flex items-center justify-between gap-2 text-base font-bold text-white [text-shadow:2px_2px_0px_#000000]">
+                          <span className="truncate">{POTION_NAMES[pid]}</span>
+                          <span className="shrink-0">x{count}</span>
+                        </div>
+                        <div className="mt-0.5 text-sm text-white/90 [text-shadow:2px_2px_0px_#000000]">
+                          {count > 0
+                            ? 'Clique para guardar na estante'
+                            : 'Nenhuma na mochila'}
+                        </div>
+                      </div>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
+            {/* COLUNA DIREITA: Estante da Cabana (Estoque Guardado) */}
+            <div className="ps1-wood-box p-4">
+              <div className="ps1-wood-divider mb-3 flex items-center justify-between border-b-2 pb-2 text-base font-bold text-white [text-shadow:2px_2px_0px_#000000]">
+                <span>Estante da Cabana</span>
+                <span>{totalShelfPotions} guardadas</span>
+              </div>
+
+              <div className="flex flex-col gap-3">
+                {potionIds.map((pid) => {
+                  const count = hud.shelfPotions[pid];
+                  return (
+                    <button
+                      key={pid}
+                      type="button"
+                      disabled={count <= 0}
+                      onClick={() => onTakePotion(pid)}
+                      className={`ps1-wood-btn flex w-full items-center gap-3 p-3 text-left ${
+                        count > 0 ? 'cursor-pointer hover:border-[#ffd966]' : 'opacity-60'
+                      }`}
+                    >
+                      <div className="flex h-12 w-12 shrink-0 items-center justify-center border-2 border-[#120904] bg-[#160c05] shadow-[inset_1px_1px_0_0_#4a2d18]">
+                        <PixelPotionIcon id={pid} size={32} />
+                      </div>
+                      <div className="min-w-0 flex-1">
+                        <div className="flex items-center justify-between gap-2 text-base font-bold text-white [text-shadow:2px_2px_0px_#000000]">
+                          <span className="truncate">{POTION_NAMES[pid]}</span>
+                          <span className="shrink-0">x{count}</span>
+                        </div>
+                        <div className="mt-0.5 text-sm text-white/90 [text-shadow:2px_2px_0px_#000000]">
+                          {count > 0
+                            ? 'Clique para levar na mochila'
+                            : 'Prateleira vazia'}
+                        </div>
+                      </div>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          </div>
+
+          <p className="ps1-wood-divider mt-5 border-t-2 pt-3 text-center text-sm text-white [text-shadow:2px_2px_0px_#000000]">
+            Os frascos armazenados ficam visíveis nas prateleiras da cabana e permanecem seguros entre os dias.
+          </p>
+        </div>
+      </div>
+    );
+  }
+
   // 4. CALDEIRÃO DE ALQUIMIA — Painel de madeira 3 colunas (Ingredientes | Caldeirão | Lembrete em Pergaminho)
   const pickIngredient = (id: IngredientId) => {
+    if (isBrewing) return;
     const owned = hud.ingredients[id];
     if (owned <= 0) return;
 
@@ -536,6 +807,7 @@ export const CabinStationModal: React.FC<CabinStationModalProps> = ({
   };
 
   const canMix =
+    !isBrewing &&
     slotA !== null &&
     slotB !== null &&
     (slotA === slotB
@@ -543,15 +815,17 @@ export const CabinStationModal: React.FC<CabinStationModalProps> = ({
       : hud.ingredients[slotA] >= 1 && hud.ingredients[slotB] >= 1);
 
   const preview = slotA && slotB ? previewCraft(slotA, slotB) : null;
+  const brewDurationMs = getCauldronBrewDurationMs(hud.upgrades);
+  const extraBottleChance = getCauldronExtraBottleChance(hud.upgrades);
 
   const handleMix = () => {
     if (!slotA || !slotB || !canMix) return;
-    onCraft(slotA, slotB);
-    setSlotA(null);
-    setSlotB(null);
+    setBrewProgress(0);
+    setIsBrewing(true);
   };
 
   const handleClearCauldron = () => {
+    if (isBrewing) return;
     setSlotA(null);
     setSlotB(null);
   };
@@ -637,8 +911,14 @@ export const CabinStationModal: React.FC<CabinStationModalProps> = ({
           {/* CENTRO: Caldeirão visto de cima, 2 espaços, líquido animado e botões */}
           <div className="ps1-wood-box flex flex-col items-center justify-between p-4 text-center">
             <div className="w-full">
-              <div className="text-base font-bold uppercase tracking-wide text-white">
+              <div className="text-base font-bold uppercase tracking-wide text-white [text-shadow:2px_2px_0px_#000000]">
                 Caldeirão Central
+              </div>
+              <div className="mt-0.5 text-xs font-bold text-[#ffd966] [text-shadow:2px_2px_0px_#000000]">
+                Caldeirão Nv. {hud.upgrades.cauldronLevel}/3 · Preparo {(brewDurationMs / 1000).toFixed(1)}s
+                {extraBottleChance > 0
+                  ? ` · +${Math.round(extraBottleChance * 100)}% frasco extra na estante`
+                  : ''}
               </div>
               <div className="mt-0.5 text-sm text-white/90">
                 Clique nos espaços dentro do caldeirão para remover
@@ -650,8 +930,12 @@ export const CabinStationModal: React.FC<CabinStationModalProps> = ({
                 slotA={slotA}
                 slotB={slotB}
                 preview={preview}
-                onClearSlotA={() => setSlotA(null)}
-                onClearSlotB={() => setSlotB(null)}
+                onClearSlotA={() => {
+                  if (!isBrewing) setSlotA(null);
+                }}
+                onClearSlotB={() => {
+                  if (!isBrewing) setSlotB(null);
+                }}
               />
             </div>
 
@@ -665,6 +949,15 @@ export const CabinStationModal: React.FC<CabinStationModalProps> = ({
                   : 'Óleo Luminoso + Resina de Musgo gera 2 frascos de Óleo Solar.'}
               </div>
 
+              {isBrewing && (
+                <div className="mx-auto mt-2 w-full max-w-xs border-2 border-[#120904] bg-[#160c05] p-1">
+                  <div
+                    className="h-3 bg-[#ffd966] transition-[width] duration-75"
+                    style={{ width: `${Math.round(brewProgress * 100)}%` }}
+                  />
+                </div>
+              )}
+
               <div className="mt-3 flex flex-wrap items-center justify-center gap-3">
                 <button
                   type="button"
@@ -674,14 +967,14 @@ export const CabinStationModal: React.FC<CabinStationModalProps> = ({
                     canMix ? 'ps1-wood-btn-selected cursor-pointer' : 'ps1-wood-btn'
                   }`}
                 >
-                  [MISTURAR POÇÃO]
+                  {isBrewing ? 'FERVENDO...' : '[MISTURAR POÇÃO]'}
                 </button>
                 <button
                   type="button"
-                  disabled={!slotA && !slotB}
+                  disabled={isBrewing || (!slotA && !slotB)}
                   onClick={handleClearCauldron}
                   className={`ps1-wood-btn px-4 py-2.5 text-base font-bold ${
-                    slotA || slotB ? 'cursor-pointer' : ''
+                    !isBrewing && (slotA || slotB) ? 'cursor-pointer' : ''
                   }`}
                 >
                   [LIMPAR]
