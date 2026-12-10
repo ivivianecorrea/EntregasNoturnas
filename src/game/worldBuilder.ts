@@ -910,6 +910,8 @@ export function buildWorld(mats: Ps1MaterialSet): WorldRefs {
 
   // Interior Prop D: Cama (base frame & proxy here; cozy pillow/quilted blanket added by cabinDecorBuilder)
   const bedGroup = new THREE.Group();
+  // Cabeceira encostada na parede frontal (sem vão): desloca todo o conjunto da cama em +Z
+  bedGroup.position.set(0, 0, 0.78);
   const bedFrame = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(1.25, 0.42, 2.05)), mats.cabinWallMat);
   bedFrame.position.set(-2.4, 0.4, 1.45);
   bedGroup.add(bedFrame);
@@ -928,7 +930,7 @@ export function buildWorld(mats: Ps1MaterialSet): WorldRefs {
     hint: '[E] Dormir até a Tarde Seguinte',
     x: -2.4,
     y: baseY + 0.65,
-    z: 1.45,
+    z: 2.23,
     radius: 3.0,
   });
 

@@ -37,7 +37,7 @@ export const WAKE_CUTSCENE_TOTAL_DURATION = 4.2;
 export const WAKE_BED_PILLOW_POS = {
   x: -2.35,
   y: 0.9,
-  z: 2.12,
+  z: 2.9,
   pitch: -0.1,
   yaw: -1.34,
   roll: -1.26,
@@ -45,7 +45,7 @@ export const WAKE_BED_PILLOW_POS = {
 
 export const WAKE_STAND_POS = {
   x: -1.15,
-  z: 1.35,
+  z: 2.13,
   yaw: -0.82,
   pitch: -0.05,
 } as const;
@@ -185,8 +185,8 @@ export function evaluateWakeCutscenePose(elapsedRaw: number): WakeCutscenePose {
     y: WAKE_BED_PILLOW_POS.y,
     z: WAKE_BED_PILLOW_POS.z,
   };
-  const pillowAwakePos = { x: -2.28, y: 0.91, z: 2.08 };
-  const sitEdgePos = { x: -1.62, y: 1.38, z: 1.66 };
+  const pillowAwakePos = { x: -2.28, y: 0.91, z: 2.86 };
+  const sitEdgePos = { x: -1.62, y: 1.38, z: 2.44 };
   const standEndPos = { x: WAKE_STAND_POS.x, y: STAND_EYE_HEIGHT, z: WAKE_STAND_POS.z };
 
   let cameraPos: { x: number; y: number; z: number } = { ...pillowStartPos };
