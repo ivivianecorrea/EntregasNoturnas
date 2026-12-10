@@ -1,5 +1,7 @@
-import { useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { AuthModal } from './components/AuthModal';
 import { CabinStationModal } from './components/CabinStationModal';
+import { ErrorBoundary } from './components/ErrorBoundary';
 import { GameHud } from './components/GameHud';
 import { GameModals } from './components/GameModals';
 import { RetroOverlayModal } from './components/RetroOverlayModal';
@@ -13,9 +15,23 @@ import {
   createEmptySeeds,
   createOrdersForDay,
 } from './game/alchemy';
+import {
+  loadCloudGameSave,
+  saveCloudGameSave,
+  signOutFirebaseAccount,
+  subscribeAuthAccount,
+  type AuthAccountSummary,
+} from './game/cloudSave';
 import { VesperaEngine } from './game/engine';
 import { createInitialGardenBeds } from './game/garden';
 import { detectInitialControlMode } from './game/inputMode';
+import {
+  ACCOUNT_CACHE_KEY_PREFIX,
+  GUEST_SAVE_KEY,
+  loadLocalProgressBackup,
+  saveLocalProgressBackup,
+  type SerializableGameProgress,
+} from './game/saveData';
 import { START_HOUR } from './game/timeCycle';
 import {
   createInitialConsumables,
@@ -62,6 +78,11 @@ const INITIAL_HUD: HudSnapshot = {
   hasWateringCan: false,
   hasRaincoat: false,
   wearingRaincoat: false,
+  hasCold: false,
+  pendingCold: false,
+  rainExposure: 0,
+  sneezeAnimActive: false,
+  sneezeAnimId: 0,
   gardenBeds: createInitialGardenBeds(),
   leftHandItem: 'none',
   equippedPotionId: null,
@@ -120,10 +141,50 @@ const INITIAL_HUD: HudSnapshot = {
   bestScore: 0,
 };
 
+interface PendingCloudSave {
+  uid: string;
+  displayName: string;
+  progress: SerializableGameProgress;
+  hash: string;
+}
+
 export default function App() {
   const canvasMountRef = useRef<HTMLDivElement | null>(null);
   const engineRef = useRef<VesperaEngine | null>(null);
   const [hud, setHud] = useState<HudSnapshot>(INITIAL_HUD);
+  const [authReady, setAuthReady] = useState(false);
+  const [account, setAccount] = useState<AuthAccountSummary | null>(null);
+  const [authModalOpen, setAuthModalOpen] = useState(false);
+  const [savedProgress, setSavedProgress] = useState<SerializableGameProgress | null>(null);
+  const [asyncError, setAsyncError] = useState<Error | null>(null);
+
+  const accountRef = useRef<AuthAccountSummary | null>(null);
+  const hudModeRef = useRef<HudSnapshot['mode']>('title');
+  const pendingCloudSaveRef = useRef<PendingCloudSave | null>(null);
+  const saveTimerRef = useRef<number | null>(null);
+  const lastSavedHashRef = useRef<string>('');
+
+  hudModeRef.current = hud.mode;
+
+  const flushPendingCloudSave = useCallback(async () => {
+    if (saveTimerRef.current !== null) {
+      window.clearTimeout(saveTimerRef.current);
+      saveTimerRef.current = null;
+    }
+    const pending = pendingCloudSaveRef.current;
+    if (!pending) return;
+    pendingCloudSaveRef.current = null;
+    lastSavedHashRef.current = pending.hash;
+    try {
+      await saveCloudGameSave(pending.uid, pending.displayName, pending.progress);
+    } catch (err) {
+      setAsyncError(err instanceof Error ? err : new Error(String(err)));
+    }
+  }, []);
+
+  useEffect(() => {
+    engineRef.current?.setUiModalBlocked(authModalOpen);
+  }, [authModalOpen]);
 
   useEffect(() => {
     const mount = canvasMountRef.current;
@@ -134,117 +195,281 @@ export default function App() {
     const engine = new VesperaEngine(
       mount,
       (snap) => {
+        hudModeRef.current = snap.mode;
         setHud(snap);
       },
       autostart
     );
     engineRef.current = engine;
 
+    engine.setProgressPersistHandler((progress, immediate) => {
+      const hash = JSON.stringify(progress);
+      if (hash === lastSavedHashRef.current) return;
+
+      const acc = accountRef.current;
+      if (!acc) {
+        lastSavedHashRef.current = hash;
+        saveLocalProgressBackup(GUEST_SAVE_KEY, progress);
+        setSavedProgress(progress);
+        return;
+      }
+
+      saveLocalProgressBackup(`${ACCOUNT_CACHE_KEY_PREFIX}${acc.uid}`, progress);
+      setSavedProgress(progress);
+      pendingCloudSaveRef.current = {
+        uid: acc.uid,
+        displayName: acc.displayName,
+        progress,
+        hash,
+      };
+
+      if (immediate) {
+        void flushPendingCloudSave();
+        return;
+      }
+
+      if (saveTimerRef.current !== null) {
+        window.clearTimeout(saveTimerRef.current);
+      }
+      saveTimerRef.current = window.setTimeout(() => {
+        saveTimerRef.current = null;
+        void flushPendingCloudSave();
+      }, 2500);
+    });
+
+    const handleBeforeUnload = () => {
+      void flushPendingCloudSave();
+    };
+    window.addEventListener('beforeunload', handleBeforeUnload);
+
     return () => {
+      window.removeEventListener('beforeunload', handleBeforeUnload);
+      void flushPendingCloudSave();
+      engine.setProgressPersistHandler(null);
       engine.dispose();
       engineRef.current = null;
     };
+  }, [flushPendingCloudSave]);
+
+  useEffect(() => {
+    let active = true;
+    const unsubscribe = subscribeAuthAccount((nextAccount) => {
+      accountRef.current = nextAccount;
+      setAccount(nextAccount);
+
+      if (saveTimerRef.current !== null) {
+        window.clearTimeout(saveTimerRef.current);
+        saveTimerRef.current = null;
+      }
+      pendingCloudSaveRef.current = null;
+      lastSavedHashRef.current = '';
+
+      if (!nextAccount) {
+        const guest = loadLocalProgressBackup(GUEST_SAVE_KEY);
+        if (!active) return;
+        setSavedProgress(guest);
+        if (guest && hudModeRef.current === 'title') {
+          lastSavedHashRef.current = JSON.stringify(guest);
+          engineRef.current?.applySavedProgress(guest, { enterGame: false });
+        }
+        setAuthReady(true);
+        return;
+      }
+
+      void (async () => {
+        try {
+          const cloudSave = await loadCloudGameSave(nextAccount.uid);
+          if (!active) return;
+
+          const engine = engineRef.current;
+          if (cloudSave) {
+            lastSavedHashRef.current = JSON.stringify(cloudSave);
+            setSavedProgress(cloudSave);
+            if (engine) {
+              const enterGame = hudModeRef.current !== 'title';
+              engine.applySavedProgress(cloudSave, { enterGame });
+            }
+          } else if (engine && hudModeRef.current !== 'title') {
+            const current = engine.exportAccountProgress();
+            const hash = JSON.stringify(current);
+            lastSavedHashRef.current = hash;
+            setSavedProgress(current);
+            await saveCloudGameSave(nextAccount.uid, nextAccount.displayName, current);
+          } else {
+            setSavedProgress(null);
+          }
+
+          if (active) {
+            setAuthReady(true);
+          }
+        } catch (err) {
+          if (active) {
+            setAsyncError(err instanceof Error ? err : new Error(String(err)));
+            setAuthReady(true);
+          }
+        }
+      })();
+    });
+
+    return () => {
+      active = false;
+      unsubscribe();
+    };
   }, []);
 
+  if (asyncError) {
+    throw asyncError;
+  }
+
+  const handleOpenAuthModal = useCallback(() => {
+    if (hudModeRef.current === 'playing') {
+      engineRef.current?.togglePause();
+    }
+    setAuthModalOpen(true);
+  }, []);
+
+  const handleLogout = useCallback(() => {
+    void (async () => {
+      if (hudModeRef.current !== 'title') {
+        engineRef.current?.returnToTitle();
+      }
+      await flushPendingCloudSave();
+      await signOutFirebaseAccount();
+    })();
+  }, [flushPendingCloudSave]);
+
+  const handleContinueSaved = useCallback(() => {
+    if (!savedProgress) return;
+    lastSavedHashRef.current = JSON.stringify(savedProgress);
+    engineRef.current?.applySavedProgress(savedProgress, { enterGame: true });
+  }, [savedProgress]);
+
   return (
-    <main className="relative h-screen w-screen overflow-hidden bg-[#120b06]">
-      <div
-        ref={canvasMountRef}
-        className="absolute inset-0 h-full w-full"
-        aria-label="Mundo 3D de Entregas Noturnas"
-      />
-
-      <div
-        className="ps1-scanlines pointer-events-none fixed inset-0 z-[5] opacity-20"
-        aria-hidden="true"
-      />
-
-      {hud.mode === 'title' && (
-        <TitleScreen
-          bestScore={hud.bestScore}
-          difficulty={hud.settings.difficulty}
-          inputModePreference={hud.settings.inputModePreference}
-          activeControlMode={hud.activeControlMode}
-          onChangeDifficulty={(difficulty) => engineRef.current?.setDifficulty(difficulty)}
-          onChangeInputMode={(pref) => engineRef.current?.setInputModePreference(pref)}
-          onStart={() => engineRef.current?.startNewGame()}
+    <ErrorBoundary>
+      <main className="relative h-screen w-screen overflow-hidden bg-[#120b06]">
+        <div
+          ref={canvasMountRef}
+          className="absolute inset-0 h-full w-full"
+          aria-label="Mundo 3D de Entregas Noturnas"
         />
-      )}
 
-      {hud.mode === 'playing' && (
-        <>
-          <GameHud
+        <div
+          className="ps1-scanlines pointer-events-none fixed inset-0 z-[5] opacity-20"
+          aria-hidden="true"
+        />
+
+        {hud.mode === 'title' && (
+          <TitleScreen
+            bestScore={hud.bestScore}
+            difficulty={hud.settings.difficulty}
+            inputModePreference={hud.settings.inputModePreference}
+            activeControlMode={hud.activeControlMode}
+            authReady={authReady}
+            account={account}
+            savedRunDay={savedProgress ? savedProgress.day : null}
+            onChangeDifficulty={(difficulty) => engineRef.current?.setDifficulty(difficulty)}
+            onChangeInputMode={(pref) => engineRef.current?.setInputModePreference(pref)}
+            onContinueSaved={savedProgress ? handleContinueSaved : undefined}
+            onStart={() => engineRef.current?.startNewGame()}
+            onOpenAuth={handleOpenAuthModal}
+            onLogout={handleLogout}
+          />
+        )}
+
+        {hud.mode === 'playing' && (
+          <>
+            <GameHud
+              hud={hud}
+              account={account}
+              onOpenAuthModal={handleOpenAuthModal}
+              onLogout={handleLogout}
+              onTogglePause={() => engineRef.current?.togglePause()}
+              onToggleMute={() => engineRef.current?.toggleMute()}
+              onToggleHeadBob={() => engineRef.current?.toggleHeadBob()}
+              onToggleOverlay={(overlay) => engineRef.current?.toggleOverlay(overlay)}
+              onToggleWateringCan={() => engineRef.current?.equipLeftHand('watering_can')}
+              onToggleCarryBox={() => engineRef.current?.equipLeftHand('parcel_box')}
+              onUseHealingPotion={() => engineRef.current?.useHealingPotion()}
+              onToggleLanternMode={() => engineRef.current?.toggleLanternMode()}
+              onUseOilFlask={() => engineRef.current?.useOilFlask()}
+              onUseSoundFlask={() => engineRef.current?.useSoundFlask()}
+              onUseFairySweet={() => engineRef.current?.useFairySweet()}
+              onUseSprintTonic={() => engineRef.current?.useSprintTonic()}
+              onUseHotTea={() => engineRef.current?.useHotTea()}
+              onToggleRaincoat={() => engineRef.current?.toggleRaincoat()}
+              onRequestLock={() => engineRef.current?.requestPointerLock()}
+            />
+            <TouchControls
+              hud={hud}
+              onMoveChange={(strafe, forward, sprint) =>
+                engineRef.current?.setTouchMovement(strafe, forward, sprint)
+              }
+              onPrimaryAction={() => engineRef.current?.triggerTouchPrimaryAction()}
+              onSecondaryAction={() => engineRef.current?.triggerTouchSecondaryAction()}
+              onJumpChange={(held) => engineRef.current?.setTouchJumpHeld(held)}
+              onDescendChange={(held) => engineRef.current?.setTouchDescendHeld(held)}
+              onToggleRaincoat={() => engineRef.current?.toggleRaincoat()}
+              onUseHotTea={() => engineRef.current?.useHotTea()}
+            />
+          </>
+        )}
+
+        {hud.mode === 'playing' && hud.activeOverlay !== 'none' && (
+          <RetroOverlayModal
             hud={hud}
-            onTogglePause={() => engineRef.current?.togglePause()}
-            onToggleMute={() => engineRef.current?.toggleMute()}
-            onToggleHeadBob={() => engineRef.current?.toggleHeadBob()}
-            onToggleOverlay={(overlay) => engineRef.current?.toggleOverlay(overlay)}
-            onToggleWateringCan={() => engineRef.current?.equipLeftHand('watering_can')}
+            onClose={() => engineRef.current?.closeOverlay()}
+            onSwitchOverlay={(overlay) => engineRef.current?.toggleOverlay(overlay)}
             onToggleCarryBox={() => engineRef.current?.equipLeftHand('parcel_box')}
-            onUseHealingPotion={() => engineRef.current?.useHealingPotion()}
-            onToggleLanternMode={() => engineRef.current?.toggleLanternMode()}
-            onUseOilFlask={() => engineRef.current?.useOilFlask()}
-            onUseSoundFlask={() => engineRef.current?.useSoundFlask()}
-            onUseFairySweet={() => engineRef.current?.useFairySweet()}
-            onUseSprintTonic={() => engineRef.current?.useSprintTonic()}
-            onToggleRaincoat={() => engineRef.current?.toggleRaincoat()}
-            onRequestLock={() => engineRef.current?.requestPointerLock()}
           />
-          <TouchControls
+        )}
+
+        {hud.mode === 'playing' && hud.activeStation !== 'none' && (
+          <CabinStationModal
             hud={hud}
-            onMoveChange={(strafe, forward, sprint) =>
-              engineRef.current?.setTouchMovement(strafe, forward, sprint)
-            }
-            onPrimaryAction={() => engineRef.current?.triggerTouchPrimaryAction()}
-            onSecondaryAction={() => engineRef.current?.triggerTouchSecondaryAction()}
-            onJumpChange={(held) => engineRef.current?.setTouchJumpHeld(held)}
-            onDescendChange={(held) => engineRef.current?.setTouchDescendHeld(held)}
-            onToggleRaincoat={() => engineRef.current?.toggleRaincoat()}
+            onClose={() => engineRef.current?.closeStationModal()}
+            onSelectOrder={(orderId) => engineRef.current?.selectActiveOrder(orderId)}
+            onAbandonOrder={() => engineRef.current?.abandonActiveOrder()}
+            onPlantSeed={(seedId) => engineRef.current?.plantSeedInActiveBed(seedId)}
           />
-        </>
-      )}
+        )}
 
-      {hud.mode === 'playing' && hud.activeOverlay !== 'none' && (
-        <RetroOverlayModal
-          hud={hud}
-          onClose={() => engineRef.current?.closeOverlay()}
-          onSwitchOverlay={(overlay) => engineRef.current?.toggleOverlay(overlay)}
-          onToggleCarryBox={() => engineRef.current?.equipLeftHand('parcel_box')}
-        />
-      )}
+        {hud.mode === 'playing' && hud.activeDialogue !== null && (
+          <TownDialogueModal
+            hud={hud}
+            onClose={() => engineRef.current?.closeDialogueModal()}
+            onBuyOffer={(shopId, offerId) => engineRef.current?.buyShopOffer(shopId, offerId)}
+            onConfirmDelivery={() => engineRef.current?.confirmRecipientDelivery()}
+          />
+        )}
 
-      {hud.mode === 'playing' && hud.activeStation !== 'none' && (
-        <CabinStationModal
-          hud={hud}
-          onClose={() => engineRef.current?.closeStationModal()}
-          onSelectOrder={(orderId) => engineRef.current?.selectActiveOrder(orderId)}
-          onAbandonOrder={() => engineRef.current?.abandonActiveOrder()}
-          onPlantSeed={(seedId) => engineRef.current?.plantSeedInActiveBed(seedId)}
-        />
-      )}
+        {(hud.mode === 'paused' || hud.mode === 'gameover') && (
+          <GameModals
+            hud={hud}
+            account={account}
+            onOpenAuthModal={handleOpenAuthModal}
+            onLogout={handleLogout}
+            onResume={() => engineRef.current?.resumeGame()}
+            onRestartDay={() => engineRef.current?.restartCurrentDay()}
+            onNextDay={() => engineRef.current?.startNextDay()}
+            onReturnTitle={() => engineRef.current?.returnToTitle()}
+            onToggleHeadBob={() => engineRef.current?.toggleHeadBob()}
+            onToggleMute={() => engineRef.current?.toggleMute()}
+            onTogglePs1Jitter={() => engineRef.current?.togglePs1Jitter()}
+            onCycleInputMode={() => engineRef.current?.cycleInputModePreference()}
+          />
+        )}
 
-      {hud.mode === 'playing' && hud.activeDialogue !== null && (
-        <TownDialogueModal
-          hud={hud}
-          onClose={() => engineRef.current?.closeDialogueModal()}
-          onBuyOffer={(shopId, offerId) => engineRef.current?.buyShopOffer(shopId, offerId)}
-          onConfirmDelivery={() => engineRef.current?.confirmRecipientDelivery()}
+        <AuthModal
+          open={authModalOpen}
+          onClose={() => setAuthModalOpen(false)}
+          onAuthenticated={(acc) => {
+            accountRef.current = acc;
+            setAccount(acc);
+          }}
+          onPlayAsGuest={() => setAuthModalOpen(false)}
         />
-      )}
-
-      {(hud.mode === 'paused' || hud.mode === 'gameover') && (
-        <GameModals
-          hud={hud}
-          onResume={() => engineRef.current?.resumeGame()}
-          onRestartDay={() => engineRef.current?.restartCurrentDay()}
-          onNextDay={() => engineRef.current?.startNextDay()}
-          onReturnTitle={() => engineRef.current?.returnToTitle()}
-          onToggleHeadBob={() => engineRef.current?.toggleHeadBob()}
-          onToggleMute={() => engineRef.current?.toggleMute()}
-          onTogglePs1Jitter={() => engineRef.current?.togglePs1Jitter()}
-          onCycleInputMode={() => engineRef.current?.cycleInputModePreference()}
-        />
-      )}
-    </main>
+      </main>
+    </ErrorBoundary>
   );
 }
+

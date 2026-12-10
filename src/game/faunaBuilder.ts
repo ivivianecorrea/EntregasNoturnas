@@ -354,6 +354,11 @@ export interface ForestCritterRig {
   phase: number;
   cooldown: number;
   captured: boolean;
+  scaredTimer: number;
+  fleeOffsetX: number;
+  fleeOffsetZ: number;
+  fleeDirX: number;
+  fleeDirZ: number;
   anchorTree?: FaunaTreeAnchor;
   interactable: InteractableInfo;
 }
@@ -1589,6 +1594,11 @@ export function buildForestFauna(
       phase: p.phase,
       cooldown: 0,
       captured: false,
+      scaredTimer: 0,
+      fleeOffsetX: 0,
+      fleeOffsetZ: 0,
+      fleeDirX: 0,
+      fleeDirZ: 0,
       anchorTree: p.anchorTree,
       interactable: info,
     });
@@ -1792,6 +1802,38 @@ export function computeSquirrelClimbPose(
   };
 }
 
+export interface FaunaSneezeTarget {
+  captured: boolean;
+  kind: FaunaSpecies;
+  scaredTimer: number;
+  fleeDirX: number;
+  fleeDirZ: number;
+  interactable: Pick<InteractableInfo, 'x' | 'z'>;
+}
+
+export function scareFaunaOnSneeze(
+  critters: FaunaSneezeTarget[],
+  originX: number,
+  originZ: number,
+  radius = 12
+): number {
+  let scaredCount = 0;
+  for (const c of critters) {
+    if (c.captured) continue;
+    const dx = c.interactable.x - originX;
+    const dz = c.interactable.z - originZ;
+    const dist = Math.hypot(dx, dz);
+    if (dist <= radius) {
+      const invLen = dist > 0.001 ? 1 / dist : 0;
+      c.fleeDirX = dist > 0.001 ? dx * invLen : 1;
+      c.fleeDirZ = dist > 0.001 ? dz * invLen : 0;
+      c.scaredTimer = c.kind === 'owl' ? 4.5 : 6.5;
+      scaredCount += 1;
+    }
+  }
+  return scaredCount;
+}
+
 export function updateForestFaunaAnimations(
   critters: ForestCritterRig[],
   elapsed: number,
@@ -1810,21 +1852,68 @@ export function updateForestFaunaAnimations(
     // Keep wildlife active and visible day and night; only hide specimens currently captured awaiting respawn
     const activeVisible = !c.captured;
     c.group.visible = activeVisible;
-    if (!activeVisible) continue;
+    if (!activeVisible) {
+      c.scaredTimer = 0;
+      c.fleeOffsetX = 0;
+      c.fleeOffsetZ = 0;
+      continue;
+    }
+
+    const isScared = c.scaredTimer > 0;
+    if (isScared) {
+      c.scaredTimer = Math.max(0, c.scaredTimer - dt);
+    } else if (Math.abs(c.fleeOffsetX) > 0.01 || Math.abs(c.fleeOffsetZ) > 0.01) {
+      const settle = Math.exp(-1.5 * dt);
+      c.fleeOffsetX *= settle;
+      c.fleeOffsetZ *= settle;
+    } else {
+      c.fleeOffsetX = 0;
+      c.fleeOffsetZ = 0;
+    }
 
     if (c.kind === 'owl') {
-      // Perched owl stays on its tree branch / bough and swivels head vigilantly
+      // Perched owl stays on its tree branch / bough and swivels head vigilantly (or ruffles when startled)
       const gy = groundHeightAt(c.homeX, c.homeZ);
-      c.group.position.set(c.homeX, gy, c.homeZ);
+      const startleHop = isScared ? Math.abs(Math.sin(elapsed * 15 + c.phase)) * 0.14 : 0;
+      c.group.position.set(c.homeX, gy + startleHop, c.homeZ);
       if (c.headPivot) {
-        c.headPivot.rotation.y = Math.sin(elapsed * 1.15 + c.phase) * 0.95;
-        c.headPivot.rotation.z = Math.sin(elapsed * 2.4 + c.phase) * 0.08;
+        c.headPivot.rotation.y = Math.sin(elapsed * (isScared ? 7.5 : 1.15) + c.phase) * (isScared ? 1.35 : 0.95);
+        c.headPivot.rotation.z = Math.sin(elapsed * (isScared ? 12 : 2.4) + c.phase) * (isScared ? 0.2 : 0.08);
       }
-      c.bodyPivot.rotation.x = Math.sin(elapsed * 1.8 + c.phase) * 0.04;
+      c.bodyPivot.rotation.x = Math.sin(elapsed * (isScared ? 14 : 1.8) + c.phase) * (isScared ? 0.14 : 0.04);
+      c.bodyPivot.rotation.z = isScared ? Math.sin(elapsed * 22 + c.phase) * 0.12 : 0;
       continue;
     }
 
     if (c.kind === 'squirrel') {
+      if (isScared && c.anchorTree) {
+        const dx = c.homeX - c.anchorTree.x;
+        const dz = c.homeZ - c.anchorTree.z;
+        const len = Math.max(0.001, Math.hypot(dx, dz));
+        const attachX = c.anchorTree.x + (dx / len) * (c.anchorTree.trunkRadius + 0.14);
+        const attachZ = c.anchorTree.z + (dz / len) * (c.anchorTree.trunkRadius + 0.14);
+        const baseGy = groundHeightAt(attachX, attachZ);
+        const fleeY = baseGy + c.anchorTree.climbHeight + 0.55;
+        const outwardYaw = Math.atan2(attachX - c.anchorTree.x, attachZ - c.anchorTree.z);
+        c.group.position.set(attachX, fleeY, attachZ);
+        c.group.rotation.y = outwardYaw;
+        c.bodyPivot.rotation.x = 0.08 + Math.sin(elapsed * 24) * 0.05;
+        c.legs.forEach((leg) => {
+          leg.rotation.x = 0;
+        });
+        if (c.tailPivot) {
+          c.tailPivot.rotation.y = Math.sin(elapsed * 18) * 0.48;
+          c.tailPivot.rotation.x = 0.2;
+        }
+        if (c.headPivot) {
+          c.headPivot.rotation.y = Math.sin(elapsed * 9) * 0.55;
+        }
+        c.interactable.x = attachX;
+        c.interactable.y = fleeY + 0.42;
+        c.interactable.z = attachZ;
+        continue;
+      }
+
       const pose = computeSquirrelClimbPose(
         c.homeX,
         c.homeZ,
@@ -1833,45 +1922,65 @@ export function updateForestFaunaAnimations(
         c.anchorTree,
         groundHeightAt
       );
-      c.group.position.set(pose.x, pose.y, pose.z);
-      c.group.rotation.y = pose.yaw;
-      c.bodyPivot.rotation.x = pose.bodyPitch;
+      if (isScared && !c.anchorTree) {
+        const maxDist = 11.5;
+        const curDist = Math.hypot(c.fleeOffsetX, c.fleeOffsetZ);
+        if (curDist < maxDist) {
+          c.fleeOffsetX += c.fleeDirX * 5.2 * dt;
+          c.fleeOffsetZ += c.fleeDirZ * 5.2 * dt;
+        }
+      }
+      const sx = pose.x + c.fleeOffsetX;
+      const sz = pose.z + c.fleeOffsetZ;
+      const sy = isScared ? groundHeightAt(sx, sz) : pose.y;
+      c.group.position.set(sx, sy, sz);
+      c.group.rotation.y = isScared ? Math.atan2(c.fleeDirX, c.fleeDirZ) : pose.yaw;
+      c.bodyPivot.rotation.x = isScared ? 0 : pose.bodyPitch;
 
-      const gaitFreq = pose.climbing ? 18 : pose.perched ? 0 : 11;
-      const gaitAmp = pose.climbing ? 0.55 : pose.perched ? 0 : 0.42;
+      const gaitFreq = isScared ? 20 : pose.climbing ? 18 : pose.perched ? 0 : 11;
+      const gaitAmp = isScared ? 0.6 : pose.climbing ? 0.55 : pose.perched ? 0 : 0.42;
       c.legs.forEach((leg, i) => {
         const sidePhase = i % 2 === 0 ? 0 : Math.PI;
         const pairPhase = i >= 2 ? Math.PI * 0.65 : 0;
         leg.rotation.x = gaitAmp > 0 ? Math.sin(c.phase * gaitFreq + sidePhase + pairPhase) * gaitAmp : 0;
       });
       if (c.tailPivot) {
-        c.tailPivot.rotation.y = Math.sin(c.phase * (pose.perched ? 5.8 : 4.2)) * 0.28;
+        c.tailPivot.rotation.y = Math.sin(c.phase * (pose.perched || isScared ? 8.2 : 4.2)) * 0.28;
         c.tailPivot.rotation.x = Math.sin(c.phase * 2.5) * 0.1;
       }
       if (c.headPivot) {
         c.headPivot.rotation.x = Math.sin(c.phase * 2.2) * 0.1;
         c.headPivot.rotation.y = Math.sin(c.phase * (pose.perched ? 2.6 : 1.4)) * (pose.perched ? 0.42 : 0.16);
       }
-      c.interactable.x = pose.x;
-      c.interactable.y = pose.y + 0.42;
-      c.interactable.z = pose.z;
+      c.interactable.x = sx;
+      c.interactable.y = sy + 0.42;
+      c.interactable.z = sz;
       continue;
     }
 
     if (c.kind === 'frog' || c.kind === 'rabbit') {
+      if (isScared) {
+        const curDist = Math.hypot(c.fleeOffsetX, c.fleeOffsetZ);
+        if (curDist < 12) {
+          const fleeSpeed = c.kind === 'rabbit' ? 5.6 : 3.8;
+          c.fleeOffsetX += c.fleeDirX * fleeSpeed * dt;
+          c.fleeOffsetZ += c.fleeDirZ * fleeSpeed * dt;
+        }
+      }
       // Periodic hop wave with extended hind legs during airborne arc
-      const cycle = (c.phase * (c.kind === 'rabbit' ? 1.9 : 1.35)) % (Math.PI * 2);
+      const hopRate = (c.kind === 'rabbit' ? 1.9 : 1.35) * (isScared ? 2.1 : 1);
+      const cycle = (c.phase * hopRate) % (Math.PI * 2);
       const rawHop = Math.max(0, Math.sin(cycle));
-      const hopHeight = rawHop * (c.kind === 'rabbit' ? 0.42 : 0.34);
+      const hopHeight = rawHop * (c.kind === 'rabbit' ? 0.42 : 0.34) * (isScared ? 1.35 : 1);
       const orbitAngle = c.phase * (c.kind === 'rabbit' ? 0.65 : 0.32);
-      const cx = c.homeX + Math.sin(orbitAngle) * c.roamRadius;
-      const cz = c.homeZ + Math.cos(orbitAngle * 0.85) * c.roamRadius * 0.8;
+      const cx = c.homeX + Math.sin(orbitAngle) * c.roamRadius + c.fleeOffsetX;
+      const cz = c.homeZ + Math.cos(orbitAngle * 0.85) * c.roamRadius * 0.8 + c.fleeOffsetZ;
       const dx = Math.cos(orbitAngle) * c.roamRadius * (c.kind === 'rabbit' ? 0.65 : 0.32);
       const dz = -Math.sin(orbitAngle * 0.85) * c.roamRadius * 0.8 * 0.85 * (c.kind === 'rabbit' ? 0.65 : 0.32);
 
       const gy = groundHeightAt(cx, cz);
       c.group.position.set(cx, gy + hopHeight, cz);
-      c.group.rotation.y = Math.atan2(dx, dz);
+      c.group.rotation.y = isScared ? Math.atan2(c.fleeDirX, c.fleeDirZ) : Math.atan2(dx, dz);
 
       c.bodyPivot.rotation.x = -rawHop * 0.25;
       c.hindLegs.forEach((hl) => {
@@ -1889,20 +1998,29 @@ export function updateForestFaunaAnimations(
       continue;
     }
 
+    if (isScared) {
+      const curDist = Math.hypot(c.fleeOffsetX, c.fleeOffsetZ);
+      if (curDist < 12) {
+        const fleeSpeed = c.kind === 'fox' || c.kind === 'deer' ? 5.8 : 4.2;
+        c.fleeOffsetX += c.fleeDirX * fleeSpeed * dt;
+        c.fleeOffsetZ += c.fleeDirZ * fleeSpeed * dt;
+      }
+    }
+
     // Quadruped / 6-legged gait roaming around clearing home coordinate
     const speedRate = c.kind === 'fox' ? 0.58 : c.kind === 'beetle' ? 0.55 : 0.36;
     const t = c.phase * speedRate;
-    const cx = c.homeX + Math.cos(t) * c.roamRadius;
-    const cz = c.homeZ + Math.sin(t * 1.25) * c.roamRadius * 0.75;
+    const cx = c.homeX + Math.cos(t) * c.roamRadius + c.fleeOffsetX;
+    const cz = c.homeZ + Math.sin(t * 1.25) * c.roamRadius * 0.75 + c.fleeOffsetZ;
     const vx = -Math.sin(t) * c.roamRadius * speedRate;
     const vz = Math.cos(t * 1.25) * 1.25 * c.roamRadius * 0.75 * speedRate;
 
     const gy = groundHeightAt(cx, cz);
     c.group.position.set(cx, gy, cz);
-    c.group.rotation.y = Math.atan2(vx, vz);
+    c.group.rotation.y = isScared ? Math.atan2(c.fleeDirX, c.fleeDirZ) : Math.atan2(vx, vz);
 
-    const gaitFreq = c.kind === 'beetle' ? 14 : 6.5;
-    const gaitAmp = c.kind === 'beetle' ? 0.32 : 0.42;
+    const gaitFreq = (c.kind === 'beetle' ? 14 : 6.5) * (isScared ? 2.1 : 1);
+    const gaitAmp = (c.kind === 'beetle' ? 0.32 : 0.42) * (isScared ? 1.35 : 1);
     c.legs.forEach((leg, i) => {
       const sidePhase = i % 2 === 0 ? 0 : Math.PI;
       const pairPhase = i >= 2 ? Math.PI * 0.65 : 0;
@@ -1910,7 +2028,7 @@ export function updateForestFaunaAnimations(
     });
 
     if (c.tailPivot) {
-      c.tailPivot.rotation.y = Math.sin(c.phase * 4.2) * 0.25;
+      c.tailPivot.rotation.y = Math.sin(c.phase * (isScared ? 9.5 : 4.2)) * 0.25;
       c.tailPivot.rotation.x = Math.sin(c.phase * 2.5) * 0.08;
     }
     if (c.headPivot) {

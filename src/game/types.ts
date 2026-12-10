@@ -139,6 +139,7 @@ export interface SpecialConsumables {
   soundFlasks: number; // Frasco de Suspiro/Som [G]
   fairySweets: number; // Doces para distrair Fadas-Gralha [T]
   sprintTonics: number; // Tônico de Corrida [X]
+  hotTeas: number; // Chá Quente [H]
 }
 
 export interface AabbCollider {
@@ -255,6 +256,11 @@ export interface HudSnapshot {
   hasWateringCan: boolean;
   hasRaincoat: boolean;
   wearingRaincoat: boolean;
+  hasCold: boolean;
+  pendingCold: boolean;
+  rainExposure: number;
+  sneezeAnimActive: boolean;
+  sneezeAnimId: number;
   gardenBeds: GardenBedStatus[];
   leftHandItem: LeftHandItem;
   equippedPotionId: PotionId | null;

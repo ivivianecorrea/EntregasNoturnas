@@ -5,6 +5,7 @@ import {
   INGREDIENT_NAMES,
   POTION_NAMES,
 } from '../game/alchemy';
+import type { AuthAccountSummary } from '../game/cloudSave';
 import { adaptControlPromptText } from '../game/inputMode';
 import type { HudSnapshot } from '../game/types';
 import { PixelRaincoatIcon } from './PixelRaincoatIcon';
@@ -12,6 +13,9 @@ import { PixelShopItemIcon } from './PixelShopItemIcon';
 
 interface GameHudProps {
   hud: HudSnapshot;
+  account: AuthAccountSummary | null;
+  onOpenAuthModal: () => void;
+  onLogout: () => void;
   onTogglePause: () => void;
   onToggleMute: () => void;
   onToggleHeadBob: () => void;
@@ -24,6 +28,7 @@ interface GameHudProps {
   onUseSoundFlask: () => void;
   onUseFairySweet: () => void;
   onUseSprintTonic: () => void;
+  onUseHotTea: () => void;
   onToggleRaincoat: () => void;
   onRequestLock: () => void;
 }
@@ -196,8 +201,47 @@ const PixelGearIcon: React.FC = () => (
   </svg>
 );
 
+const PixelLogoutIcon: React.FC = () => (
+  <svg
+    width={18}
+    height={18}
+    viewBox="0 0 16 16"
+    shapeRendering="crispEdges"
+    className="block drop-shadow-[2px_2px_0px_#000000]"
+    aria-hidden="true"
+  >
+    {/* Door frame */}
+    <rect x="2" y="2" width="7" height="12" fill="#000000" />
+    <rect x="3" y="3" width="5" height="10" fill="#ffffff" />
+    <rect x="4" y="4" width="3" height="8" fill="#1a1009" />
+    {/* Exit arrow */}
+    <rect x="8" y="7" width="5" height="2" fill="#ffd966" />
+    <rect x="11" y="5" width="2" height="6" fill="#ffd966" />
+    <rect x="13" y="6" width="2" height="4" fill="#ffd966" />
+  </svg>
+);
+
+const PixelUserIcon: React.FC = () => (
+  <svg
+    width={18}
+    height={18}
+    viewBox="0 0 16 16"
+    shapeRendering="crispEdges"
+    className="block drop-shadow-[2px_2px_0px_#000000]"
+    aria-hidden="true"
+  >
+    <rect x="5" y="2" width="6" height="6" fill="#000000" />
+    <rect x="6" y="3" width="4" height="4" fill="#ffd966" />
+    <rect x="3" y="9" width="10" height="5" fill="#000000" />
+    <rect x="4" y="10" width="8" height="3" fill="#ffd966" />
+  </svg>
+);
+
 export const GameHud: React.FC<GameHudProps> = ({
   hud,
+  account,
+  onOpenAuthModal,
+  onLogout,
   onTogglePause,
   onToggleOverlay,
   onToggleWateringCan,
@@ -208,6 +252,7 @@ export const GameHud: React.FC<GameHudProps> = ({
   onUseSoundFlask,
   onUseFairySweet,
   onUseSprintTonic,
+  onUseHotTea,
   onToggleRaincoat,
   onRequestLock,
 }) => {
@@ -273,6 +318,23 @@ export const GameHud: React.FC<GameHudProps> = ({
   return (
     <div className="pointer-events-none fixed inset-0 z-10 flex flex-col justify-between p-4 sm:p-6">
       {hud.healAnimActive && <PixelHealingFlaskFpp key={hud.healAnimId} />}
+      {hud.sneezeAnimActive && (
+        <div
+          key={hud.sneezeAnimId}
+          className="ps1-sneeze-popup pointer-events-none fixed left-1/2 top-[35%] z-25 flex -translate-x-1/2 flex-col items-center"
+          aria-live="polite"
+        >
+          <span className="ps1-hud-text text-xl font-bold tracking-wider text-[#e3f5ff] sm:text-2xl">
+            Atchim!
+          </span>
+          <div className="relative mt-1 h-4 w-20" aria-hidden="true">
+            <span className="ps1-sneeze-drop-l absolute left-5 top-0 h-1.5 w-1.5 bg-[#d9f4ff] shadow-[1px_1px_0px_#000000]" />
+            <span className="ps1-sneeze-drop-r absolute right-5 top-0 h-1.5 w-1.5 bg-[#ffffff] shadow-[1px_1px_0px_#000000]" />
+            <span className="ps1-sneeze-drop-l absolute left-8 top-1 h-1 w-1 bg-[#9cd9ff] shadow-[1px_1px_0px_#000000]" />
+            <span className="ps1-sneeze-drop-r absolute right-8 top-1 h-1 w-1 bg-[#d9f4ff] shadow-[1px_1px_0px_#000000]" />
+          </div>
+        </div>
+      )}
 
       {(hud.isBeingDragged || hud.dragIntensity > 0.05) && (
         <div
@@ -366,23 +428,73 @@ export const GameHud: React.FC<GameHudProps> = ({
                 : ''}
             </div>
           )}
+          {hud.hasCold ? (
+            <div className="text-sm font-bold leading-snug text-[#bfe6ff]">
+              Resfriado ·{' '}
+              {hud.consumables.hotTeas > 0
+                ? adaptControlPromptText('Tome Chá Quente [H]', hud.activeControlMode)
+                : 'Procure Chá Quente nas lojas ou durma'}
+            </div>
+          ) : hud.pendingCold ? (
+            <div className="text-sm font-bold leading-snug text-[#ffe885]">
+              Friagem acumulada · Risco de resfriado amanhã
+            </div>
+          ) : hud.rainExposure >= 35 && hud.rainIntensity >= 0.15 ? (
+            <div className="text-sm font-bold leading-snug text-[#d4ecff]">
+              Frio da chuva: {hud.rainExposure}%
+            </div>
+          ) : null}
         </div>
 
-        {/* Top-Right: Single Pixel Gear Settings Button + Bark Coins right underneath */}
+        {/* Top-Right: Logout / Account Button beside Pixel Gear Settings Button + Bark Coins */}
         <div className="pointer-events-auto flex flex-col items-end gap-1.5">
-          <button
-            type="button"
-            tabIndex={-1}
-            title={isTouch ? 'Configurações' : 'Configurações [Esc / P]'}
-            aria-label="Configurações"
-            onClick={(e) => {
-              e.currentTarget.blur();
-              onTogglePause();
-            }}
-            className="ps1-hud-btn flex cursor-pointer items-center justify-center p-0.5 hover:scale-105"
-          >
-            <PixelGearIcon />
-          </button>
+          <div className="flex items-center gap-2.5">
+            {account ? (
+              <button
+                type="button"
+                tabIndex={-1}
+                title={`Sair da conta (${account.displayName})`}
+                aria-label="Sair da conta"
+                onClick={(e) => {
+                  e.currentTarget.blur();
+                  onLogout();
+                }}
+                className="ps1-hud-btn flex cursor-pointer items-center gap-1.5 px-1.5 py-0.5 text-sm font-bold text-white hover:scale-105"
+              >
+                <PixelLogoutIcon />
+                <span>Sair</span>
+              </button>
+            ) : (
+              <button
+                type="button"
+                tabIndex={-1}
+                title="Entrar / Registar conta"
+                aria-label="Entrar na conta"
+                onClick={(e) => {
+                  e.currentTarget.blur();
+                  onOpenAuthModal();
+                }}
+                className="ps1-hud-btn flex cursor-pointer items-center gap-1.5 px-1.5 py-0.5 text-sm font-bold text-[#ffd966] hover:scale-105"
+              >
+                <PixelUserIcon />
+                <span>Entrar</span>
+              </button>
+            )}
+
+            <button
+              type="button"
+              tabIndex={-1}
+              title={isTouch ? 'Configurações' : 'Configurações [Esc / P]'}
+              aria-label="Configurações"
+              onClick={(e) => {
+                e.currentTarget.blur();
+                onTogglePause();
+              }}
+              className="ps1-hud-btn flex cursor-pointer items-center justify-center p-0.5 hover:scale-105"
+            >
+              <PixelGearIcon />
+            </button>
+          </div>
 
           <div className="ps1-hud-text flex items-center gap-1.5 text-base font-bold">
             <span className="inline-flex drop-shadow-[2px_2px_0px_#000000]">
@@ -622,6 +734,7 @@ export const GameHud: React.FC<GameHudProps> = ({
           {(hud.consumables.soundFlasks > 0 ||
             hud.consumables.fairySweets > 0 ||
             hud.consumables.sprintTonics > 0 ||
+            hud.consumables.hotTeas > 0 ||
             hud.hasWateringCan ||
             hud.hasRaincoat ||
             hud.equippedPotionId !== null ||
@@ -743,6 +856,26 @@ export const GameHud: React.FC<GameHudProps> = ({
                   }`}
                 >
                   {keyTag('[X]')}Corrida ({hud.consumables.sprintTonics})
+                </button>
+              )}
+              {hud.consumables.hotTeas > 0 && (
+                <button
+                  type="button"
+                  tabIndex={-1}
+                  onClick={(e) => {
+                    e.currentTarget.blur();
+                    onUseHotTea();
+                  }}
+                  className={`ps1-hud-btn inline-flex cursor-pointer items-center gap-1.5 whitespace-nowrap text-base font-bold ${
+                    hud.hasCold
+                      ? 'text-[#ffd98a] underline decoration-2 underline-offset-4'
+                      : ''
+                  } ${isTouch ? 'py-1' : ''}`}
+                >
+                  <PixelShopItemIcon id="hot_tea" size={16} />
+                  <span>
+                    {keyTag('[H]')}Chá ({hud.consumables.hotTeas})
+                  </span>
                 </button>
               )}
             </div>

@@ -1,0 +1,176 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isValidUserProfile(data, userId) {
+      return data.keys().hasAll(['uid', 'displayName', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['uid', 'displayName', 'createdAt', 'updatedAt'])
+        && data.uid is string
+        && isValidId(data.uid)
+        && data.uid == request.auth.uid
+        && data.uid == userId
+        && data.displayName is string
+        && data.displayName.size() >= 1
+        && data.displayName.size() <= 64
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidGameSave(data, userId) {
+      return data.keys().hasAll([
+          'ownerId',
+          'schemaVersion',
+          'day',
+          'score',
+          'bestScore',
+          'barkCoins',
+          'completedDeliveriesCount',
+          'hasCold',
+          'hasRaincoat',
+          'wearingRaincoat',
+          'snapshot',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'ownerId',
+          'schemaVersion',
+          'day',
+          'score',
+          'bestScore',
+          'barkCoins',
+          'completedDeliveriesCount',
+          'hasCold',
+          'hasRaincoat',
+          'wearingRaincoat',
+          'snapshot',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.ownerId is string
+        && isValidId(data.ownerId)
+        && data.ownerId == request.auth.uid
+        && data.ownerId == userId
+        && data.schemaVersion is int
+        && data.schemaVersion == 1
+        && data.day is int
+        && data.day >= 1
+        && data.day <= 99999
+        && data.score is number
+        && data.score >= 0
+        && data.score <= 999999999
+        && data.bestScore is number
+        && data.bestScore >= 0
+        && data.bestScore <= 999999999
+        && data.barkCoins is number
+        && data.barkCoins >= 0
+        && data.barkCoins <= 999999999
+        && data.completedDeliveriesCount is int
+        && data.completedDeliveriesCount >= 0
+        && data.completedDeliveriesCount <= 999999
+        && data.hasCold is bool
+        && data.hasRaincoat is bool
+        && data.wearingRaincoat is bool
+        && (!data.wearingRaincoat || data.hasRaincoat)
+        && data.snapshot is map
+        && data.snapshot.keys().size() <= 40
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    match /users/{userId} {
+      allow get: if isValidId(userId) && isOwner(userId);
+      allow list: if false;
+
+      allow create: if isValidId(userId)
+        && isOwner(userId)
+        && isValidUserProfile(incoming(), userId)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+
+      allow update: if isValidId(userId)
+        && isOwner(userId)
+        && isValidUserProfile(incoming(), userId)
+        && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'updatedAt'])
+        && incoming().uid == existing().uid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time;
+
+      allow delete: if isValidId(userId) && isOwner(userId);
+
+      match /saves/{saveId} {
+        allow get: if isValidId(userId)
+          && isValidId(saveId)
+          && isOwner(userId)
+          && exists(/databases/$(database)/documents/users/$(userId));
+
+        allow list: if false;
+
+        allow create: if isValidId(userId)
+          && isValidId(saveId)
+          && saveId == 'main'
+          && isOwner(userId)
+          && isValidGameSave(incoming(), userId)
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time
+          && (
+            exists(/databases/$(database)/documents/users/$(userId))
+            || existsAfter(/databases/$(database)/documents/users/$(userId))
+          );
+
+        allow update: if isValidId(userId)
+          && isValidId(saveId)
+          && saveId == 'main'
+          && isOwner(userId)
+          && isValidGameSave(incoming(), userId)
+          && incoming().diff(existing()).affectedKeys().hasOnly([
+            'day',
+            'score',
+            'bestScore',
+            'barkCoins',
+            'completedDeliveriesCount',
+            'hasCold',
+            'hasRaincoat',
+            'wearingRaincoat',
+            'snapshot',
+            'updatedAt'
+          ])
+          && incoming().ownerId == existing().ownerId
+          && incoming().schemaVersion == existing().schemaVersion
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && exists(/databases/$(database)/documents/users/$(userId));
+
+        allow delete: if isValidId(userId)
+          && isValidId(saveId)
+          && saveId == 'main'
+          && isOwner(userId);
+      }
+    }
+  }
+}

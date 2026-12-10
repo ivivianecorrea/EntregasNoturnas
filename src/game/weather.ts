@@ -87,6 +87,256 @@ export function computeRainExposureModifiers(
   };
 }
 
+export const COLD_EXPOSURE_THRESHOLD = 100;
+export const COLD_WALK_SPEED_MULT = 0.9;
+export const COLD_STAMINA_REGEN_MULT = 0.85;
+export const SNEEZE_MIN_INTERVAL_SEC = 25;
+export const SNEEZE_MAX_INTERVAL_SEC = 45;
+export const COLD_WAKEUP_TOAST =
+  'Você pegou um resfriado por ficar tempo demais na chuva! Talvez seja bom tomar um chá quente...';
+
+export interface ColdExposureState {
+  exposure: number; // 0..100 accumulated dampness & chill
+  pendingCold: boolean; // threshold crossed; cold activates next day / dawn
+  hasCold: boolean; // active cold on the following day
+}
+
+export interface ColdExposureStepInput {
+  rainIntensity: number;
+  isInsideCabin: boolean;
+  wearingRaincoat: boolean;
+}
+
+export interface ColdExposureStepResult {
+  justCrossedThreshold: boolean;
+  ratePerSec: number;
+}
+
+export function createInitialColdExposureState(): ColdExposureState {
+  return {
+    exposure: 0,
+    pendingCold: false,
+    hasCold: false,
+  };
+}
+
+export function rollNextSneezeDelay(rng: () => number = Math.random): number {
+  const t = clamp(rng(), 0, 1);
+  return SNEEZE_MIN_INTERVAL_SEC + t * (SNEEZE_MAX_INTERVAL_SEC - SNEEZE_MIN_INTERVAL_SEC);
+}
+
+/**
+ * Updates cold & dampness exposure from rain:
+ * - Unprotected outdoors in rain: accumulates quickly (~37–48s to reach threshold).
+ * - With yellow raincoat outdoors in rain: slows buildup ~10x to protect normal outings,
+ *   yet prolonged/all-night exposure still reaches the threshold.
+ * - Inside cabin or after rain stops: gradually decays if threshold has not been crossed yet.
+ */
+export function stepRainColdExposure(
+  state: ColdExposureState,
+  input: ColdExposureStepInput,
+  dt: number
+): ColdExposureStepResult {
+  const safeDt = Math.max(0, Math.min(dt, 0.25));
+  const intensity = clamp(input.rainIntensity, 0, 1);
+  const rainingOutdoors = !input.isInsideCabin && intensity >= 0.15;
+
+  if (rainingOutdoors) {
+    const rate = input.wearingRaincoat
+      ? 0.16 + 0.12 * intensity
+      : 1.6 + 1.1 * intensity;
+    const prevPending = state.pendingCold;
+    state.exposure = clamp(state.exposure + rate * safeDt, 0, COLD_EXPOSURE_THRESHOLD);
+    if (state.exposure >= COLD_EXPOSURE_THRESHOLD) {
+      state.pendingCold = true;
+    }
+    return {
+      justCrossedThreshold: !prevPending && state.pendingCold,
+      ratePerSec: rate,
+    };
+  }
+
+  // Once the cold threshold is locked in for tomorrow, it no longer decays by simply drying off.
+  if (state.pendingCold) {
+    state.exposure = COLD_EXPOSURE_THRESHOLD;
+    return {
+      justCrossedThreshold: false,
+      ratePerSec: 0,
+    };
+  }
+
+  const decayRate = input.isInsideCabin
+    ? intensity >= 0.15
+      ? 3.2
+      : 4.2
+    : 1.6;
+  state.exposure = clamp(state.exposure - decayRate * safeDt, 0, COLD_EXPOSURE_THRESHOLD);
+  return {
+    justCrossedThreshold: false,
+    ratePerSec: -decayRate,
+  };
+}
+
+export function resolveDayTransitionCold(state: ColdExposureState): {
+  hasCold: boolean;
+  becameCold: boolean;
+  recovered: boolean;
+} {
+  if (state.pendingCold) {
+    state.hasCold = true;
+    state.pendingCold = false;
+    state.exposure = 0;
+    return { hasCold: true, becameCold: true, recovered: false };
+  }
+  const hadCold = state.hasCold;
+  state.hasCold = false;
+  state.exposure = 0;
+  return {
+    hasCold: false,
+    becameCold: false,
+    recovered: hadCold,
+  };
+}
+
+export const COLD_STATE_KEY = 'vespera_cold_state_v1';
+
+export interface PersistedColdState {
+  exposure: number;
+  pendingCold: boolean;
+  hasCold: boolean;
+  sneezeCooldown: number;
+}
+
+export interface StorageLike {
+  getItem: (key: string) => string | null;
+  setItem: (key: string, value: string) => void;
+}
+
+export function savePersistedColdState(
+  state: ColdExposureState,
+  sneezeCooldown: number,
+  storage?: StorageLike | null
+): void {
+  const target = storage ?? (typeof localStorage !== 'undefined' ? localStorage : null);
+  if (!target) return;
+  try {
+    const payload: PersistedColdState = {
+      exposure: Number(clamp(state.exposure, 0, COLD_EXPOSURE_THRESHOLD).toFixed(2)),
+      pendingCold: Boolean(state.pendingCold),
+      hasCold: Boolean(state.hasCold),
+      sneezeCooldown: Number(Math.max(0, sneezeCooldown).toFixed(2)),
+    };
+    target.setItem(COLD_STATE_KEY, JSON.stringify(payload));
+  } catch {
+    // ignore storage quota/privacy errors
+  }
+}
+
+export function loadPersistedColdState(storage?: StorageLike | null): PersistedColdState | null {
+  const target = storage ?? (typeof localStorage !== 'undefined' ? localStorage : null);
+  if (!target) return null;
+  try {
+    const raw = target.getItem(COLD_STATE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as Partial<PersistedColdState>;
+    if (typeof parsed !== 'object' || parsed === null) return null;
+    return {
+      exposure:
+        typeof parsed.exposure === 'number' && Number.isFinite(parsed.exposure)
+          ? clamp(parsed.exposure, 0, COLD_EXPOSURE_THRESHOLD)
+          : 0,
+      pendingCold: Boolean(parsed.pendingCold),
+      hasCold: Boolean(parsed.hasCold),
+      sneezeCooldown:
+        typeof parsed.sneezeCooldown === 'number' && Number.isFinite(parsed.sneezeCooldown)
+          ? Math.max(0, parsed.sneezeCooldown)
+          : 0,
+    };
+  } catch {
+    return null;
+  }
+}
+
+export const RAINCOAT_STATE_KEY = 'vespera_raincoat_state_v1';
+
+export interface PersistedRaincoatState {
+  hasRaincoat: boolean;
+  wearingRaincoat: boolean;
+}
+
+export function interactRaincoatRack(
+  hasRaincoat: boolean,
+  wearingRaincoat: boolean
+): {
+  hasRaincoat: boolean;
+  wearingRaincoat: boolean;
+  rackHasRaincoat: boolean;
+  action: 'picked_up' | 'hung_up';
+  wasWearing: boolean;
+  message: string;
+} {
+  if (!hasRaincoat) {
+    return {
+      hasRaincoat: true,
+      wearingRaincoat: false,
+      rackHasRaincoat: false,
+      action: 'picked_up',
+      wasWearing: false,
+      message: 'Você pegou a Capa de Chuva Amarela! Aperte [V] para vestir ou tirar.',
+    };
+  }
+  const wasWearing = Boolean(wearingRaincoat);
+  return {
+    hasRaincoat: false,
+    wearingRaincoat: false,
+    rackHasRaincoat: true,
+    action: 'hung_up',
+    wasWearing,
+    message: wasWearing
+      ? 'Você tirou e pendurou a Capa de Chuva Amarela no cabideiro.'
+      : 'Você pendurou a Capa de Chuva Amarela de volta no cabideiro.',
+  };
+}
+
+export function savePersistedRaincoatState(
+  hasRaincoat: boolean,
+  wearingRaincoat: boolean,
+  storage?: StorageLike | null
+): void {
+  const target = storage ?? (typeof localStorage !== 'undefined' ? localStorage : null);
+  if (!target) return;
+  try {
+    const cleanHas = Boolean(hasRaincoat);
+    const payload: PersistedRaincoatState = {
+      hasRaincoat: cleanHas,
+      wearingRaincoat: cleanHas && Boolean(wearingRaincoat),
+    };
+    target.setItem(RAINCOAT_STATE_KEY, JSON.stringify(payload));
+  } catch {
+    // ignore storage quota/privacy errors
+  }
+}
+
+export function loadPersistedRaincoatState(
+  storage?: StorageLike | null
+): PersistedRaincoatState | null {
+  const target = storage ?? (typeof localStorage !== 'undefined' ? localStorage : null);
+  if (!target) return null;
+  try {
+    const raw = target.getItem(RAINCOAT_STATE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as Partial<PersistedRaincoatState>;
+    if (typeof parsed !== 'object' || parsed === null) return null;
+    const hasRaincoat = Boolean(parsed.hasRaincoat);
+    return {
+      hasRaincoat,
+      wearingRaincoat: hasRaincoat && Boolean(parsed.wearingRaincoat),
+    };
+  } catch {
+    return null;
+  }
+}
+
 function rollNextNightFlightWeather(
   current: WeatherKind,
   rng: () => number

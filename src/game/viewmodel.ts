@@ -33,7 +33,8 @@ export interface ViewmodelRig {
     wateringPourProgress: number,
     ps1JitterEnabled: boolean,
     wearingRaincoat?: boolean,
-    strafe?: number
+    strafe?: number,
+    sneezeProgress?: number
   ) => void;
   dispose: () => void;
 }
@@ -474,7 +475,8 @@ export function createViewmodelRig(): ViewmodelRig {
     wateringPourProgress: number,
     ps1JitterEnabled: boolean,
     wearingRaincoat = false,
-    strafe = 0
+    strafe = 0,
+    sneezeProgress = 0
   ) => {
     const rawDt = lastElapsed < 0 ? 0.016 : elapsed - lastElapsed;
     lastElapsed = elapsed;
@@ -498,24 +500,46 @@ export function createViewmodelRig(): ViewmodelRig {
     wateringCanGroup.visible = showWateringCan;
     raincoatGroup.visible = wearingRaincoat;
 
+    let sneezeDropY = 0;
+    let sneezeJoltZ = 0;
+    let sneezeJitterX = 0;
+    let sneezePitch = 0;
+    if (sneezeProgress > 0 && sneezeProgress < 1) {
+      if (sneezeProgress < 0.26) {
+        const u = sneezeProgress / 0.26;
+        sneezeDropY = 0.012 * u;
+        sneezePitch = 0.06 * u;
+      } else {
+        const u = (sneezeProgress - 0.26) / 0.74;
+        const decay = Math.exp(-3.8 * u) * Math.sin(u * Math.PI);
+        sneezeDropY = -0.042 * decay;
+        sneezeJoltZ = 0.025 * decay;
+        sneezeJitterX = Math.sin(sneezeProgress * 46) * 0.014 * (1 - u);
+        sneezePitch = -0.16 * decay;
+      }
+    }
+
     const moveFactor = Math.min(1, speed / 7.5);
     const gaitPhase = walkDistance * 1.45;
-    const bobX = headBobEnabled && !isMounted ? Math.cos(gaitPhase * 0.5) * 0.012 * moveFactor : 0;
+    const bobX =
+      (headBobEnabled && !isMounted ? Math.cos(gaitPhase * 0.5) * 0.012 * moveFactor : 0) +
+      sneezeJitterX;
     const bobY =
-      headBobEnabled && !isMounted
+      (headBobEnabled && !isMounted
         ? Math.abs(Math.sin(gaitPhase)) * 0.016 * moveFactor
-        : Math.sin(elapsed * 2.2) * 0.005;
+        : Math.sin(elapsed * 2.2) * 0.005) - sneezeDropY;
 
     if (wearingRaincoat) {
       const coatSwayX = -strafe * 0.018 + bobX * 0.55;
       const coatBobY = -bobY * 0.65 + (isMounted ? Math.sin(elapsed * 4.5) * 0.008 : 0);
-      raincoatGroup.position.set(coatSwayX, coatBobY, isMounted ? -0.02 : 0);
+      raincoatGroup.position.set(coatSwayX, coatBobY, (isMounted ? -0.02 : 0) + sneezeJoltZ * 0.6);
       raincoatGroup.rotation.z = -strafe * 0.055 - bobX * 0.4;
+      raincoatGroup.rotation.x = sneezePitch * 0.45;
     }
 
     if (showBox) {
-      parcelBoxGroup.position.set(-0.08 + bobX, -0.24 - bobY, -0.47);
-      parcelBoxGroup.rotation.set(-0.22 + bobY * 0.6, 0.28, -0.03 - bobX * 0.8);
+      parcelBoxGroup.position.set(-0.08 + bobX, -0.24 - bobY, -0.47 + sneezeJoltZ);
+      parcelBoxGroup.rotation.set(-0.22 + bobY * 0.6 + sneezePitch, 0.28, -0.03 - bobX * 0.8);
     }
 
     const hoverY = Math.sin(elapsed * 2.6) * 0.008;
@@ -525,21 +549,21 @@ export function createViewmodelRig(): ViewmodelRig {
       for (const pid of ['elixir_orvalho', 'tonico_nevoa', 'essencia_cinzas'] as PotionId[]) {
         potionMeshes[pid].visible = pid === equippedPotionId;
       }
-      potionGroup.position.set(-0.25 + bobX * 0.7, -0.24 + hoverY - bobY * 0.85, -0.44);
-      potionGroup.rotation.set(-0.08 + bobY * 0.5, 0.34 + swayRot, -0.06 - bobX * 0.6);
+      potionGroup.position.set(-0.25 + bobX * 0.7, -0.24 + hoverY - bobY * 0.85, -0.44 + sneezeJoltZ);
+      potionGroup.rotation.set(-0.08 + bobY * 0.5 + sneezePitch, 0.34 + swayRot, -0.06 - bobX * 0.6);
     }
 
     if (showEmptyFlask) {
-      emptyFlaskGroup.position.set(-0.25 + bobX * 0.7, -0.24 + hoverY - bobY * 0.85, -0.44);
-      emptyFlaskGroup.rotation.set(-0.08 + bobY * 0.5, 0.34 + swayRot, -0.06 - bobX * 0.6);
+      emptyFlaskGroup.position.set(-0.25 + bobX * 0.7, -0.24 + hoverY - bobY * 0.85, -0.44 + sneezeJoltZ);
+      emptyFlaskGroup.rotation.set(-0.08 + bobY * 0.5 + sneezePitch, 0.34 + swayRot, -0.06 - bobX * 0.6);
     }
 
     if (showIngredient && equippedIngredientId) {
       for (const id of ALL_INGREDIENT_IDS) {
         ingredientMeshes[id].visible = id === equippedIngredientId;
       }
-      ingredientGroup.position.set(-0.25 + bobX * 0.7, -0.18 + hoverY - bobY * 0.85, -0.44);
-      ingredientGroup.rotation.set(-0.04 + bobY * 0.4, 0.18 + swayRot, -0.04 - bobX * 0.5);
+      ingredientGroup.position.set(-0.25 + bobX * 0.7, -0.18 + hoverY - bobY * 0.85, -0.44 + sneezeJoltZ);
+      ingredientGroup.rotation.set(-0.04 + bobY * 0.4 + sneezePitch, 0.18 + swayRot, -0.04 - bobX * 0.5);
     }
 
     if (showWateringCan) {

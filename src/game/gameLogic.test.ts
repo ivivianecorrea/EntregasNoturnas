@@ -8,6 +8,7 @@ import {
   createEmptyIngredients,
   createEmptyPackedBoxes,
   createEmptyPotions,
+  createEmptySeeds,
   createEmptyShelfSlots,
   createOrdersForDay,
   createOrdersPreservingActiveContract,
@@ -125,7 +126,9 @@ import {
   FAUNA_SPECIES_META,
   generateForestFaunaPlacements,
   getWaterProximity,
+  scareFaunaOnSneeze,
   stepFaunaRespawns,
+  type FaunaSneezeTarget,
   type FaunaSpecies,
 } from './faunaBuilder';
 import {
@@ -138,6 +141,7 @@ import {
   getRetroDragonflyBurstSequence,
   getRetroItemCollectSequence,
   getRetroPotionConsumeSequence,
+  getRetroSneezeSequence,
 } from './audio';
 import * as THREE from 'three';
 import {
@@ -149,11 +153,27 @@ import {
   resolveBackpackSurfaceY,
 } from './backpack3d';
 import {
+  COLD_EXPOSURE_THRESHOLD,
+  COLD_STAMINA_REGEN_MULT,
+  COLD_WALK_SPEED_MULT,
+  COLD_WAKEUP_TOAST,
   computeLightningFlashEnvelope,
   computeRainExposureModifiers,
+  createInitialColdExposureState,
   createInitialWeatherState,
+  interactRaincoatRack,
+  loadPersistedColdState,
+  loadPersistedRaincoatState,
+  resolveDayTransitionCold,
+  rollNextSneezeDelay,
+  savePersistedColdState,
+  savePersistedRaincoatState,
+  SNEEZE_MAX_INTERVAL_SEC,
+  SNEEZE_MIN_INTERVAL_SEC,
+  stepRainColdExposure,
   stepWeatherDirector,
   writeLightningBoltSegments,
+  type StorageLike,
 } from './weather';
 import { DIFFICULTY_ORDER, DIFFICULTY_PROFILES, isValidDifficultyId } from './difficulty';
 import { GAME_HOURS_PER_SECOND } from './timeCycle';
@@ -3104,3 +3124,414 @@ test('yellow raincoat neutralizes rain slowdown, soaked effect, and accelerated 
   const lanternProtected = getLanternLightProfile('strong', 80, 1.0, false, protectedRain.lanternDrainMult);
   assert.ok(lanternExposed.oilDrainPerSec > lanternProtected.oilDrainPerSec);
 });
+
+test('rain cold exposure builds fast unprotected, slows drastically with yellow raincoat, and locks pendingCold only at threshold', () => {
+  // Unprotected in heavy rain reaches threshold in ~38 seconds
+  const unprotected = createInitialColdExposureState();
+  for (let i = 0; i < 42 * 10; i++) {
+    stepRainColdExposure(
+      unprotected,
+      { rainIntensity: 1.0, isInsideCabin: false, wearingRaincoat: false },
+      0.1
+    );
+  }
+  assert.equal(unprotected.pendingCold, true);
+  assert.equal(unprotected.exposure, COLD_EXPOSURE_THRESHOLD);
+
+  // Even entering cabin afterward does NOT undo pendingCold once threshold was crossed
+  stepRainColdExposure(
+    unprotected,
+    { rainIntensity: 0, isInsideCabin: true, wearingRaincoat: false },
+    0.25
+  );
+  assert.equal(unprotected.pendingCold, true);
+
+  // With yellow raincoat: normal 45s outing in heavy rain keeps exposure well below threshold
+  const protectedBrief = createInitialColdExposureState();
+  for (let i = 0; i < 45 * 10; i++) {
+    stepRainColdExposure(
+      protectedBrief,
+      { rainIntensity: 1.0, isInsideCabin: false, wearingRaincoat: true },
+      0.1
+    );
+  }
+  assert.equal(protectedBrief.pendingCold, false);
+  assert.ok(
+    protectedBrief.exposure > 5 && protectedBrief.exposure < 25,
+    `Expected raincoat brief trip exposure to remain low, got ${protectedBrief.exposure}`
+  );
+
+  // Entering cabin before threshold decays accumulated dampness back to zero
+  for (let i = 0; i < 10 * 10; i++) {
+    stepRainColdExposure(
+      protectedBrief,
+      { rainIntensity: 1.0, isInsideCabin: true, wearingRaincoat: true },
+      0.1
+    );
+  }
+  assert.equal(protectedBrief.exposure, 0);
+  assert.equal(protectedBrief.pendingCold, false);
+
+  // Abusing prolonged all-night heavy rain EVEN with raincoat still eventually reaches threshold
+  const protectedAbuse = createInitialColdExposureState();
+  for (let i = 0; i < 400 * 10; i++) {
+    stepRainColdExposure(
+      protectedAbuse,
+      { rainIntensity: 1.0, isInsideCabin: false, wearingRaincoat: true },
+      0.1
+    );
+  }
+  assert.equal(protectedAbuse.pendingCold, true);
+  assert.equal(protectedAbuse.exposure, COLD_EXPOSURE_THRESHOLD);
+});
+
+test('day transition activates cold from pendingCold, clears cold on healthy sleep, and rolls valid sneeze delays', () => {
+  const state = createInitialColdExposureState();
+  state.exposure = 100;
+  state.pendingCold = true;
+
+  const morningSick = resolveDayTransitionCold(state);
+  assert.equal(morningSick.becameCold, true);
+  assert.equal(morningSick.hasCold, true);
+  assert.equal(morningSick.recovered, false);
+  assert.equal(state.hasCold, true);
+  assert.equal(state.pendingCold, false);
+  assert.equal(state.exposure, 0);
+  assert.ok(COLD_WAKEUP_TOAST.includes('resfriado'));
+  assert.ok(COLD_WAKEUP_TOAST.includes('chá quente'));
+
+  // Sleeping without pendingCold recovers cleanly
+  const morningCured = resolveDayTransitionCold(state);
+  assert.equal(morningCured.becameCold, false);
+  assert.equal(morningCured.hasCold, false);
+  assert.equal(morningCured.recovered, true);
+  assert.equal(state.hasCold, false);
+
+  // Sneeze interval bounds
+  assert.equal(rollNextSneezeDelay(() => 0), SNEEZE_MIN_INTERVAL_SEC);
+  assert.equal(rollNextSneezeDelay(() => 1), SNEEZE_MAX_INTERVAL_SEC);
+  const mid = rollNextSneezeDelay(() => 0.5);
+  assert.ok(mid >= SNEEZE_MIN_INTERVAL_SEC && mid <= SNEEZE_MAX_INTERVAL_SEC);
+});
+
+test('sneeze startles nearby uncaptured fauna and leaves distant or captured critters undisturbed', () => {
+  const nearRabbit: FaunaSneezeTarget = {
+    captured: false,
+    kind: 'rabbit',
+    scaredTimer: 0,
+    fleeDirX: 0,
+    fleeDirZ: 0,
+    interactable: { x: 4, z: 3 },
+  };
+  const nearOwl: FaunaSneezeTarget = {
+    captured: false,
+    kind: 'owl',
+    scaredTimer: 0,
+    fleeDirX: 0,
+    fleeDirZ: 0,
+    interactable: { x: 0, z: -6 },
+  };
+  const capturedFox: FaunaSneezeTarget = {
+    captured: true,
+    kind: 'fox',
+    scaredTimer: 0,
+    fleeDirX: 0,
+    fleeDirZ: 0,
+    interactable: { x: 1, z: 1 },
+  };
+  const distantDeer: FaunaSneezeTarget = {
+    captured: false,
+    kind: 'deer',
+    scaredTimer: 0,
+    fleeDirX: 0,
+    fleeDirZ: 0,
+    interactable: { x: 25, z: 0 },
+  };
+
+  const count = scareFaunaOnSneeze([nearRabbit, nearOwl, capturedFox, distantDeer], 0, 0, 12.5);
+  assert.equal(count, 2);
+  assert.ok(nearRabbit.scaredTimer > 5);
+  assert.ok(Math.abs(nearRabbit.fleeDirX - 0.8) < 1e-6);
+  assert.ok(Math.abs(nearRabbit.fleeDirZ - 0.6) < 1e-6);
+  assert.ok(nearOwl.scaredTimer > 3);
+  assert.equal(capturedFox.scaredTimer, 0);
+  assert.equal(distantDeer.scaredTimer, 0);
+});
+
+test('cold indisposition applies subtle walk speed and stamina regen penalties without locking movement', () => {
+  const colliders = createStaticColliders();
+  const baseBody: PlayerBodyState = {
+    x: 0,
+    y: floorHeightAt(0, 20),
+    z: 20,
+    vx: 0,
+    vy: 0,
+    vz: 0,
+    yaw: Math.PI,
+    pitch: 0,
+    grounded: true,
+    coyoteTimer: 0.1,
+    jumpBufferTimer: 0,
+    walkDistance: 0,
+    isMounted: false,
+  };
+  const coldBody: PlayerBodyState = { ...baseBody };
+
+  let healthyStamina = 50;
+  let coldStamina = 50;
+  for (let i = 0; i < 60; i++) {
+    const hRes = stepPlayerMovement(
+      baseBody,
+      {
+        forward: 1,
+        strafe: 0,
+        sprint: false,
+        jumpJustPressed: false,
+        jumpHeld: false,
+        ascend: 0,
+        walkSpeedMult: 1,
+        staminaRegenMult: 1,
+      },
+      1 / 60,
+      colliders,
+      healthyStamina
+    );
+    healthyStamina = hRes.stamina;
+
+    const cRes = stepPlayerMovement(
+      coldBody,
+      {
+        forward: 1,
+        strafe: 0,
+        sprint: false,
+        jumpJustPressed: false,
+        jumpHeld: false,
+        ascend: 0,
+        walkSpeedMult: COLD_WALK_SPEED_MULT,
+        staminaRegenMult: COLD_STAMINA_REGEN_MULT,
+      },
+      1 / 60,
+      colliders,
+      coldStamina
+    );
+    coldStamina = cRes.stamina;
+  }
+
+  assert.ok(coldBody.z > 20 + 3, 'Cold walk speed should still move smoothly');
+  assert.ok(baseBody.z > coldBody.z, 'Cold walk speed should cover slightly less distance');
+  assert.ok(healthyStamina > coldStamina, 'Cold stamina regen should be slightly slower');
+});
+
+test('hot tea is sold in apothecary & cork shops up to 4, has 8-bit sneeze/tea audio, and adapts touch prompt', () => {
+  let coins = 120;
+  const upgrades = createInitialUpgrades();
+  let consumables = createInitialConsumables();
+  assert.equal(consumables.hotTeas, 0);
+
+  // Purchase from travel_apothecary and flask_cork_shop up to 4
+  const p1 = purchaseShopOffer('travel_apothecary', 'hot_tea', coins, upgrades, consumables);
+  assert.equal(p1.ok, true);
+  coins = p1.barkCoins;
+  consumables = p1.consumables;
+  assert.equal(consumables.hotTeas, 1);
+
+  for (let i = 0; i < 3; i++) {
+    const res = purchaseShopOffer('flask_cork_shop', 'hot_tea', coins, upgrades, consumables);
+    assert.equal(res.ok, true);
+    coins = res.barkCoins;
+    consumables = res.consumables;
+  }
+  assert.equal(consumables.hotTeas, 4);
+
+  const pCap = purchaseShopOffer('travel_apothecary', 'hot_tea', coins, upgrades, consumables);
+  assert.equal(pCap.ok, false);
+  assert.ok(pCap.message.includes('4/4'));
+
+  // 8-bit sneeze & tea audio sequences and headless safety
+  const sneezeSeq = getRetroSneezeSequence();
+  assert.ok(sneezeSeq.length >= 2);
+  const teaSeq = getRetroPotionConsumeSequence('tea');
+  assert.ok(teaSeq.length >= 3);
+  const audio = new GameAudio();
+  assert.doesNotThrow(() => {
+    audio.playSneeze();
+    audio.playHotTeaDrink();
+  });
+
+  // Touch prompt adaptation for hot tea
+  assert.equal(adaptControlPromptText('Aperte [H] para tomar Chá Quente.', 'touch'), 'Toque em Chá para tomar Chá Quente.');
+});
+
+test('persisted cold state saves and reloads exposure, pendingCold, hasCold, and sneezeCooldown', () => {
+  const store = new Map<string, string>();
+  const mockStorage: StorageLike = {
+    getItem: (k) => store.get(k) ?? null,
+    setItem: (k, v) => {
+      store.set(k, v);
+    },
+  };
+
+  assert.equal(loadPersistedColdState(mockStorage), null);
+
+  savePersistedColdState(
+    { exposure: 42.5, pendingCold: true, hasCold: true },
+    31.25,
+    mockStorage
+  );
+  const loaded = loadPersistedColdState(mockStorage);
+  assert.deepEqual(loaded, {
+    exposure: 42.5,
+    pendingCold: true,
+    hasCold: true,
+    sneezeCooldown: 31.25,
+  });
+});
+
+test('raincoat rack supports pickup, hanging back from inventory or while worn, cloth audio, and persistence', () => {
+  // 1. Pick up from rack
+  const picked = interactRaincoatRack(false, false);
+  assert.equal(picked.action, 'picked_up');
+  assert.equal(picked.hasRaincoat, true);
+  assert.equal(picked.wearingRaincoat, false);
+  assert.equal(picked.rackHasRaincoat, false);
+
+  // 2. Hang back while carried in inventory
+  const hungFromBag = interactRaincoatRack(true, false);
+  assert.equal(hungFromBag.action, 'hung_up');
+  assert.equal(hungFromBag.hasRaincoat, false);
+  assert.equal(hungFromBag.wearingRaincoat, false);
+  assert.equal(hungFromBag.rackHasRaincoat, true);
+  assert.equal(hungFromBag.wasWearing, false);
+
+  // 3. Hang back while currently wearing raincoat
+  const hungWhileWearing = interactRaincoatRack(true, true);
+  assert.equal(hungWhileWearing.action, 'hung_up');
+  assert.equal(hungWhileWearing.hasRaincoat, false);
+  assert.equal(hungWhileWearing.wearingRaincoat, false);
+  assert.equal(hungWhileWearing.rackHasRaincoat, true);
+  assert.equal(hungWhileWearing.wasWearing, true);
+
+  // 4. Cloth rustle audio runs safely headless
+  const audio = new GameAudio();
+  assert.doesNotThrow(() => {
+    audio.playRaincoatToggle(true);
+    audio.playRaincoatToggle(false);
+  });
+
+  // 5. Persisted raincoat state saves/loads consistently and clamps impossible states
+  const store = new Map<string, string>();
+  const mockStorage: StorageLike = {
+    getItem: (k) => store.get(k) ?? null,
+    setItem: (k, v) => {
+      store.set(k, v);
+    },
+  };
+  assert.equal(loadPersistedRaincoatState(mockStorage), null);
+
+  savePersistedRaincoatState(true, true, mockStorage);
+  assert.deepEqual(loadPersistedRaincoatState(mockStorage), {
+    hasRaincoat: true,
+    wearingRaincoat: true,
+  });
+
+  // If hasRaincoat is false, wearingRaincoat must stay false even if passed true
+  savePersistedRaincoatState(false, true, mockStorage);
+  assert.deepEqual(loadPersistedRaincoatState(mockStorage), {
+    hasRaincoat: false,
+    wearingRaincoat: false,
+  });
+
+  // 6. Touch prompt adaptation for new coat rack prompts
+  assert.equal(
+    adaptControlPromptText('[E] Tirar e pendurar Capa de Chuva', 'touch'),
+    'Interagir: Tirar e pendurar Capa de Chuva'
+  );
+  assert.equal(
+    adaptControlPromptText('[E] Pendurar Capa de Chuva no cabideiro', 'touch'),
+    'Interagir: Pendurar Capa de Chuva no cabideiro'
+  );
+});
+
+import {
+  buildFirestoreSavePayload,
+  loadLocalProgressBackup,
+  sanitizeSerializableProgress,
+  saveLocalProgressBackup,
+  type SerializableGameProgress,
+} from './saveData';
+
+test('saveData sanitizes progress, enforces raincoat & cold invariants, builds Firestore payload <= 40 keys, and persists guest fallback', () => {
+  const sample: SerializableGameProgress = {
+    day: 3,
+    hourFloat: START_HOUR,
+    score: 240,
+    bestScore: 500,
+    barkCoins: 85,
+    upgrades: createInitialUpgrades(),
+    consumables: { ...createInitialConsumables(), hotTeas: 2 },
+    oilFlasks: 2,
+    potionsCarried: 2,
+    hasWateringCan: true,
+    hasRaincoat: false,
+    wearingRaincoat: true, // invalid without hasRaincoat; sanitizer must clamp to false
+    coldState: { exposure: 999, pendingCold: false, hasCold: true },
+    sneezeCooldown: 28,
+    emptyFlasks: 1,
+    completedDeliveriesCount: 4,
+    tutorialCompleted: true,
+    tutorialReturnedToCabin: true,
+    activeContractOrderId: null,
+    deliveries: createOrdersForDay(3, 5),
+    ingredients: createEmptyIngredients(),
+    seeds: createEmptySeeds(),
+    craftedPotions: createEmptyPotions(),
+    shelfSlots: createEmptyShelfSlots(),
+    packedBoxes: createEmptyPackedBoxes(),
+    gardenBeds: createInitialGardenBeds(),
+    cauldronIngredients: [],
+    discoveredIngredients: ['flor_orvalho'],
+    discoveredRecipes: ['elixir_orvalho'],
+    packingBenchPotionId: null,
+    cabinOilCharges: MAX_CABIN_OIL_CHARGES,
+    carryingPurchasedOilBarrel: false,
+    settings: {
+      headBobEnabled: true,
+      ps1JitterEnabled: true,
+      muted: false,
+      difficulty: 'normal',
+      inputModePreference: 'auto',
+    },
+  };
+
+  const sanitized = sanitizeSerializableProgress(sample);
+  assert.ok(sanitized !== null);
+  assert.equal(sanitized.wearingRaincoat, false);
+  assert.equal(sanitized.coldState.exposure, COLD_EXPOSURE_THRESHOLD);
+  assert.ok(Object.keys(sanitized).length <= 40);
+
+  const payload = buildFirestoreSavePayload('user_abc_123', sample);
+  assert.equal(payload.ownerId, 'user_abc_123');
+  assert.equal(payload.schemaVersion, 1);
+  assert.equal(payload.day, 3);
+  assert.equal(payload.hasCold, true);
+  assert.equal(payload.hasRaincoat, false);
+  assert.equal(payload.wearingRaincoat, false);
+  assert.ok(Object.keys(payload.snapshot).length <= 40);
+
+  const store = new Map<string, string>();
+  const mockStorage: StorageLike = {
+    getItem: (k) => store.get(k) ?? null,
+    setItem: (k, v) => {
+      store.set(k, v);
+    },
+  };
+  saveLocalProgressBackup('vespera_guest_save_v1', sanitized, mockStorage);
+  const reloaded = loadLocalProgressBackup('vespera_guest_save_v1', mockStorage);
+  assert.ok(reloaded !== null);
+  assert.equal(reloaded.day, 3);
+  assert.equal(reloaded.barkCoins, 85);
+  assert.equal(reloaded.consumables.hotTeas, 2);
+});
+
+
+

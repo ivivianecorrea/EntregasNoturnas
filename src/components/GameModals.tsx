@@ -1,10 +1,14 @@
 import React from 'react';
+import type { AuthAccountSummary } from '../game/cloudSave';
 import { DIFFICULTY_PROFILES } from '../game/difficulty';
 import { INPUT_MODE_LABELS } from '../game/inputMode';
 import type { HudSnapshot } from '../game/types';
 
 interface GameModalsProps {
   hud: HudSnapshot;
+  account: AuthAccountSummary | null;
+  onOpenAuthModal: () => void;
+  onLogout: () => void;
   onResume: () => void;
   onRestartDay: () => void;
   onNextDay: () => void;
@@ -17,6 +21,9 @@ interface GameModalsProps {
 
 export const GameModals: React.FC<GameModalsProps> = ({
   hud,
+  account,
+  onOpenAuthModal,
+  onLogout,
   onResume,
   onRestartDay,
   onNextDay,
@@ -36,12 +43,31 @@ export const GameModals: React.FC<GameModalsProps> = ({
           aria-labelledby="pause-title"
           className="ps1-wood-panel font-pixel w-full max-w-lg p-6 sm:p-7"
         >
-          <h2
-            id="pause-title"
-            className="text-2xl font-bold uppercase tracking-wider text-white [text-shadow:2px_2px_0px_#000000]"
-          >
-            Configurações
-          </h2>
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <h2
+              id="pause-title"
+              className="text-2xl font-bold uppercase tracking-wider text-white [text-shadow:2px_2px_0px_#000000]"
+            >
+              Configurações
+            </h2>
+            {account ? (
+              <button
+                type="button"
+                onClick={onLogout}
+                className="ps1-wood-btn cursor-pointer px-3 py-1 text-xs font-bold text-[#ffd966] [text-shadow:2px_2px_0px_#000000]"
+              >
+                Sair ({account.displayName})
+              </button>
+            ) : (
+              <button
+                type="button"
+                onClick={onOpenAuthModal}
+                className="ps1-wood-btn cursor-pointer px-3 py-1 text-xs font-bold text-[#ffd966] [text-shadow:2px_2px_0px_#000000]"
+              >
+                Entrar / Registar
+              </button>
+            )}
+          </div>
           <p className="mt-1 text-base text-white [text-shadow:2px_2px_0px_#000000]">
             Dia {hud.day} · {hud.clockText} ({hud.phase}) · {DIFFICULTY_PROFILES[hud.settings.difficulty].label}
           </p>
@@ -177,6 +203,12 @@ export const GameModals: React.FC<GameModalsProps> = ({
           {isVictory && hud.tutorialRewardGranted && (
             <div className="ps1-wood-box mt-4 px-4 py-2.5 text-center text-base font-bold text-white">
               Tutorial Concluído: +20 moedas de casca de recompensa! (Saldo: {hud.barkCoins})
+            </div>
+          )}
+
+          {isVictory && hud.pendingCold && (
+            <div className="ps1-wood-box mt-4 px-4 py-2.5 text-center text-sm font-bold text-[#bfe6ff]">
+              Você pegou chuva e friagem demais hoje — pode acordar resfriado amanhã.
             </div>
           )}
 

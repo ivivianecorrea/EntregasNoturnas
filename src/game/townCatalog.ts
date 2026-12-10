@@ -119,6 +119,15 @@ const OIL_BARREL_CARGO_OFFER: ShopItemOffer = {
     ctx?.carryingPurchasedOilBarrel ? 'Já carregando 1 barril' : 'Reabastece 10/10 na cabana',
 };
 
+const HOT_TEA_OFFER: ShopItemOffer = {
+  id: 'hot_tea',
+  name: 'Chá Quente [H]',
+  cost: 18,
+  effectText: 'Cura o resfriado na hora, aquece o corpo e restaura 30 de energia',
+  isAvailable: (_u, c) => c.hotTeas < 4,
+  statusLabel: (_u, c) => `Na bolsa: ${c.hotTeas}/4`,
+};
+
 export const SHOP_CATALOG: Record<ShopId, ShopDefinition> = {
   lantern_atelier: {
     id: 'lantern_atelier',
@@ -252,6 +261,7 @@ export const SHOP_CATALOG: Record<ShopId, ShopDefinition> = {
         isAvailable: (u) => u.fragileSeals < 3,
         statusLabel: (u) => `Reforços: ${u.fragileSeals}/3`,
       },
+      HOT_TEA_OFFER,
     ],
   },
   map_stall: {
@@ -325,6 +335,7 @@ export const SHOP_CATALOG: Record<ShopId, ShopDefinition> = {
         isAvailable: (_u, c) => c.sprintTonics < 4,
         statusLabel: (_u, c) => `Na bolsa: ${c.sprintTonics}/4`,
       },
+      HOT_TEA_OFFER,
     ],
   },
   dragonfly_workshop: {
@@ -374,6 +385,7 @@ export function createInitialConsumables(): SpecialConsumables {
     soundFlasks: 0,
     fairySweets: 0,
     sprintTonics: 0,
+    hotTeas: 0,
   };
 }
 
@@ -477,6 +489,7 @@ export function purchaseShopOffer(
       offerId === 'willow_oil_refill';
     const isBarrelOffer = offerId === 'oil_barrel_cargo';
     const isRareOffer = offerId.startsWith('rare_');
+    const isHotTeaOffer = offerId === 'hot_tea';
     return {
       ok: false,
       message: isBarrelOffer
@@ -485,6 +498,8 @@ export function purchaseShopOffer(
         ? `Limite máximo de Óleo de Lampião atingido (${ctx?.oilFlasks ?? MAX_OIL_FLASKS}/${ctx?.maxOilFlasks ?? MAX_OIL_FLASKS}).`
         : isRareOffer
         ? `Mochila de ingredientes cheia (${ctx?.ingredientsCount ?? 0}/${ctx?.maxIngredients ?? 18}).`
+        : isHotTeaOffer
+        ? 'Bolsa cheia de Chá Quente (4/4).'
         : 'Você já possui o nível máximo desta melhoria.',
       ...emptyResult,
     };
@@ -552,6 +567,9 @@ export function purchaseShopOffer(
       break;
     case 'sprint_tonic':
       nextConsumables.sprintTonics += 1;
+      break;
+    case 'hot_tea':
+      nextConsumables.hotTeas += 1;
       break;
     case 'wing_tuning':
       nextUpgrades.dragonflySpeedLevel = Math.min(

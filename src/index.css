@@ -471,3 +471,67 @@ canvas[data-testid="game-canvas"] {
     inset -14px 0 22px -12px rgba(242, 193, 46, 0.2);
 }
 
+@keyframes ps1SneezePopup {
+  0% {
+    opacity: 0;
+    transform: translate3d(0px, 8px, 0) scale(0.9);
+  }
+  18% {
+    opacity: 1;
+    transform: translate3d(-2px, -4px, 0) scale(1.08);
+  }
+  34% {
+    opacity: 1;
+    transform: translate3d(2px, -8px, 0) scale(1);
+  }
+  75% {
+    opacity: 0.95;
+    transform: translate3d(0px, -14px, 0) scale(1);
+  }
+  100% {
+    opacity: 0;
+    transform: translate3d(0px, -22px, 0) scale(0.95);
+  }
+}
+
+@keyframes ps1SneezeDropL {
+  0% {
+    opacity: 0;
+    transform: translate3d(0px, 0px, 0);
+  }
+  20% {
+    opacity: 0.95;
+  }
+  100% {
+    opacity: 0;
+    transform: translate3d(-16px, 14px, 0);
+  }
+}
+
+@keyframes ps1SneezeDropR {
+  0% {
+    opacity: 0;
+    transform: translate3d(0px, 0px, 0);
+  }
+  20% {
+    opacity: 0.95;
+  }
+  100% {
+    opacity: 0;
+    transform: translate3d(16px, 14px, 0);
+  }
+}
+
+.ps1-sneeze-popup {
+  animation: ps1SneezePopup 620ms steps(12, end) forwards;
+}
+
+.ps1-sneeze-drop-l {
+  animation: ps1SneezeDropL 520ms steps(8, end) 80ms forwards;
+}
+
+.ps1-sneeze-drop-r {
+  animation: ps1SneezeDropR 520ms steps(8, end) 80ms forwards;
+}
+
+

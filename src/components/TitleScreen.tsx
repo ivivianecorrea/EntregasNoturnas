@@ -1,4 +1,5 @@
 import React from 'react';
+import type { AuthAccountSummary } from '../game/cloudSave';
 import { DIFFICULTY_ORDER, DIFFICULTY_PROFILES } from '../game/difficulty';
 import { INPUT_MODE_LABELS, INPUT_MODE_ORDER } from '../game/inputMode';
 import type { ActiveControlMode, DifficultyId, InputModePreference } from '../game/types';
@@ -8,9 +9,15 @@ interface TitleScreenProps {
   difficulty: DifficultyId;
   inputModePreference: InputModePreference;
   activeControlMode: ActiveControlMode;
+  authReady: boolean;
+  account: AuthAccountSummary | null;
+  savedRunDay: number | null;
   onChangeDifficulty: (difficulty: DifficultyId) => void;
   onChangeInputMode: (mode: InputModePreference) => void;
+  onContinueSaved?: () => void;
   onStart: () => void;
+  onOpenAuth: () => void;
+  onLogout: () => void;
 }
 
 export const TitleScreen: React.FC<TitleScreenProps> = ({
@@ -18,9 +25,15 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
   difficulty,
   inputModePreference,
   activeControlMode,
+  authReady,
+  account,
+  savedRunDay,
   onChangeDifficulty,
   onChangeInputMode,
+  onContinueSaved,
   onStart,
+  onOpenAuth,
+  onLogout,
 }) => {
   const activeProfile = DIFFICULTY_PROFILES[difficulty];
   const isTouch = activeControlMode === 'touch';
@@ -32,6 +45,40 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
           <h1 className="text-2xl font-bold tracking-wider text-white sm:text-4xl">
             ENTREGAS NOTURNAS
           </h1>
+          <div className="ps1-wood-box mt-3 flex flex-wrap items-center justify-between gap-2 px-3 py-2 text-xs sm:text-sm">
+            <span className="truncate font-bold text-white">
+              {!authReady
+                ? 'A verificar sessão...'
+                : account
+                ? `Conta: ${account.displayName}`
+                : 'Modo Convidado (Local)'}
+            </span>
+            {authReady && (
+              account ? (
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    e.currentTarget.blur();
+                    onLogout();
+                  }}
+                  className="ps1-wood-btn cursor-pointer px-2.5 py-1 text-xs font-bold text-[#ffd966]"
+                >
+                  Sair
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    e.currentTarget.blur();
+                    onOpenAuth();
+                  }}
+                  className="ps1-wood-btn cursor-pointer px-2.5 py-1 text-xs font-bold text-[#ffd966]"
+                >
+                  Entrar / Registar
+                </button>
+              )
+            )}
+          </div>
         </div>
 
         <p className="mt-4 mb-4 text-sm leading-relaxed text-white sm:mt-5 sm:mb-5 sm:text-lg">
@@ -110,18 +157,44 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
           </div>
         </div>
 
-        <div className="flex flex-wrap items-center gap-5 sm:gap-6">
-          <button
-            type="button"
-            data-start="true"
-            onClick={(e) => {
-              e.currentTarget.blur();
-              onStart();
-            }}
-            className="ps1-wood-btn cursor-pointer px-5 py-2.5 text-base font-bold tracking-wide sm:px-6 sm:py-3 sm:text-lg"
-          >
-            &gt; Iniciar Turno
-          </button>
+        <div className="flex flex-wrap items-center gap-4 sm:gap-5">
+          {savedRunDay !== null && onContinueSaved ? (
+            <>
+              <button
+                type="button"
+                data-start="true"
+                onClick={(e) => {
+                  e.currentTarget.blur();
+                  onContinueSaved();
+                }}
+                className="ps1-wood-btn-selected cursor-pointer px-5 py-2.5 text-base font-bold tracking-wide sm:px-6 sm:py-3 sm:text-lg"
+              >
+                &gt; Continuar (Dia {savedRunDay})
+              </button>
+              <button
+                type="button"
+                onClick={(e) => {
+                  e.currentTarget.blur();
+                  onStart();
+                }}
+                className="ps1-wood-btn cursor-pointer px-4 py-2.5 text-sm font-bold tracking-wide sm:px-5 sm:py-3 sm:text-base"
+              >
+                Novo Turno
+              </button>
+            </>
+          ) : (
+            <button
+              type="button"
+              data-start="true"
+              onClick={(e) => {
+                e.currentTarget.blur();
+                onStart();
+              }}
+              className="ps1-wood-btn cursor-pointer px-5 py-2.5 text-base font-bold tracking-wide sm:px-6 sm:py-3 sm:text-lg"
+            >
+              &gt; Iniciar Turno
+            </button>
+          )}
 
           {bestScore > 0 && (
             <span className="text-sm font-bold text-white sm:text-lg">

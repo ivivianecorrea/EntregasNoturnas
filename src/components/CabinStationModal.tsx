@@ -58,7 +58,7 @@ export const CabinStationModal: React.FC<CabinStationModalProps> = ({
     ? openOrders.find((d) => d.id === hud.activeContractOrderId) ?? null
     : null;
 
-  // 1. MURAL DE PEDIDOS — Quadro de madeira escura com destaque do contrato ativo, botão [DESISTIR DO PEDIDO] e pedidos noturnos
+  // 1. MURAL DE PEDIDOS — Quadro de madeira escura com pergaminhos de pedidos noturnos
   if (hud.activeStation === 'order_board') {
     const isNight = isNightPeriod(hud.hourFloat);
     const handlePickOrder = (orderId: string) => {
@@ -69,12 +69,6 @@ export const CabinStationModal: React.FC<CabinStationModalProps> = ({
         setBoardWarning(null);
       }
     };
-
-    const activeReward = activeContract
-      ? computeDeliveryReward(activeContract, hud.upgrades)
-      : null;
-    const activePackedCount = activeContract ? hud.packedBoxes[activeContract.townId] : 0;
-    const activeLooseCount = activeContract ? hud.craftedPotions[activeContract.potionId] : 0;
 
     return (
       <div className="fixed inset-0 z-30 flex items-center justify-center bg-black/75 p-4">
@@ -118,68 +112,6 @@ export const CabinStationModal: React.FC<CabinStationModalProps> = ({
             </div>
           )}
 
-          {activeContract && activeReward && (
-            <div className="ps1-wood-box mt-4 flex flex-wrap items-center justify-between gap-4 border-2 !border-[#ffd966] p-4 shadow-[inset_0_0_0_2px_#7a5118]">
-              <div className="min-w-0 flex-1 text-left">
-                <div className="text-xs font-bold uppercase tracking-wider text-[#ffd966] [text-shadow:2px_2px_0px_#000000]">
-                  Contrato Ativo em Destaque · Pedido #{activeContract.orderNumber}
-                </div>
-                <div className="mt-1 text-lg font-bold text-white [text-shadow:2px_2px_0px_#000000]">
-                  {activeContract.townName} — {activeContract.potionName}
-                </div>
-                <div className="mt-0.5 text-sm text-white [text-shadow:2px_2px_0px_#000000]">
-                  Destinatário: {activeContract.recipient} · {activeReward.coins} moedas de casca (
-                  {activeContract.tag})
-                </div>
-                <div className="mt-1.5 text-sm font-bold text-white [text-shadow:2px_2px_0px_#000000]">
-                  {!isNight
-                    ? 'Aguardando o anoitecer para poder concluir a entrega nas cidades.'
-                    : activePackedCount > 0
-                    ? `Caixa lacrada (${activePackedCount}x) — entregue em ${activeContract.townName}!`
-                    : activeLooseCount > 0
-                    ? `Poção pronta (${activeLooseCount}x) — embale na Bancada da cabana.`
-                    : 'Prepare os 2 ingredientes no Caldeirão e embale na Bancada.'}
-                </div>
-              </div>
-
-              <div className="flex shrink-0 flex-wrap items-center gap-2">
-                {!confirmAbandon ? (
-                  <button
-                    type="button"
-                    onClick={() => setConfirmAbandon(true)}
-                    className="ps1-wood-btn font-pixel cursor-pointer whitespace-nowrap px-4 py-2 text-base font-bold text-white [text-shadow:2px_2px_0px_#000000]"
-                  >
-                    [DESISTIR DO PEDIDO]
-                  </button>
-                ) : (
-                  <div className="flex flex-wrap items-center gap-2">
-                    <span className="text-sm font-bold text-white [text-shadow:2px_2px_0px_#000000]">
-                      Confirmar desistência?
-                    </span>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        onAbandonOrder();
-                        setConfirmAbandon(false);
-                        setBoardWarning(null);
-                      }}
-                      className="ps1-wood-btn-selected font-pixel cursor-pointer whitespace-nowrap px-3.5 py-2 text-sm font-bold text-white [text-shadow:2px_2px_0px_#000000]"
-                    >
-                      [CONFIRMAR]
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => setConfirmAbandon(false)}
-                      className="ps1-wood-btn font-pixel cursor-pointer whitespace-nowrap px-3.5 py-2 text-sm font-bold text-white [text-shadow:2px_2px_0px_#000000]"
-                    >
-                      [MANTER]
-                    </button>
-                  </div>
-                )}
-              </div>
-            </div>
-          )}
-
           {!isNight ? (
             <div className="ps1-wood-box mt-5 p-6 text-center text-white [text-shadow:2px_2px_0px_#000000]">
               <div className="text-lg font-bold">
@@ -206,17 +138,19 @@ export const CabinStationModal: React.FC<CabinStationModalProps> = ({
                 const [ingA, ingB] = POTION_RECIPES[order.potionId];
 
                 return (
-                  <button
+                  <div
                     key={order.id}
-                    type="button"
-                    disabled={order.delivered}
-                    onClick={() => handlePickOrder(order.id)}
+                    onClick={
+                      !isSelected && !order.delivered ? () => handlePickOrder(order.id) : undefined
+                    }
                     onMouseEnter={() => setHoveredOrderId(order.id)}
                     onMouseLeave={() => setHoveredOrderId((prev) => (prev === order.id ? null : prev))}
-                    onFocus={() => setHoveredOrderId(order.id)}
-                    onBlur={() => setHoveredOrderId((prev) => (prev === order.id ? null : prev))}
-                    className={`group flex h-full w-full flex-col bg-transparent p-0 text-center focus:outline-none ${
-                      order.delivered ? 'cursor-not-allowed opacity-70' : 'cursor-pointer'
+                    className={`group flex h-full w-full flex-col bg-transparent p-0 text-center ${
+                      order.delivered
+                        ? 'cursor-not-allowed opacity-70'
+                        : isSelected
+                        ? ''
+                        : 'cursor-pointer'
                     }`}
                   >
                     <ParchmentScrollFrame
@@ -289,34 +223,67 @@ export const CabinStationModal: React.FC<CabinStationModalProps> = ({
                               : `Poção pronta (${looseCount}x)`}
                           </div>
                         )}
-                        <div
-                          className={`inline-block border px-3 py-1 text-xs font-bold uppercase tracking-wide text-[#1f1208] ${
-                            order.delivered
-                              ? 'border-[#1f1208]/50 bg-[#1f1208]/10'
-                              : isSelected
-                              ? 'border-[#1f1208] bg-[#e3b95c] underline decoration-2 underline-offset-4'
-                              : 'border-[#1f1208]/70 bg-[#d8b878]/70 group-hover:border-[#1f1208] group-hover:bg-[#e3b95c]'
-                          }`}
-                        >
-                          {order.delivered
-                            ? '[Entregue]'
-                            : isSelected
-                            ? '> Contrato Ativo'
-                            : 'Aceitar Contrato'}
-                        </div>
+                        {order.delivered ? (
+                          <span className="inline-block border border-[#1f1208]/50 bg-[#1f1208]/10 px-3 py-1 text-xs font-bold uppercase tracking-wide text-[#1f1208]">
+                            [Entregue]
+                          </span>
+                        ) : isSelected ? (
+                          !confirmAbandon ? (
+                            <button
+                              type="button"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                setConfirmAbandon(true);
+                              }}
+                              className="inline-block cursor-pointer border border-[#5e1c14] bg-[#d68c74] px-3 py-1 text-xs font-bold uppercase tracking-wide text-[#1f1208] hover:border-[#3b0f0a] hover:bg-[#e09d87]"
+                            >
+                              Desistir do Pedido
+                            </button>
+                          ) : (
+                            <div className="flex flex-wrap items-center justify-center gap-1.5">
+                              <button
+                                type="button"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  onAbandonOrder();
+                                  setConfirmAbandon(false);
+                                  setBoardWarning(null);
+                                }}
+                                className="cursor-pointer border border-[#5e1c14] bg-[#d68c74] px-2.5 py-1 text-xs font-bold uppercase tracking-wide text-[#1f1208] hover:bg-[#e09d87]"
+                              >
+                                Confirmar
+                              </button>
+                              <button
+                                type="button"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  setConfirmAbandon(false);
+                                }}
+                                className="cursor-pointer border border-[#1f1208]/70 bg-[#d8b878]/85 px-2.5 py-1 text-xs font-bold uppercase tracking-wide text-[#1f1208] hover:bg-[#e3b95c]"
+                              >
+                                Manter
+                              </button>
+                            </div>
+                          )
+                        ) : (
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              handlePickOrder(order.id);
+                            }}
+                            className="inline-block cursor-pointer border border-[#1f1208]/70 bg-[#d8b878]/70 px-3 py-1 text-xs font-bold uppercase tracking-wide text-[#1f1208] group-hover:border-[#1f1208] group-hover:bg-[#e3b95c] hover:border-[#1f1208] hover:bg-[#e3b95c]"
+                          >
+                            Aceitar Contrato
+                          </button>
+                        )}
                       </div>
                     </ParchmentScrollFrame>
-                  </button>
+                  </div>
                 );
               })}
             </div>
           )}
-
-          <p className="ps1-wood-divider mt-5 border-t-2 pt-3 text-center text-base text-white [text-shadow:2px_2px_0px_#000000]">
-            {isNight
-              ? 'Aceite 1 pedido por vez, misture no Caldeirão 3D com um Frasco Vazio e lacre na Caixa da Bancada.'
-              : 'As entregas noturnas abrem no Mural ao anoitecer — descanse na cama quando estiver pronto.'}
-          </p>
         </div>
       </div>
     );

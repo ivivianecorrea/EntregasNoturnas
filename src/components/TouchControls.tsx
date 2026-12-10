@@ -1,6 +1,7 @@
 import React, { useRef, useState } from 'react';
 import type { HudSnapshot } from '../game/types';
 import { PixelRaincoatIcon } from './PixelRaincoatIcon';
+import { PixelShopItemIcon } from './PixelShopItemIcon';
 
 interface TouchControlsProps {
   hud: HudSnapshot;
@@ -10,6 +11,7 @@ interface TouchControlsProps {
   onJumpChange: (held: boolean) => void;
   onDescendChange: (held: boolean) => void;
   onToggleRaincoat: () => void;
+  onUseHotTea: () => void;
 }
 
 const STICK_MAX_RADIUS = 38;
@@ -24,6 +26,7 @@ export const TouchControls: React.FC<TouchControlsProps> = ({
   onJumpChange,
   onDescendChange,
   onToggleRaincoat,
+  onUseHotTea,
 }) => {
   const stickZoneRef = useRef<HTMLDivElement | null>(null);
   const stickPointerIdRef = useRef<number | null>(null);
@@ -165,6 +168,26 @@ export const TouchControls: React.FC<TouchControlsProps> = ({
       {/* Right Thumb: Contextual Action + Raincoat + Jump / Ascend / Descend */}
       <div className="pointer-events-auto fixed bottom-36 right-4 flex flex-col items-end gap-2.5 sm:bottom-40 sm:right-6">
         <div className="flex items-center gap-2">
+          {hud.consumables.hotTeas > 0 && (
+            <button
+              type="button"
+              tabIndex={-1}
+              aria-label="Tomar Chá Quente"
+              onPointerDown={(e) => {
+                e.stopPropagation();
+                e.preventDefault();
+                onUseHotTea();
+              }}
+              className={`font-pixel ps1-hud-text inline-flex min-h-[42px] touch-none cursor-pointer items-center gap-1.5 border-2 px-3 py-2 text-sm font-bold uppercase shadow-[2px_2px_0px_#000000] active:scale-95 ${
+                hud.hasCold
+                  ? 'border-[#ffc95c] bg-[#5c3008]/80 text-[#ffe8a6]'
+                  : 'border-white/90 bg-black/50 text-white'
+              }`}
+            >
+              <PixelShopItemIcon id="hot_tea" size={18} />
+              <span>Chá ({hud.consumables.hotTeas})</span>
+            </button>
+          )}
           {hud.hasRaincoat && (
             <button
               type="button"

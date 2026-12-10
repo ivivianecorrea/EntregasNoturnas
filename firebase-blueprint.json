@@ -1,0 +1,128 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Minimal non-PII player profile bound to Firebase Auth UID.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "description": "Firebase Authentication user UID.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "displayName": {
+          "type": "string",
+          "description": "Player display name shown in the cabin HUD and account menu.",
+          "minLength": 1,
+          "maxLength": 64
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the profile was created."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the profile was last updated."
+        }
+      },
+      "required": ["uid", "displayName", "createdAt", "updatedAt"]
+    },
+    "GameSave": {
+      "title": "GameSave",
+      "description": "Cloud-persisted progress and world snapshot for an authenticated player.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "description": "Owner Firebase Auth UID.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "schemaVersion": {
+          "type": "integer",
+          "description": "Save schema version (1)."
+        },
+        "day": {
+          "type": "integer",
+          "description": "Current in-game day number."
+        },
+        "score": {
+          "type": "number",
+          "description": "Current run score."
+        },
+        "bestScore": {
+          "type": "number",
+          "description": "Player best score across runs."
+        },
+        "barkCoins": {
+          "type": "number",
+          "description": "Current bark coins balance."
+        },
+        "completedDeliveriesCount": {
+          "type": "integer",
+          "description": "Total completed deliveries."
+        },
+        "hasCold": {
+          "type": "boolean",
+          "description": "Whether the player currently has a cold."
+        },
+        "hasRaincoat": {
+          "type": "boolean",
+          "description": "Whether the player owns/carries the yellow raincoat."
+        },
+        "wearingRaincoat": {
+          "type": "boolean",
+          "description": "Whether the yellow raincoat is currently worn."
+        },
+        "snapshot": {
+          "type": "object",
+          "description": "Full structured game state map (inventory, beds, orders, cauldron, cold exposure, settings)."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the save slot was created."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the save slot was last updated."
+        }
+      },
+      "required": [
+        "ownerId",
+        "schemaVersion",
+        "day",
+        "score",
+        "bestScore",
+        "barkCoins",
+        "completedDeliveriesCount",
+        "hasCold",
+        "hasRaincoat",
+        "wearingRaincoat",
+        "snapshot",
+        "createdAt",
+        "updatedAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": {
+        "$ref": "#/entities/UserProfile"
+      },
+      "description": "Owner-only user profile document keyed by Firebase Auth UID."
+    },
+    "/users/{userId}/saves/{saveId}": {
+      "schema": {
+        "$ref": "#/entities/GameSave"
+      },
+      "description": "Owner-only game save slot ('main') storing cloud progress."
+    }
+  }
+}

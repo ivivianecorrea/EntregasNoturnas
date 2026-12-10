@@ -25,7 +25,7 @@ import {
   TUTORIAL_COMPLETION_COIN_REWARD,
 } from './alchemy';
 import { detectFootstepSurface, GameAudio } from './audio';
-import { updateForestFaunaAnimations } from './faunaBuilder';
+import { scareFaunaOnSneeze, updateForestFaunaAnimations } from './faunaBuilder';
 import {
   advanceGardenBedNight,
   createInitialGardenBeds,
@@ -153,19 +153,37 @@ import {
 } from './backpack3d';
 import { createViewmodelRig } from './viewmodel';
 import {
+  COLD_STAMINA_REGEN_MULT,
+  COLD_WAKEUP_TOAST,
+  COLD_WALK_SPEED_MULT,
   computeLightningFlashEnvelope,
   computeRainExposureModifiers,
+  createInitialColdExposureState,
   createInitialWeatherState,
+  interactRaincoatRack,
+  loadPersistedColdState,
+  loadPersistedRaincoatState,
+  resolveDayTransitionCold,
+  rollNextSneezeDelay,
+  savePersistedColdState,
+  savePersistedRaincoatState,
+  stepRainColdExposure,
   stepWeatherDirector,
   writeLightningBoltSegments,
+  type ColdExposureState,
   type WeatherState,
 } from './weather';
+import {
+  sanitizeSerializableProgress,
+  type SerializableGameProgress,
+} from './saveData';
 import { buildWorld } from './worldBuilder';
 
 const BEST_SCORE_KEY = 'vespera_best_score_v1';
 const DIFFICULTY_KEY = 'vespera_difficulty_v1';
 const INPUT_MODE_KEY = 'vespera_input_mode_v1';
 const WATERING_ANIM_DURATION = 0.95;
+const SNEEZE_ANIM_DURATION = 0.58;
 const BACKPACK_OPEN_DURATION = 0.40;
 const BACKPACK_CLOSE_DURATION = 0.36;
 
@@ -296,6 +314,11 @@ export class VesperaEngine {
   private hasRaincoat = false;
   private wearingRaincoat = false;
   private soakedIntensity = 0;
+  private coldState: ColdExposureState = createInitialColdExposureState();
+  private sneezeCooldown = 0;
+  private sneezeAnimTimer = 0;
+  private sneezeAnimId = 0;
+  private coldPersistTimer = 0;
   private wateringAnimTimer = 0;
   private gardenBeds: GardenBedStatus[] = createInitialGardenBeds();
   private leftHandItem: LeftHandItem = 'none';
@@ -336,6 +359,8 @@ export class VesperaEngine {
     hasWateringCan: boolean;
     hasRaincoat?: boolean;
     wearingRaincoat?: boolean;
+    coldState?: ColdExposureState;
+    sneezeCooldown?: number;
     emptyFlasks: number;
     completedDeliveriesCount: number;
     tutorialCompleted: boolean;
@@ -402,6 +427,7 @@ export class VesperaEngine {
   private useSoundFlaskJustPressed = false;
   private useSweetJustPressed = false;
   private useSprintTonicJustPressed = false;
+  private useHotTeaJustPressed = false;
   private isPointerLocked = false;
   private isDraggingLook = false;
   private pendingYawDelta = 0;
@@ -409,6 +435,8 @@ export class VesperaEngine {
 
   private frameId = 0;
   private disposed = false;
+  private uiModalBlocked = false;
+  private onProgressPersist: ((progress: SerializableGameProgress, immediate?: boolean) => void) | null = null;
   private lastTimestamp = 0;
   private elapsed = 0;
   private hudEmitTimer = 0;
@@ -451,6 +479,23 @@ export class VesperaEngine {
       const savedInputMode = localStorage.getItem(INPUT_MODE_KEY) as InputModePreference | null;
       if (savedInputMode && INPUT_MODE_ORDER.includes(savedInputMode)) {
         this.settings.inputModePreference = savedInputMode;
+      }
+      const savedCold = loadPersistedColdState();
+      if (savedCold) {
+        this.coldState = {
+          exposure: savedCold.exposure,
+          pendingCold: savedCold.pendingCold,
+          hasCold: savedCold.hasCold,
+        };
+        this.sneezeCooldown =
+          savedCold.hasCold && savedCold.sneezeCooldown <= 0
+            ? rollNextSneezeDelay()
+            : savedCold.sneezeCooldown;
+      }
+      const savedRaincoat = loadPersistedRaincoatState();
+      if (savedRaincoat) {
+        this.hasRaincoat = savedRaincoat.hasRaincoat;
+        this.wearingRaincoat = savedRaincoat.hasRaincoat && savedRaincoat.wearingRaincoat;
       }
     } catch {
       // ignore
@@ -642,6 +687,12 @@ export class VesperaEngine {
     this.hasRaincoat = false;
     this.wearingRaincoat = false;
     this.soakedIntensity = 0;
+    this.coldState = createInitialColdExposureState();
+    this.sneezeCooldown = 0;
+    this.sneezeAnimTimer = 0;
+    this.coldPersistTimer = 0;
+    this.persistColdState();
+    this.persistRaincoatState();
     this.emptyFlasks = 0;
     this.completedDeliveriesCount = 0;
     this.tutorialCompleted = false;
@@ -652,6 +703,7 @@ export class VesperaEngine {
     this.captureDayStartSnapshot();
     this.setMode('playing');
     this.audio.startAmbience();
+    this.notifyProgressChanged(true);
     this.showToast(
       'Início da Tarde: colete ingredientes, cuide dos canteiros e descanse na cama ao anoitecer para aceitar pedidos.'
     );
@@ -661,15 +713,33 @@ export class VesperaEngine {
     const gotTutorialReward = this.tutorialRewardGranted;
     this.tutorialRewardGranted = false;
     this.day += 1;
+    const coldTransition = resolveDayTransitionCold(this.coldState);
+    this.sneezeCooldown = coldTransition.hasCold ? rollNextSneezeDelay() : 0;
+    this.sneezeAnimTimer = 0;
+    this.persistColdState();
+    this.persistRaincoatState();
     this.resetForNewDay(true, true);
     this.captureDayStartSnapshot();
     this.setMode('playing');
+    this.notifyProgressChanged(true);
     const matured = this.maturedBedsToastCount;
-    if (gotTutorialReward) {
+    if (coldTransition.becameCold) {
+      this.showToast(
+        gotTutorialReward
+          ? `+${TUTORIAL_COMPLETION_COIN_REWARD} moedas de recompensa! ${COLD_WAKEUP_TOAST}`
+          : COLD_WAKEUP_TOAST
+      );
+    } else if (gotTutorialReward) {
       this.showToast(
         matured > 0
           ? `Tutorial concluído! +${TUTORIAL_COMPLETION_COIN_REWARD} moedas de casca de recompensa! (${matured} canteiro(s) cresceu(ram))`
           : `Tutorial concluído! Você ganhou +${TUTORIAL_COMPLETION_COIN_REWARD} moedas de casca de recompensa!`
+      );
+    } else if (coldTransition.recovered) {
+      this.showToast(
+        matured > 0
+          ? `Dia ${this.day}: você acordou curado do resfriado! (${matured} canteiro(s) cresceu(ram))`
+          : `Dia ${this.day}: uma boa noite de sono curou seu resfriado!`
       );
     } else if (this.activeContractOrderId) {
       this.showToast(
@@ -703,6 +773,14 @@ export class VesperaEngine {
     this.hasRaincoat = Boolean(snap.hasRaincoat);
     this.wearingRaincoat = Boolean(snap.wearingRaincoat) && this.hasRaincoat;
     this.soakedIntensity = 0;
+    this.coldState = snap.coldState
+      ? { ...snap.coldState }
+      : createInitialColdExposureState();
+    this.sneezeCooldown =
+      snap.sneezeCooldown ?? (this.coldState.hasCold ? rollNextSneezeDelay() : 0);
+    this.sneezeAnimTimer = 0;
+    this.persistColdState();
+    this.persistRaincoatState();
     this.emptyFlasks = snap.emptyFlasks;
     this.completedDeliveriesCount = snap.completedDeliveriesCount;
     this.tutorialCompleted = snap.tutorialCompleted;
@@ -726,6 +804,7 @@ export class VesperaEngine {
     this.resetForNewDay(false, Boolean(snap.activeContractOrderId));
     this.setMode('playing');
     this.audio.startAmbience();
+    this.notifyProgressChanged(true);
     this.showToast(`Dia ${this.day} reiniciado — recupere o fôlego na cabana!`);
   }
 
@@ -741,6 +820,8 @@ export class VesperaEngine {
       hasWateringCan: this.hasWateringCan,
       hasRaincoat: this.hasRaincoat,
       wearingRaincoat: this.wearingRaincoat,
+      coldState: { ...this.coldState },
+      sneezeCooldown: this.sneezeCooldown,
       emptyFlasks: this.emptyFlasks,
       completedDeliveriesCount: this.completedDeliveriesCount,
       tutorialCompleted: this.tutorialCompleted,
@@ -1208,6 +1289,7 @@ export class VesperaEngine {
       this.audio.playDelivery();
     }
     this.showToast(res.message);
+    this.notifyProgressChanged(false);
     this.emitHud();
   }
 
@@ -1485,6 +1567,7 @@ export class VesperaEngine {
       this.activeDialogue = null;
       this.keysHeld.clear();
     }
+    this.notifyProgressChanged(true);
     this.emitHud();
     return true;
   }
@@ -1546,6 +1629,7 @@ export class VesperaEngine {
       this.audio.playInteract();
     }
     this.showToast(res.message);
+    this.notifyProgressChanged(false);
     this.emitHud();
     return { ok: res.ok, message: res.message };
   }
@@ -1575,6 +1659,7 @@ export class VesperaEngine {
     this.syncEquippedPotion();
     this.audio.playInteract();
     this.showToast(res.message);
+    this.notifyProgressChanged(false);
     this.emitHud();
   }
 
@@ -1692,6 +1777,58 @@ export class VesperaEngine {
     this.emitHud();
   }
 
+  private persistColdState() {
+    savePersistedColdState(this.coldState, this.sneezeCooldown);
+  }
+
+  private persistRaincoatState() {
+    savePersistedRaincoatState(this.hasRaincoat, this.wearingRaincoat);
+  }
+
+  private triggerSneeze() {
+    this.sneezeCooldown = rollNextSneezeDelay();
+    this.sneezeAnimTimer = SNEEZE_ANIM_DURATION;
+    this.sneezeAnimId += 1;
+    this.trauma = Math.min(1, this.trauma + 0.16);
+    this.audio.playSneeze();
+    const scared = scareFaunaOnSneeze(this.world.critters, this.body.x, this.body.z, 12.5);
+    if (scared > 0) {
+      this.showToast('Atchim! Seu espirro assustou animais próximos!');
+    }
+    this.persistColdState();
+    this.emitHud();
+  }
+
+  public useHotTea() {
+    if (this.mode !== 'playing') return;
+    if (this.consumables.hotTeas <= 0) {
+      this.audio.playHurt();
+      this.showToast('Sem Chá Quente na bolsa (compre na Botica de Viagem ou Loja de Frascos).');
+      return;
+    }
+    this.consumables = {
+      ...this.consumables,
+      hotTeas: this.consumables.hotTeas - 1,
+    };
+    const hadCold = this.coldState.hasCold || this.coldState.pendingCold;
+    this.coldState.hasCold = false;
+    this.coldState.pendingCold = false;
+    this.coldState.exposure = Math.max(0, this.coldState.exposure - 50);
+    this.sneezeCooldown = 0;
+    this.sneezeAnimTimer = 0;
+    this.stamina = Math.min(this.maxStamina, this.stamina + 30);
+    this.body.staminaExhausted = false;
+    this.persistColdState();
+    this.audio.playHotTeaDrink();
+    this.showToast(
+      hadCold
+        ? 'Chá Quente bebido! Seu resfriado foi curado na hora (+30 energia).'
+        : 'Chá Quente bebido! Corpo aquecido (+30 energia).'
+    );
+    this.notifyProgressChanged(false);
+    this.emitHud();
+  }
+
   public useHealingPotion() {
     const check = canStartHealPotion(
       this.potionsCarried,
@@ -1729,12 +1866,14 @@ export class VesperaEngine {
       return;
     }
     this.wearingRaincoat = !this.wearingRaincoat;
-    this.audio.playTone(this.wearingRaincoat ? 520 : 390, 0.08, 'triangle', 0.07);
+    this.persistRaincoatState();
+    this.audio.playRaincoatToggle(this.wearingRaincoat);
     this.showToast(
       this.wearingRaincoat
         ? 'Capa de chuva amarela vestida! Protegido da chuva.'
         : 'Capa de chuva amarela guardada.'
     );
+    this.notifyProgressChanged(false);
     this.emitHud();
   }
 
@@ -2024,6 +2163,150 @@ export class VesperaEngine {
     this.emitHud();
   }
 
+  public setUiModalBlocked(blocked: boolean) {
+    this.uiModalBlocked = blocked;
+    if (blocked) {
+      this.keysHeld.clear();
+      this.resetTouchInputs();
+      this.isDraggingLook = false;
+      if (document.pointerLockElement === this.renderer.domElement) {
+        document.exitPointerLock?.();
+      }
+    }
+  }
+
+  public setProgressPersistHandler(
+    cb: ((progress: SerializableGameProgress, immediate?: boolean) => void) | null
+  ) {
+    this.onProgressPersist = cb;
+  }
+
+  private notifyProgressChanged(immediate = false) {
+    if (!this.onProgressPersist) return;
+    this.onProgressPersist(this.exportAccountProgress(), immediate);
+  }
+
+  public exportAccountProgress(): SerializableGameProgress {
+    return {
+      day: this.day,
+      hourFloat: Number(this.hourFloat.toFixed(3)),
+      score: Math.max(0, Math.round(this.score)),
+      bestScore: Math.max(Math.round(this.bestScore), Math.round(this.score)),
+      barkCoins: Math.max(0, Math.round(this.barkCoins)),
+      upgrades: { ...this.upgrades },
+      consumables: { ...this.consumables },
+      oilFlasks: this.oilFlasks,
+      potionsCarried: this.potionsCarried,
+      hasWateringCan: this.hasWateringCan,
+      hasRaincoat: this.hasRaincoat,
+      wearingRaincoat: this.hasRaincoat && this.wearingRaincoat,
+      coldState: { ...this.coldState },
+      sneezeCooldown: Number(Math.max(0, this.sneezeCooldown).toFixed(2)),
+      emptyFlasks: this.emptyFlasks,
+      completedDeliveriesCount: this.completedDeliveriesCount,
+      tutorialCompleted: this.tutorialCompleted,
+      tutorialReturnedToCabin: this.tutorialReturnedToCabin,
+      activeContractOrderId: this.activeContractOrderId,
+      deliveries: this.deliveries.map((d) => ({ ...d })),
+      ingredients: { ...this.ingredients },
+      seeds: { ...this.seeds },
+      craftedPotions: { ...this.craftedPotions },
+      shelfSlots: [...this.shelfSlots],
+      packedBoxes: { ...this.packedBoxes },
+      gardenBeds: this.gardenBeds.map((b) => ({ ...b })),
+      cauldronIngredients: [...this.cauldronIngredients],
+      discoveredIngredients: [...this.discoveredIngredients],
+      discoveredRecipes: [...this.discoveredRecipes],
+      packingBenchPotionId: this.packingBenchPotionId,
+      cabinOilCharges: this.cabinOilCharges,
+      carryingPurchasedOilBarrel: this.carryingPurchasedOilBarrel,
+      settings: { ...this.settings },
+    };
+  }
+
+  public applySavedProgress(
+    raw: SerializableGameProgress,
+    options?: { enterGame?: boolean; toast?: string }
+  ) {
+    const snap = sanitizeSerializableProgress(raw);
+    if (!snap) return;
+
+    this.day = snap.day;
+    this.score = snap.score;
+    this.bestScore = Math.max(this.bestScore, snap.bestScore);
+    try {
+      localStorage.setItem(BEST_SCORE_KEY, String(this.bestScore));
+    } catch {
+      // ignore
+    }
+    this.barkCoins = snap.barkCoins;
+    this.upgrades = { ...snap.upgrades };
+    this.consumables = { ...snap.consumables };
+    this.oilFlasks = snap.oilFlasks;
+    this.potionsCarried = snap.potionsCarried;
+    this.hasWateringCan = snap.hasWateringCan;
+    this.hasRaincoat = snap.hasRaincoat;
+    this.wearingRaincoat = snap.hasRaincoat && snap.wearingRaincoat;
+    this.soakedIntensity = 0;
+    this.coldState = { ...snap.coldState };
+    this.sneezeCooldown =
+      this.coldState.hasCold && snap.sneezeCooldown <= 0
+        ? rollNextSneezeDelay()
+        : snap.sneezeCooldown;
+    this.sneezeAnimTimer = 0;
+    this.persistColdState();
+    this.persistRaincoatState();
+    this.emptyFlasks = snap.emptyFlasks;
+    this.completedDeliveriesCount = snap.completedDeliveriesCount;
+    this.tutorialCompleted = snap.tutorialCompleted;
+    this.tutorialReturnedToCabin = snap.tutorialReturnedToCabin;
+    this.tutorialRewardGranted = false;
+    this.ingredients = { ...snap.ingredients };
+    this.seeds = { ...snap.seeds };
+    this.craftedPotions = { ...snap.craftedPotions };
+    this.shelfSlots = [...snap.shelfSlots];
+    this.packedBoxes = { ...snap.packedBoxes };
+    this.gardenBeds = snap.gardenBeds.map((b) => ({ ...b }));
+    this.cauldronIngredients = [...snap.cauldronIngredients];
+    this.discoveredIngredients = new Set<IngredientId>(snap.discoveredIngredients);
+    this.discoveredRecipes = new Set<RecipeId>(snap.discoveredRecipes);
+    this.packingBenchPotionId = snap.packingBenchPotionId;
+    this.packingSealedFlashTimer = 0;
+    this.cabinOilCharges = snap.cabinOilCharges;
+    this.carryingPurchasedOilBarrel = snap.carryingPurchasedOilBarrel;
+    this.settings = { ...snap.settings };
+    this.audio.setMuted(this.settings.muted);
+    const jitterVal = this.settings.ps1JitterEnabled ? 1.0 : 0.0;
+    this.ps1Uniforms.uPs1Jitter.value = jitterVal;
+    this.viewmodel.uniforms.uPs1Jitter.value = jitterVal;
+
+    this.resetForNewDay(false, true);
+
+    // Restore exact saved hour, deliveries, and active contract without overwriting them
+    this.hourFloat = snap.hourFloat;
+    this.deliveries = snap.deliveries.map((d) => ({ ...d }));
+    this.activeContractOrderId = snap.activeContractOrderId;
+    this.deliveries.forEach((d) => {
+      const vis = this.world.deliveryVisuals.get(d.id);
+      if (vis) {
+        vis.beacon.visible = !d.delivered;
+        vis.parcel.visible = d.delivered;
+      }
+    });
+    this.syncActiveParcelVisual();
+    this.captureDayStartSnapshot();
+
+    if (options?.enterGame) {
+      this.setMode('playing');
+      this.audio.startAmbience();
+      this.showToast(
+        options.toast ?? `Progresso da conta restaurado (Dia ${this.day})!`
+      );
+    } else {
+      this.emitHud();
+    }
+  }
+
   public resumeGame() {
     if (this.mode === 'paused') {
       this.setMode('playing');
@@ -2031,6 +2314,7 @@ export class VesperaEngine {
   }
 
   public returnToTitle() {
+    this.notifyProgressChanged(true);
     this.setMode('title');
   }
 
@@ -2044,6 +2328,7 @@ export class VesperaEngine {
       return;
     }
     if (this.mode === 'playing') {
+      this.notifyProgressChanged(true);
       this.setMode('paused');
     } else if (this.mode === 'paused') {
       this.setMode('playing');
@@ -2352,6 +2637,16 @@ export class VesperaEngine {
   };
 
   private handleKeyDown = (e: KeyboardEvent) => {
+    const target = e.target;
+    if (
+      this.uiModalBlocked ||
+      target instanceof HTMLInputElement ||
+      target instanceof HTMLTextAreaElement ||
+      target instanceof HTMLSelectElement ||
+      (target instanceof HTMLElement && target.isContentEditable)
+    ) {
+      return;
+    }
     this.notifyControlActivity('pc');
     const code = e.code;
     if (this.mode === 'title') {
@@ -2452,6 +2747,7 @@ export class VesperaEngine {
       if (code === 'KeyG') this.useSoundFlaskJustPressed = true;
       if (code === 'KeyT') this.useSweetJustPressed = true;
       if (code === 'KeyX') this.useSprintTonicJustPressed = true;
+      if (code === 'KeyH') this.useHotTeaJustPressed = true;
       if (code === 'KeyV') this.toggleRaincoat();
       if (code === 'Digit2') this.toggleOverlay('list');
       if (code === 'Digit3') this.toggleOverlay('map');
@@ -3108,6 +3404,10 @@ export class VesperaEngine {
         lightProfileBag.effectiveState === 'off'
           ? 0.08
           : Math.min(2.2, lightProfileBag.intensity * 0.45) * flickerBag;
+      const bagSneezeProgress =
+        this.sneezeAnimTimer > 0
+          ? Math.min(1, Math.max(0, 1 - this.sneezeAnimTimer / SNEEZE_ANIM_DURATION))
+          : 0;
       this.viewmodel.update(
         this.elapsed,
         this.body.walkDistance,
@@ -3122,7 +3422,8 @@ export class VesperaEngine {
         0,
         this.settings.ps1JitterEnabled,
         this.wearingRaincoat,
-        0
+        0,
+        bagSneezeProgress
       );
 
       this.hudEmitTimer += dt;
@@ -3165,6 +3466,10 @@ export class VesperaEngine {
         this.showToast('Madrugada: volte à cabana para dormir até o próximo dia.');
       } else if (nextAtmo.phase === 'Manhã' && prevPhase === 'Madrugada') {
         this.day += 1;
+        const coldTransition = resolveDayTransitionCold(this.coldState);
+        this.sneezeCooldown = coldTransition.hasCold ? rollNextSneezeDelay() : 0;
+        this.sneezeAnimTimer = 0;
+        this.persistColdState();
         for (const bed of this.gardenBeds) {
           advanceGardenBedNight(bed);
         }
@@ -3185,10 +3490,16 @@ export class VesperaEngine {
           }
         });
         this.showToast(
-          this.activeContractOrderId
+          coldTransition.becameCold
+            ? COLD_WAKEUP_TOAST
+            : coldTransition.recovered
+            ? `Dia ${this.day} amanheceu! Seu resfriado passou com o amanhecer.`
+            : this.activeContractOrderId
             ? `Dia ${this.day} amanheceu! Seu contrato ativo aguarda o próximo anoitecer.`
             : `Dia ${this.day} amanheceu! Aproveite o dia para coletar ingredientes na floresta.`
         );
+        this.persistRaincoatState();
+        this.notifyProgressChanged(true);
       }
     }
 
@@ -3253,7 +3564,9 @@ export class VesperaEngine {
         dragonflySpeedMult: flightMods.speedMult,
         dragonflyAgilityMult: flightMods.agilityMult,
         dragonflyMaxAltitude: flightMods.maxAltitude,
-        walkSpeedMult: rainExposurePre.walkSpeedMult,
+        walkSpeedMult:
+          rainExposurePre.walkSpeedMult * (this.coldState.hasCold ? COLD_WALK_SPEED_MULT : 1),
+        staminaRegenMult: this.coldState.hasCold ? COLD_STAMINA_REGEN_MULT : 1,
       },
       dt,
       this.colliders,
@@ -3324,6 +3637,43 @@ export class VesperaEngine {
       (targetSoaked - this.soakedIntensity) * (1 - Math.exp(-(targetSoaked > 0 ? 4.5 : 2.8) * dt));
     if (this.soakedIntensity < 0.01) this.soakedIntensity = 0;
 
+    const coldStep = stepRainColdExposure(
+      this.coldState,
+      {
+        rainIntensity: this.weatherState.rainIntensity,
+        isInsideCabin: inCabin,
+        wearingRaincoat: this.wearingRaincoat,
+      },
+      dt
+    );
+    if (coldStep.justCrossedThreshold) {
+      this.persistColdState();
+      this.showToast(
+        this.wearingRaincoat
+          ? 'Mesmo com a capa, você pegou frio e umidade demais na chuva...'
+          : 'Você ficou tempo demais na chuva sem proteção e pegou friagem...'
+      );
+    } else if (Math.abs(coldStep.ratePerSec) > 0) {
+      this.coldPersistTimer += dt;
+      if (this.coldPersistTimer >= 2.0) {
+        this.coldPersistTimer = 0;
+        this.persistColdState();
+      }
+    }
+
+    if (this.sneezeAnimTimer > 0) {
+      this.sneezeAnimTimer = Math.max(0, this.sneezeAnimTimer - dt);
+    }
+    if (this.coldState.hasCold) {
+      if (this.sneezeCooldown <= 0) {
+        this.sneezeCooldown = rollNextSneezeDelay();
+      }
+      this.sneezeCooldown -= dt;
+      if (this.sneezeCooldown <= 0) {
+        this.triggerSneeze();
+      }
+    }
+
     const effectiveOilMult =
       getLanternDrainMultiplier(this.upgrades) *
       rainExposure.lanternDrainMult *
@@ -3365,6 +3715,11 @@ export class VesperaEngine {
     if (this.useSprintTonicJustPressed) {
       this.useSprintTonicJustPressed = false;
       this.useSprintTonic();
+    }
+
+    if (this.useHotTeaJustPressed) {
+      this.useHotTeaJustPressed = false;
+      this.useHotTea();
     }
 
     if (this.usePotionJustPressed) {
@@ -3416,13 +3771,30 @@ export class VesperaEngine {
     const shake = this.trauma * this.trauma * 0.05;
     const shakeYaw = (Math.random() - 0.5) * shake;
     const shakePitch = (Math.random() - 0.5) * shake;
+    const sneezeProgress =
+      this.sneezeAnimTimer > 0
+        ? Math.min(1, Math.max(0, 1 - this.sneezeAnimTimer / SNEEZE_ANIM_DURATION))
+        : 0;
+    const sneezeCamPitch =
+      sneezeProgress <= 0 || sneezeProgress >= 1
+        ? 0
+        : sneezeProgress < 0.26
+        ? 0.045 * (sneezeProgress / 0.26)
+        : -0.095 *
+          Math.exp(-3.8 * ((sneezeProgress - 0.26) / 0.74)) *
+          Math.sin(((sneezeProgress - 0.26) / 0.74) * Math.PI);
 
     this.camera.position.set(
       this.body.x + bobX,
       this.body.y + (this.body.isMounted ? PLAYER_MOUNT_EYE_HEIGHT : PLAYER_EYE_HEIGHT) + bobY,
       this.body.z
     );
-    this.camera.rotation.set(this.body.pitch + shakePitch, this.body.yaw + shakeYaw, 0, 'YXZ');
+    this.camera.rotation.set(
+      this.body.pitch + shakePitch + sneezeCamPitch,
+      this.body.yaw + shakeYaw,
+      0,
+      'YXZ'
+    );
     this.camera.updateMatrixWorld();
 
     if (this.body.isMounted) {
@@ -3527,7 +3899,8 @@ export class VesperaEngine {
       wateringPourProgress,
       this.settings.ps1JitterEnabled,
       this.wearingRaincoat,
-      strafe
+      strafe,
+      sneezeProgress
     );
 
     this.world.oilLevelMesh.scale.y = Math.max(0.06, this.cabinOilCharges / MAX_CABIN_OIL_CHARGES);
@@ -4503,6 +4876,14 @@ export class VesperaEngine {
       }
       if (best.kind === 'critter') {
         const crit = this.world.critters.find((c) => c.id === best!.id);
+        if (crit && crit.scaredTimer > 0) {
+          this.activePrompt = {
+            label: best.label,
+            hint: 'Assustado pelo espirro!',
+            available: false,
+          };
+          return;
+        }
         if (crit && (crit.captured || crit.cooldown > 0)) {
           this.activePrompt = {
             label: best.label,
@@ -4714,9 +5095,9 @@ export class VesperaEngine {
           ? {
               label: 'Cabideiro da Cabana',
               hint: this.wearingRaincoat
-                ? 'Capa de chuva vestida · Aperte [V] para tirar'
-                : 'Capa de chuva guardada · Aperte [V] para vestir',
-              available: false,
+                ? '[E] Tirar e pendurar Capa de Chuva'
+                : '[E] Pendurar Capa de Chuva no cabideiro',
+              available: true,
             }
           : {
               label: best.label,
@@ -4926,19 +5307,17 @@ export class VesperaEngine {
         break;
       }
       case 'coat_rack': {
-        if (!this.hasRaincoat) {
-          this.hasRaincoat = true;
-          this.world.syncRaincoatRack(false);
+        const res = interactRaincoatRack(this.hasRaincoat, this.wearingRaincoat);
+        this.hasRaincoat = res.hasRaincoat;
+        this.wearingRaincoat = res.wearingRaincoat;
+        this.world.syncRaincoatRack(res.rackHasRaincoat);
+        this.persistRaincoatState();
+        if (res.action === 'picked_up') {
           this.audio.playItemCollect('tool');
-          this.showToast('Você pegou a Capa de Chuva Amarela! Aperte [V] para vestir ou tirar.');
         } else {
-          this.audio.playInteract();
-          this.showToast(
-            this.wearingRaincoat
-              ? 'Cabideiro vazio · Sua capa de chuva amarela está vestida ([V] para tirar).'
-              : 'Cabideiro vazio · Aperte [V] para vestir sua capa de chuva amarela.'
-          );
+          this.audio.playRaincoatToggle(false);
         }
+        this.showToast(res.message);
         break;
       }
       case 'wild_plant': {
@@ -5021,6 +5400,11 @@ export class VesperaEngine {
       case 'critter': {
         const crit = this.world.critters.find((c) => c.id === item.id);
         if (!crit || crit.captured || crit.cooldown > 0) return;
+        if (crit.scaredTimer > 0) {
+          this.audio.playHurt();
+          this.showToast('O animal se assustou com seu espirro! Aguarde ele se acalmar.');
+          break;
+        }
         const added = this.addIngredientClamped(crit.ingredientId, crit.amount);
         let gotBonus = false;
         if (crit.bonusSeed) {
@@ -5202,6 +5586,7 @@ export class VesperaEngine {
         break;
       }
     }
+    this.notifyProgressChanged(false);
     this.emitHud();
   }
 
@@ -5239,6 +5624,7 @@ export class VesperaEngine {
         // ignore
       }
     }
+    this.notifyProgressChanged(true);
     this.setMode('gameover');
   }
 
@@ -5303,6 +5689,11 @@ export class VesperaEngine {
       hasWateringCan: this.hasWateringCan,
       hasRaincoat: this.hasRaincoat,
       wearingRaincoat: this.wearingRaincoat,
+      hasCold: this.coldState.hasCold,
+      pendingCold: this.coldState.pendingCold,
+      rainExposure: Math.round(this.coldState.exposure),
+      sneezeAnimActive: this.sneezeAnimTimer > 0,
+      sneezeAnimId: this.sneezeAnimId,
       gardenBeds: this.gardenBeds.map((b) => ({ ...b })),
       leftHandItem: this.leftHandItem,
       equippedPotionId: this.isHoldingPotion() ? this.equippedPotionId : null,

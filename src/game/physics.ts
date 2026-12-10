@@ -74,6 +74,7 @@ export interface MoveInput {
   dragonflyAgilityMult?: number;
   dragonflyMaxAltitude?: number;
   walkSpeedMult?: number;
+  staminaRegenMult?: number;
 }
 
 /**
@@ -398,7 +399,8 @@ export function stepPlayerMovement(
     body.grounded = false;
     body.walkDistance += Math.hypot(body.vx, body.vz) * clampedDt;
     // Dragonfly flight never consumes player stamina; allow calm recovery while flying
-    const flightStamina = Math.min(100, stamina + STAMINA_REGEN_PER_SEC * clampedDt);
+    const regenMult = Math.max(0.25, Math.min(2, input.staminaRegenMult ?? 1));
+    const flightStamina = Math.min(100, stamina + STAMINA_REGEN_PER_SEC * regenMult * clampedDt);
     if (body.staminaExhausted && flightStamina >= STAMINA_RECOVERY_THRESHOLD) {
       body.staminaExhausted = false;
     }
@@ -433,7 +435,8 @@ export function stepPlayerMovement(
       exhausted = true;
     }
   } else {
-    nextStamina = Math.min(100, stamina + STAMINA_REGEN_PER_SEC * clampedDt);
+    const regenMult = Math.max(0.25, Math.min(2, input.staminaRegenMult ?? 1));
+    nextStamina = Math.min(100, stamina + STAMINA_REGEN_PER_SEC * regenMult * clampedDt);
     if (exhausted && nextStamina >= STAMINA_RECOVERY_THRESHOLD) {
       exhausted = false;
     }

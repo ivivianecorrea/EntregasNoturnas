@@ -5,7 +5,7 @@ import { TOWN_METADATA } from './townCatalog';
 export type FootstepSurface = 'wood' | 'grass' | 'stone';
 
 export type ItemCollectSoundVariant = 'herb' | 'critter' | 'tool' | 'parcel';
-export type PotionConsumeSoundVariant = 'heal' | 'sprint' | 'oil' | 'sound' | 'sweet';
+export type PotionConsumeSoundVariant = 'heal' | 'sprint' | 'oil' | 'sound' | 'sweet' | 'tea';
 
 export interface RetroChipNote {
   offset: number;
@@ -78,6 +78,13 @@ export function getRetroPotionConsumeSequence(
         { offset: 0.055, duration: 0.055, freq: 1174.66, wave: 'square', volume: 0.055 },
         { offset: 0.11, duration: 0.11, freq: 1318.51, wave: 'square', volume: 0.055 },
       ];
+    case 'tea':
+      return [
+        { offset: 0, duration: 0.08, freq: 349.23, endFreq: 440.0, wave: 'triangle', volume: 0.07 },
+        { offset: 0.085, duration: 0.08, freq: 440.0, endFreq: 523.25, wave: 'triangle', volume: 0.075 },
+        { offset: 0.17, duration: 0.085, freq: 587.33, wave: 'sine', volume: 0.07 },
+        { offset: 0.255, duration: 0.15, freq: 698.46, wave: 'triangle', volume: 0.075 },
+      ];
     case 'heal':
     default:
       return [
@@ -91,6 +98,15 @@ export function getRetroPotionConsumeSequence(
         { offset: 0.85, duration: 0.14, freq: 783.99, wave: 'square', volume: 0.065 },
       ];
   }
+}
+
+export function getRetroSneezeSequence(): RetroChipNote[] {
+  return [
+    // Quick 8-bit pre-sneeze inhale + crisp descending "Atchim!" chirp
+    { offset: 0.0, duration: 0.055, freq: 290, endFreq: 470, wave: 'triangle', volume: 0.045 },
+    { offset: 0.105, duration: 0.045, freq: 880, endFreq: 420, wave: 'square', volume: 0.065 },
+    { offset: 0.145, duration: 0.095, freq: 410, endFreq: 160, wave: 'square', volume: 0.06 },
+  ];
 }
 
 export function getRetroDragonflyBurstSequence(
@@ -1700,6 +1716,91 @@ export class GameAudio {
 
   public playHealPotionDrink() {
     this.playPotionConsume('heal');
+  }
+
+  public playHotTeaDrink() {
+    this.playPotionConsume('tea');
+  }
+
+  public playSneeze() {
+    this.playChipSequence(getRetroSneezeSequence());
+    const ctx = this.ensureContext();
+    if (!ctx || this.muted) return;
+
+    const now = ctx.currentTime;
+    const burstStart = now + 0.1;
+    const burstDur = 0.16;
+
+    const src = ctx.createBufferSource();
+    src.buffer = this.createPinkNoiseBuffer(ctx, 0.25);
+
+    const bp = ctx.createBiquadFilter();
+    bp.type = 'bandpass';
+    bp.frequency.setValueAtTime(2600, burstStart);
+    bp.frequency.exponentialRampToValueAtTime(920, burstStart + burstDur);
+    bp.Q.value = 1.2;
+
+    const gain = ctx.createGain();
+    gain.gain.setValueAtTime(0.0008, burstStart);
+    gain.gain.linearRampToValueAtTime(0.11, burstStart + 0.015);
+    gain.gain.exponentialRampToValueAtTime(0.0008, burstStart + burstDur);
+
+    src.connect(bp);
+    bp.connect(gain);
+    gain.connect(ctx.destination);
+    src.start(burstStart);
+    src.stop(burstStart + burstDur + 0.02);
+    this.scheduleDisconnect(gain, 350);
+  }
+
+  public playRaincoatToggle(puttingOn: boolean) {
+    const ctx = this.ensureContext();
+    if (!ctx || this.muted) return;
+
+    const now = ctx.currentTime;
+    const duration = 0.19;
+
+    const src = ctx.createBufferSource();
+    src.buffer = this.createPinkNoiseBuffer(ctx, 0.25);
+
+    const bp = ctx.createBiquadFilter();
+    bp.type = 'bandpass';
+    bp.frequency.setValueAtTime(puttingOn ? 780 : 1480, now);
+    bp.frequency.exponentialRampToValueAtTime(puttingOn ? 1580 : 620, now + duration);
+    bp.Q.value = 1.15;
+
+    const lp = ctx.createBiquadFilter();
+    lp.type = 'lowpass';
+    lp.frequency.value = puttingOn ? 2400 : 2100;
+
+    const gain = ctx.createGain();
+    gain.gain.setValueAtTime(0.0008, now);
+    gain.gain.linearRampToValueAtTime(puttingOn ? 0.068 : 0.062, now + 0.032);
+    gain.gain.linearRampToValueAtTime(0.038, now + 0.095);
+    gain.gain.exponentialRampToValueAtTime(0.0008, now + duration);
+
+    src.connect(bp);
+    bp.connect(lp);
+    lp.connect(gain);
+    gain.connect(ctx.destination);
+    src.start(now);
+    src.stop(now + duration + 0.02);
+    this.scheduleDisconnect(gain, 300);
+
+    // Subtle soft fabric settle fold right after the rustle
+    const foldOsc = ctx.createOscillator();
+    const foldGain = ctx.createGain();
+    const foldStart = now + 0.055;
+    foldOsc.type = 'triangle';
+    foldOsc.frequency.setValueAtTime(puttingOn ? 260 : 310, foldStart);
+    foldOsc.frequency.exponentialRampToValueAtTime(puttingOn ? 350 : 210, foldStart + 0.075);
+    foldGain.gain.setValueAtTime(0.0008, foldStart);
+    foldGain.gain.linearRampToValueAtTime(0.02, foldStart + 0.015);
+    foldGain.gain.exponentialRampToValueAtTime(0.0008, foldStart + 0.08);
+    foldOsc.connect(foldGain);
+    foldGain.connect(ctx.destination);
+    foldOsc.start(foldStart);
+    foldOsc.stop(foldStart + 0.09);
   }
 
   public playFairyScreech() {
