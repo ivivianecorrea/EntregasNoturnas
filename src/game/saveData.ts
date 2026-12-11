@@ -178,6 +178,7 @@ export function sanitizeSerializableProgress(
     fairySweets: Math.min(5, intNonNeg(rawCons.fairySweets, defaultCons.fairySweets)),
     sprintTonics: Math.min(5, intNonNeg(rawCons.sprintTonics, defaultCons.sprintTonics)),
     hotTeas: Math.min(4, intNonNeg(rawCons.hotTeas, defaultCons.hotTeas)),
+    warmElixirs: Math.min(4, intNonNeg(rawCons.warmElixirs, defaultCons.warmElixirs)),
   };
 
   const hasRaincoat = Boolean(src.hasRaincoat);

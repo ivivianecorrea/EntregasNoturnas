@@ -523,6 +523,36 @@ export const SPRINT_TONIC_SPRITE: PixelSpriteSpec = {
   ],
 };
 
+export const WARM_ELIXIR_SPRITE: PixelSpriteSpec = {
+  palette: {
+    K: '#210d06',
+    C: '#8c5a2b',
+    G: '#ffe4cc',
+    D: '#bf3415',
+    O: '#ff7729',
+    Y: '#ffd147',
+    W: '#fff4d6',
+  },
+  rows: [
+    '................',
+    '......KKKK......',
+    '......KCCK......',
+    '.....KKCCKK.....',
+    '.....KGGGGK.....',
+    '......KGGK......',
+    '....KKGGGGKK....',
+    '...KGGWWWWGGK...',
+    '..KGDYYYYYYDGK..',
+    '..KGDYYWWYYDGK..',
+    '..KDDYYYYYYDDK..',
+    '..KDOOOOOOOODK..',
+    '..KDDDDDDDDDDK..',
+    '...KKDDDDDDKK...',
+    '....KKKKKKKK....',
+    '................',
+  ],
+};
+
 export const RECIPE_RESULT_SPRITES: Record<RecipeId, PixelSpriteSpec> = {
   elixir_orvalho: POTION_SPRITES.elixir_orvalho,
   tonico_nevoa: POTION_SPRITES.tonico_nevoa,
@@ -534,6 +564,7 @@ export const RECIPE_RESULT_SPRITES: Record<RecipeId, PixelSpriteSpec> = {
   cura_campestre: HEAL_TONIC_SPRITE,
   frasco_suspiro: SOUND_FLASK_SPRITE,
   tonico_agilidade: SPRINT_TONIC_SPRITE,
+  elixir_termico: WARM_ELIXIR_SPRITE,
 };
 
 export function drawPixelSprite(

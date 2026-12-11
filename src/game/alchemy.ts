@@ -249,8 +249,8 @@ export function getFirstDeliveryTutorialStep(
         totalSteps: TOTAL_STEPS,
         id: 'sleep_finish_day',
         heading: 'Finalizar o Dia',
-        instruction: 'Durma na cama para finalizar o dia.',
-        tip: `Aproxime-se da cama [E] para descansar e ganhar +${TUTORIAL_COMPLETION_COIN_REWARD} moedas de bônus!`,
+        instruction: 'Durma na Cama [E] para encerrar o dia.',
+        tip: `Bônus ao dormir: +${TUTORIAL_COMPLETION_COIN_REWARD} moedas de casca!`,
       };
     }
 
@@ -260,7 +260,7 @@ export function getFirstDeliveryTutorialStep(
       id: 'return_cabin',
       heading: 'Voltar à Cabana',
       instruction: 'Volte em segurança para a cabana.',
-      tip: 'Monte na libélula [E] ou siga a trilha de volta até sua cabana.',
+      tip: 'Monte na Libélula [E] ou siga a trilha.',
     };
   }
 
@@ -276,9 +276,8 @@ export function getFirstDeliveryTutorialStep(
         totalSteps: TOTAL_STEPS,
         id: 'collect_study_kit',
         heading: 'Mesa de Estudos',
-        instruction:
-          'Pegue a Câmera Polaroid e o Livro Bestiário [E] na escrivaninha da cabana para registrar fotos da natureza ou de alguns... seres que podem aparecer na floresta.',
-        tip: 'Depois, use [X] para sacar a câmera e [Z] para abrir o Bestiário.',
+        instruction: 'Pegue a Câmera e o Bestiário na mesa [E].',
+        tip: 'Use [X] para fotografar e [Z] para abrir o livro.',
       };
     }
 
@@ -294,9 +293,12 @@ export function getFirstDeliveryTutorialStep(
         heading: 'Preparar o Dia',
         instruction:
           totalPlants < 2
-            ? 'Colete ao menos 2 ervas ou cogumelos [E] ao redor da cabana e depois durma na Cama [E] para anoitecer.'
-            : 'Você já tem ingredientes! Entre na cabana e durma na Cama [E] para iniciar o Anoitecer.',
-        tip: 'Os pedidos da cidade só ficam disponíveis à noite.',
+            ? 'Colha 2 plantas fora da cabana [E].'
+            : 'Durma na Cama da cabana [E] para anoitecer.',
+        tip:
+          totalPlants < 2
+            ? 'Depois durma na Cama [E] para anoitecer.'
+            : 'Os pedidos abrem à noite.',
       };
     }
 
@@ -304,10 +306,9 @@ export function getFirstDeliveryTutorialStep(
       stepNumber: 3,
       totalSteps: TOTAL_STEPS,
       id: 'pick_order',
-      heading: 'Aceitar o 1º Pedido',
-      instruction:
-        'Olhe para o Mural de Pedidos na parede dos fundos e aperte [E] para aceitar 1 encomenda.',
-      tip: 'Escolha qualquer cidade para começar sua primeira entrega.',
+      heading: 'Aceitar 1º Pedido',
+      instruction: 'Olhe uma folha no Mural e leia [E].',
+      tip: 'Escolha qualquer cidade para começar.',
     };
   }
 
@@ -318,19 +319,19 @@ export function getFirstDeliveryTutorialStep(
         totalSteps: TOTAL_STEPS,
         id: 'deliver_order',
         heading: 'Entregar na Cidade',
-        instruction: `Voe até ${activeContract.townName} seguindo o feixe de luz (ou [3] Mapa). Pouse perto do destinatário [E] e entregue a caixa [E]!`,
-        tip: 'Use o Botão Direito do mouse para ligar, escurecer ou apagar o lampião. Use Cura e Capa na Mochila [1].',
+        instruction: `Voe até ${activeContract.townName} pelo feixe (ou [3] Mapa). Pouse e entregue [E].`,
+        tip: 'Lampião (Botão Direito):\n1º clique: liga (luz forte)\n2º clique: reduz a luz (economiza óleo)\n3º clique: desliga',
       };
     }
     return {
       stepNumber: 7,
       totalSteps: TOTAL_STEPS,
       id: 'mount_dragonfly',
-      heading: 'Montar na Libélula',
+      heading: 'Subir na Libélula',
       instruction: hud.isCarryingBox
-        ? 'Saia da cabana até o píer e aperte [E] na Libélula Gigante para decolar!'
-        : 'Aperte [5] para segurar a caixa, saia até o píer e aperte [E] na Libélula Gigante.',
-      tip: 'No ar: [Espaço] subir · [WASD] voar · [Ctrl] descer. Abra a Mochila [1] para beber Cura ou vestir a Capa.',
+        ? 'Vá ao píer e monte na Libélula [E].'
+        : 'Segure a caixa [5], vá ao píer e monte na Libélula [E].',
+      tip: 'Ar: [Espaço] sobe · [Ctrl] desce.\nMochila [1]: use Cura ou vista a Capa.',
     };
   }
 
@@ -339,9 +340,9 @@ export function getFirstDeliveryTutorialStep(
       stepNumber: 6,
       totalSteps: TOTAL_STEPS,
       id: 'pack_potion',
-      heading: 'Lacrar a Encomenda',
-      instruction: `Aperte [E] novamente na Bancada de Embalagem para lacrar a caixa com ${activeContract.potionName}.`,
-      tip: 'A caixa lacrada vai direto para suas mãos [5].',
+      heading: 'Lacrar Caixa',
+      instruction: `Aperte [E] na Bancada para lacrar ${activeContract.potionName}.`,
+      tip: 'A caixa vai direto para suas mãos [5].',
     };
   }
 
@@ -350,12 +351,12 @@ export function getFirstDeliveryTutorialStep(
       stepNumber: 6,
       totalSteps: TOTAL_STEPS,
       id: 'pack_potion',
-      heading: 'Embalar na Bancada',
+      heading: 'Embalar Poção',
       instruction:
         hud.equippedPotionId === activeContract.potionId
-          ? 'Leve a poção em mãos até a Bancada de Embalagem (à direita do mural) e aperte [E] para colocar na caixa.'
-          : `Abra a Mochila [1], clique em ${activeContract.potionName} e leve até a Bancada de Embalagem [E].`,
-      tip: 'Poções soltas precisam ser embaladas antes da entrega.',
+          ? 'Ponha a poção na Bancada de Embalagem [E].'
+          : `Pegue ${activeContract.potionName} na Mochila [1] e ponha na Bancada [E].`,
+      tip: 'A bancada fica à direita do mural.',
     };
   }
 
@@ -364,9 +365,9 @@ export function getFirstDeliveryTutorialStep(
       stepNumber: 6,
       totalSteps: TOTAL_STEPS,
       id: 'pack_potion',
-      heading: 'Embalar na Bancada',
-      instruction: `Pegue ${activeContract.potionName} na Estante [E] e coloque na Bancada de Embalagem [E].`,
-      tip: 'Depois aperte [E] mais uma vez na bancada para lacrar.',
+      heading: 'Embalar Poção',
+      instruction: `Pegue ${activeContract.potionName} na Estante [E] e ponha na Bancada [E].`,
+      tip: 'Depois aperte [E] de novo para lacrar.',
     };
   }
 
@@ -376,10 +377,9 @@ export function getFirstDeliveryTutorialStep(
       stepNumber: 4,
       totalSteps: TOTAL_STEPS,
       id: 'brew_ingredients',
-      heading: 'Limpar o Caldeirão',
-      instruction:
-        'A mistura estragou! Olhe para o Caldeirão e aperte [F] ou [E] para esvaziar e tentar de novo.',
-      tip: 'Misture apenas os 2 ingredientes da receita pedida.',
+      heading: 'Limpar Caldeirão',
+      instruction: 'Mistura errada! Aperte [F] ou [E] no Caldeirão para esvaziar.',
+      tip: 'Misture só os 2 ingredientes do pedido.',
     };
   }
 
@@ -393,9 +393,9 @@ export function getFirstDeliveryTutorialStep(
       id: 'bottle_potion',
       heading: 'Engarrafar Poção',
       instruction: hud.holdingEmptyFlask
-        ? `Olhe para o Caldeirão e aperte [E] com o Frasco Vazio para engarrafar ${activeContract.potionName}!`
-        : 'Pegue um Frasco Vazio no Cesto ao lado do caldeirão [E] e aperte [E] no Caldeirão.',
-      tip: 'O Cesto de Frascos Vazios fica na mesa à esquerda do caldeirão.',
+        ? `Engarrafe ${activeContract.potionName} no Caldeirão [E].`
+        : 'Pegue 1 Frasco Vazio no Cesto [E] e use no Caldeirão [E].',
+      tip: 'O cesto fica ao lado do caldeirão.',
     };
   }
 
@@ -412,7 +412,7 @@ export function getFirstDeliveryTutorialStep(
       totalSteps: TOTAL_STEPS,
       id: 'gather_ingredients',
       heading: 'Colher Ingredientes',
-      instruction: `Colete ${missing.map((id) => INGREDIENT_NAMES[id]).join(' e ')} ao redor da cabana [E] para fazer ${activeContract.potionName}.`,
+      instruction: `Colha ${missing.map((id) => INGREDIENT_NAMES[id]).join(' e ')} [E] perto da cabana.`,
       tip: `Receita: ${INGREDIENT_NAMES[reqA]} + ${INGREDIENT_NAMES[reqB]}.`,
     };
   }
@@ -424,12 +424,12 @@ export function getFirstDeliveryTutorialStep(
     stepNumber: 4,
     totalSteps: TOTAL_STEPS,
     id: 'brew_ingredients',
-    heading: 'Preparar no Caldeirão',
+    heading: 'Preparar Poção',
     instruction:
       holdingRequired && hud.equippedIngredientId
-        ? `Olhe para o Caldeirão e aperte [E] para jogar ${INGREDIENT_NAMES[hud.equippedIngredientId]} na mistura.`
-        : `Abra a Mochila [1], clique em ${INGREDIENT_NAMES[nextNeeded]} e aperte [E] no Caldeirão.`,
-    tip: `Falta colocar: ${[!hasAInCauldron ? INGREDIENT_NAMES[reqA] : null, !hasBInCauldron ? INGREDIENT_NAMES[reqB] : null].filter(Boolean).join(' + ')}.`,
+        ? `Jogue ${INGREDIENT_NAMES[hud.equippedIngredientId]} no Caldeirão [E].`
+        : `Abra a Mochila [1], pegue ${INGREDIENT_NAMES[nextNeeded]} e ponha no Caldeirão [E].`,
+    tip: `Falta: ${[!hasAInCauldron ? INGREDIENT_NAMES[reqA] : null, !hasBInCauldron ? INGREDIENT_NAMES[reqB] : null].filter(Boolean).join(' + ')}.`,
   };
 }
 
@@ -446,12 +446,14 @@ export interface CraftResult {
   soundFlaskGain?: number;
   fairySweetGain?: number;
   sprintTonicGain?: number;
+  warmElixirGain?: number;
 }
 
 export interface CauldronRecipeBookEntry {
   id: RecipeId;
   ingA: IngredientId;
   ingB: IngredientId;
+  ingC?: IngredientId;
   posterLabel: string;
   name: string;
 }
@@ -527,14 +529,24 @@ export const CAULDRON_RECIPE_BOOK: CauldronRecipeBookEntry[] = [
     posterLabel: 'VELOZ [K]',
     name: 'Tônico Veloz',
   },
+  {
+    id: 'elixir_termico',
+    ingA: 'oleo_luminoso',
+    ingB: 'folha_cinza',
+    ingC: 'flor_orvalho',
+    posterLabel: 'TERMICO [J]',
+    name: 'Elixir Térmico',
+  },
 ];
 
 export interface RecipePosterEntry {
   id: RecipeId;
   ingA: IngredientId;
   ingB: IngredientId;
+  ingC?: IngredientId;
   ingADiscovered: boolean;
   ingBDiscovered: boolean;
+  ingCDiscovered: boolean;
   recipeDiscovered: boolean;
   label: string;
   name: string;
@@ -550,8 +562,10 @@ export function getRecipePosterEntries(
       id: entry.id,
       ingA: entry.ingA,
       ingB: entry.ingB,
+      ingC: entry.ingC,
       ingADiscovered: discoveredIngredients.has(entry.ingA),
       ingBDiscovered: discoveredIngredients.has(entry.ingB),
+      ingCDiscovered: entry.ingC ? discoveredIngredients.has(entry.ingC) : false,
       recipeDiscovered,
       label: recipeDiscovered ? entry.posterLabel : '???',
       name: recipeDiscovered ? entry.name : '???',
@@ -774,6 +788,19 @@ export function createEmptyPackedBoxes(): PackedBoxInventory {
 
 export function getPackedBoxLabel(townName: string): string {
   return `Caixa Embalada [${townName}]`;
+}
+
+export function getOrderBoardVisibleSlots(
+  deliveries: ReadonlyArray<DeliveryOrder>,
+  isNight: boolean
+): (DeliveryOrder | null)[] {
+  if (!isNight) {
+    return [null, null, null];
+  }
+  return [0, 1, 2].map((idx) => {
+    const order = deliveries[idx];
+    return order && !order.delivered ? order : null;
+  });
 }
 
 export function selectOrderContract(
@@ -1236,6 +1263,9 @@ function getReadyBrewColors(res: CraftResult): { brewHex: number; emissiveHex: n
   if (res.kind === 'lantern_oil') {
     return { brewHex: 0xffb347, emissiveHex: 0xc26510 };
   }
+  if (res.recipeId === 'elixir_termico' || res.warmElixirGain) {
+    return { brewHex: 0xff7b29, emissiveHex: 0xc43c08 };
+  }
   return { brewHex: 0xff5263, emissiveHex: 0xa31a29 };
 }
 
@@ -1326,8 +1356,29 @@ export function evaluateCauldronMix(items: IngredientId[]): CauldronMixEvaluatio
     };
   }
 
-  // 3 ingredients: check valid base pair + compatible catalyst/booster or oil amplification
+  // 3 ingredients: dedicated 3-ingredient recipes first, then valid base pair + compatible catalyst/booster
   const [i0, i1, i2] = list;
+  const sortedKey = [i0, i1, i2].sort().join('+');
+  if (sortedKey === 'flor_orvalho+folha_cinza+oleo_luminoso') {
+    const warmCraft: CraftResult = {
+      recipeId: 'elixir_termico',
+      kind: 'field_tonic',
+      warmElixirGain: 1,
+      title: 'Elixir Térmico',
+      description: '+1 Elixir Térmico [J] (imune ao frio por 2 min)',
+    };
+    const { brewHex, emissiveHex } = getReadyBrewColors(warmCraft);
+    return {
+      state: 'ready',
+      ingredients: list,
+      craftResult: warmCraft,
+      brewHex,
+      emissiveHex,
+      bonusExtraBottle: false,
+      statusLabel: 'Elixir Térmico pronto!',
+    };
+  }
+
   const triples: Array<[IngredientId, IngredientId, IngredientId]> = [
     [i0, i1, i2],
     [i0, i2, i1],

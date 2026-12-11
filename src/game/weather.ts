@@ -105,6 +105,7 @@ export interface ColdExposureStepInput {
   rainIntensity: number;
   isInsideCabin: boolean;
   wearingRaincoat: boolean;
+  coldImmune?: boolean;
 }
 
 export interface ColdExposureStepResult {
@@ -140,6 +141,23 @@ export function stepRainColdExposure(
   const safeDt = Math.max(0, Math.min(dt, 0.25));
   const intensity = clamp(input.rainIntensity, 0, 1);
   const rainingOutdoors = !input.isInsideCabin && intensity >= 0.15;
+
+  if (input.coldImmune) {
+    if (state.pendingCold) {
+      state.exposure = COLD_EXPOSURE_THRESHOLD;
+      return {
+        justCrossedThreshold: false,
+        ratePerSec: 0,
+      };
+    }
+    const prevExp = state.exposure;
+    const warmDecay = 3.5;
+    state.exposure = clamp(state.exposure - warmDecay * safeDt, 0, COLD_EXPOSURE_THRESHOLD);
+    return {
+      justCrossedThreshold: false,
+      ratePerSec: state.exposure < prevExp ? -warmDecay : 0,
+    };
+  }
 
   if (rainingOutdoors) {
     const rate = input.wearingRaincoat
@@ -388,14 +406,16 @@ export function stepWeatherDirector(
       transitionedTo = 'clear';
     }
     state.wasMountedAtNight = false;
-  } else if (flyingAtNight) {
-    if (!state.wasMountedAtNight) {
+  } else {
+    if (flyingAtNight && !state.wasMountedAtNight) {
       state.wasMountedAtNight = true;
       // Taking off at night: if clear, ensure weather rolls in soon during the flight
       if (state.targetKind === 'clear') {
         state.phaseTimer = Math.min(state.phaseTimer, 4.5 + rng() * 5.5);
       }
       state.lightningCooldown = Math.min(state.lightningCooldown, 2.5 + rng() * 3.0);
+    } else if (!flyingAtNight) {
+      state.wasMountedAtNight = false;
     }
 
     state.phaseTimer -= safeDt;
@@ -406,23 +426,16 @@ export function stepWeatherDirector(
       }
       state.targetKind = rolled.nextKind;
       state.kind = rolled.nextKind;
-      state.phaseTimer = rolled.duration;
+      // Slightly longer calm gaps when exploring on foot, crisp transitions in flight
+      state.phaseTimer =
+        !flyingAtNight && rolled.nextKind === 'clear'
+          ? rolled.duration * 1.35
+          : rolled.duration;
 
       if (rolled.nextKind === 'heavy_rain') {
-        state.lightningCooldown = 1.2 + rng() * 2.6;
+        state.lightningCooldown = 0.9 + rng() * 2.3;
       } else if (rolled.nextKind === 'light_rain') {
-        state.lightningCooldown = 6.5 + rng() * 6.5;
-      }
-    }
-  } else {
-    // On foot at night: let active rain wind down smoothly rather than snapping off
-    state.wasMountedAtNight = false;
-    if (state.targetKind !== 'clear') {
-      state.phaseTimer = Math.min(state.phaseTimer, 9.0) - safeDt;
-      if (state.phaseTimer <= 0) {
-        state.targetKind = 'clear';
-        state.kind = 'clear';
-        transitionedTo = 'clear';
+        state.lightningCooldown = 4.5 + rng() * 5.0;
       }
     }
   }
@@ -447,8 +460,8 @@ export function stepWeatherDirector(
     state.kind = 'light_rain';
   }
 
-  // Lightning spawns during night dragonfly flights when rain is active
-  if (flyingAtNight && state.rainIntensity >= 0.25) {
+  // Dynamic lightning & 3D thunder whenever weather is rainy or stormy (flying, on foot, or indoors)
+  if (state.rainIntensity >= 0.2) {
     state.lightningCooldown -= safeDt;
     if (state.lightningCooldown <= 0) {
       if (state.targetKind === 'heavy_rain' && state.rainIntensity >= 0.55) {
@@ -474,18 +487,18 @@ export function stepWeatherDirector(
             peakIntensity: 0.44 + rng() * 0.24,
           });
         }
-        state.lightningCooldown = 3.0 + rng() * 4.5;
+        state.lightningCooldown = 2.8 + rng() * 4.2;
       } else {
-        // Light rain: occasional distant horizon lightning only
-        const distance = 78 + rng() * 38;
+        // Light rain: distant horizon lightning & low rolling thunder
+        const distance = 76 + rng() * 38;
         lightningEvents.push({
           kind: 'distant',
           azimuthRad: rng() * Math.PI * 2,
           distance,
-          thunderDelay: 1.2 + rng() * 1.4,
-          peakIntensity: 0.32 + rng() * 0.18,
+          thunderDelay: 1.15 + rng() * 1.35,
+          peakIntensity: 0.34 + rng() * 0.18,
         });
-        state.lightningCooldown = 10.5 + rng() * 9.0;
+        state.lightningCooldown = 8.0 + rng() * 7.5;
       }
     }
   }

@@ -10,7 +10,9 @@ interface TouchControlsProps {
   onSecondaryAction: () => void;
   onJumpChange: (held: boolean) => void;
   onDescendChange: (held: boolean) => void;
+  onToggleLantern: () => void;
   onUseHotTea: () => void;
+  onUseWarmElixir: () => void;
   onUnequipRaincoat: () => void;
   onTogglePolaroid: () => void;
   onShootPolaroid: () => void;
@@ -33,7 +35,9 @@ export const TouchControls: React.FC<TouchControlsProps> = ({
   onSecondaryAction,
   onJumpChange,
   onDescendChange,
+  onToggleLantern,
   onUseHotTea,
+  onUseWarmElixir,
   onUnequipRaincoat,
   onTogglePolaroid,
   onShootPolaroid,
@@ -297,6 +301,29 @@ export const TouchControls: React.FC<TouchControlsProps> = ({
           </div>
         ) : (
         <div className="flex flex-wrap items-center justify-end gap-2">
+          <button
+            type="button"
+            tabIndex={-1}
+            aria-label="Alternar lampião"
+            onPointerDown={(e) => {
+              e.stopPropagation();
+              e.preventDefault();
+              onToggleLantern();
+            }}
+            className={`font-pixel ps1-hud-text min-h-[42px] touch-none cursor-pointer border-2 px-3 py-2 text-sm font-bold uppercase shadow-[2px_2px_0px_#000000] active:scale-95 ${
+              hud.lanternMode === 'strong'
+                ? 'border-[#ffe885] bg-[#6e4b08]/85 text-[#fff4a8]'
+                : hud.lanternMode === 'low'
+                ? 'border-[#ffd27a] bg-[#422c0a]/75 text-[#ffe8a6]'
+                : 'border-white/90 bg-black/50 text-white'
+            }`}
+          >
+            {hud.lanternMode === 'strong'
+              ? 'Lampião · Forte'
+              : hud.lanternMode === 'low'
+              ? 'Lampião · Fraca'
+              : 'Lampião'}
+          </button>
           {hud.hasBestiaryKit && (
             <>
               <button
@@ -349,6 +376,26 @@ export const TouchControls: React.FC<TouchControlsProps> = ({
             >
               <PixelShopItemIcon id="hot_tea" size={18} />
               <span>Chá ({hud.consumables.hotTeas})</span>
+            </button>
+          )}
+          {hud.consumables.warmElixirs > 0 && (
+            <button
+              type="button"
+              tabIndex={-1}
+              aria-label="Beber Elixir Térmico"
+              onPointerDown={(e) => {
+                e.stopPropagation();
+                e.preventDefault();
+                onUseWarmElixir();
+              }}
+              className={`font-pixel ps1-hud-text inline-flex min-h-[42px] touch-none cursor-pointer items-center gap-1.5 border-2 px-3 py-2 text-sm font-bold uppercase shadow-[2px_2px_0px_#000000] active:scale-95 ${
+                hud.coldImmunityTimer > 0
+                  ? 'border-[#ffb86c] bg-[#5c2608]/80 text-[#ffe0bd]'
+                  : 'border-white/90 bg-black/50 text-white'
+              }`}
+            >
+              <PixelShopItemIcon id="warm_elixir" size={18} />
+              <span>Térmico ({hud.consumables.warmElixirs})</span>
             </button>
           )}
           {hud.hasRaincoat && hud.wearingRaincoat && (

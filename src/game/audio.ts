@@ -386,25 +386,25 @@ export function computeThunder3DAudioParams(
   const isNear = input.kind === 'near';
 
   const rumblePeakGain =
-    (isNear ? 0.34 - distNorm * 0.06 : 0.16 - distNorm * 0.05) * shelterMult;
+    (isNear ? 0.52 - distNorm * 0.1 : 0.30 - distNorm * 0.08) * shelterMult;
   const lowpassStartHz = isNear
     ? (input.outdoors ? 1480 - distNorm * 420 : 420)
-    : (input.outdoors ? 340 - distNorm * 110 : 160);
+    : (input.outdoors ? 360 - distNorm * 110 : 170);
   const lowpassEndHz = isNear ? 68 : 50;
 
   const crackGain = isNear
-    ? (0.21 - distNorm * 0.06) * shelterMult
-    : 0.022 * (1 - distNorm * 0.45) * shelterMult;
-  const subGain = isNear ? 0.22 * shelterMult : 0.048 * shelterMult;
+    ? (0.34 - distNorm * 0.09) * shelterMult
+    : 0.058 * (1 - distNorm * 0.45) * shelterMult;
+  const subGain = isNear ? 0.32 * shelterMult : 0.11 * shelterMult;
 
   const echoDelaySec = isNear
     ? 0.46 + distNorm * 0.14
     : 0.68 + distNorm * 0.24;
   const echoGain =
-    (isNear ? 0.115 : 0.068) * shelterMult;
+    (isNear ? 0.20 : 0.13) * shelterMult;
   const strikeSparkGain = isNear
-    ? 0.15 * shelterMult
-    : 0.028 * shelterMult;
+    ? 0.25 * shelterMult
+    : 0.072 * shelterMult;
 
   return {
     distance,
@@ -712,6 +712,7 @@ export class GameAudio {
   private hearthFallbackDistGain: GainNode | null = null;
   private hearthFallbackStereoPanner: StereoPannerNode | null = null;
   private hearthCrackleTimer = 0.8;
+  private forestCampfireCrackleTimer = 0.5;
 
   // Jumpscare continuous scream + cry audio nodes (stopped strictly when jumpscare hides)
   private jumpscareNodes: Array<{ stop?: () => void; disconnect: () => void }> = [];
@@ -879,6 +880,35 @@ export class GameAudio {
       const w = i / fade;
       data[i] *= w;
       data[len - 1 - i] *= w;
+    }
+    return buffer;
+  }
+
+  private createStormNoiseBuffer(ctx: AudioContext, seconds = 3.5): AudioBuffer {
+    const len = Math.max(1, Math.floor(ctx.sampleRate * seconds));
+    const buffer = ctx.createBuffer(1, len, ctx.sampleRate);
+    const data = buffer.getChannelData(0);
+    let b0 = 0;
+    let b1 = 0;
+    let b2 = 0;
+    let peak = 0.001;
+    for (let i = 0; i < len; i++) {
+      const white = Math.random() * 2 - 1;
+      b0 = 0.997 * b0 + white * 0.055;
+      b1 = 0.985 * b1 + white * 0.065;
+      b2 = 0.94 * b2 + white * 0.085;
+      const sample = b0 + b1 + b2 + white * 0.06;
+      data[i] = sample;
+      const abs = Math.abs(sample);
+      if (abs > peak) peak = abs;
+    }
+    const normScale = Math.min(3.5, 0.85 / peak);
+    const fade = Math.min(1800, Math.floor(len * 0.05));
+    for (let i = 0; i < len; i++) {
+      let env = normScale;
+      if (i < fade) env *= i / fade;
+      else if (i >= len - fade) env *= (len - 1 - i) / fade;
+      data[i] *= env;
     }
     return buffer;
   }
@@ -1653,7 +1683,7 @@ export class GameAudio {
     );
 
     const sparkSrc = ctx.createBufferSource();
-    sparkSrc.buffer = this.createPinkNoiseBuffer(ctx, dur + 0.08);
+    sparkSrc.buffer = this.createStormNoiseBuffer(ctx, dur + 0.08);
 
     const sparkBp = ctx.createBiquadFilter();
     sparkBp.type = 'bandpass';
@@ -1734,7 +1764,7 @@ export class GameAudio {
 
     // Primary rolling thunder body
     const noiseSrc = ctx.createBufferSource();
-    noiseSrc.buffer = this.createPinkNoiseBuffer(ctx, dur + 0.25);
+    noiseSrc.buffer = this.createStormNoiseBuffer(ctx, dur + 0.25);
 
     const lowpass = ctx.createBiquadFilter();
     lowpass.type = 'lowpass';
@@ -1783,7 +1813,7 @@ export class GameAudio {
     );
 
     const echoSrc = ctx.createBufferSource();
-    echoSrc.buffer = this.createPinkNoiseBuffer(ctx, echoDur + 0.2);
+    echoSrc.buffer = this.createStormNoiseBuffer(ctx, echoDur + 0.2);
     const echoLp = ctx.createBiquadFilter();
     echoLp.type = 'lowpass';
     echoLp.frequency.setValueAtTime(outdoors ? 210 : 120, echoStart);
@@ -3145,6 +3175,109 @@ export class GameAudio {
     }
 
     this.scheduleDisconnect(out, 220);
+  }
+
+  public updateCampfireAudio(
+    dt: number,
+    nearestPos: { x: number; y: number; z: number } | null,
+    dist: number,
+    inCabin: boolean
+  ) {
+    const ctx = this.ctx;
+    if (!ctx || this.muted || inCabin || !nearestPos || !Number.isFinite(dist) || dist > 18) {
+      return;
+    }
+    this.forestCampfireCrackleTimer -= dt;
+    if (this.forestCampfireCrackleTimer > 0) return;
+    this.forestCampfireCrackleTimer = 0.24 + Math.random() * 0.56;
+
+    const now = ctx.currentTime;
+    const atten = Math.max(0.08, Math.min(1, 1 - dist / 18));
+    const dx = nearestPos.x - this.lastListenerPos.x;
+    const dz = nearestPos.z - this.lastListenerPos.z;
+    const rightX = -this.lastListenerFwd.z;
+    const rightZ = this.lastListenerFwd.x;
+    const horiz = Math.hypot(dx, dz) || 1;
+    const pan = Math.max(-0.92, Math.min(0.92, (dx * rightX + dz * rightZ) / horiz));
+
+    const out = this.createSpatialOutput3D(
+      ctx,
+      nearestPos.x + (Math.random() - 0.5) * 0.22,
+      nearestPos.y + 0.35,
+      nearestPos.z + (Math.random() - 0.5) * 0.22,
+      1.35,
+      18.0,
+      1.35,
+      pan,
+      atten,
+      'ambience'
+    );
+
+    const dur = 0.036 + Math.random() * 0.044;
+    const src = ctx.createBufferSource();
+    src.buffer = this.createPinkNoiseBuffer(ctx, 0.14);
+
+    const bp = ctx.createBiquadFilter();
+    bp.type = 'bandpass';
+    bp.frequency.setValueAtTime(880 + Math.random() * 1050, now);
+    bp.Q.value = 2.4;
+
+    const gain = ctx.createGain();
+    gain.gain.setValueAtTime(0.0005, now);
+    gain.gain.linearRampToValueAtTime((0.015 + Math.random() * 0.012) * atten, now + 0.006);
+    gain.gain.exponentialRampToValueAtTime(0.0005, now + dur);
+
+    src.connect(bp);
+    bp.connect(gain);
+    gain.connect(out);
+    src.start(now);
+    src.stop(now + dur + 0.02);
+
+    if (Math.random() < 0.48) {
+      const puffSrc = ctx.createBufferSource();
+      puffSrc.buffer = this.createPinkNoiseBuffer(ctx, 0.18);
+      const puffLp = ctx.createBiquadFilter();
+      puffLp.type = 'lowpass';
+      puffLp.frequency.setValueAtTime(290 + Math.random() * 140, now);
+      const puffGain = ctx.createGain();
+      puffGain.gain.setValueAtTime(0.0005, now);
+      puffGain.gain.linearRampToValueAtTime(0.016 * atten, now + 0.024);
+      puffGain.gain.exponentialRampToValueAtTime(0.0005, now + 0.16);
+      puffSrc.connect(puffLp);
+      puffLp.connect(puffGain);
+      puffGain.connect(out);
+      puffSrc.start(now);
+      puffSrc.stop(now + 0.18);
+    }
+
+    this.scheduleDisconnect(out, 240);
+  }
+
+  public playCampfireWarmthBoost() {
+    const ctx = this.ensureContext();
+    if (!ctx || this.muted) return;
+    const now = ctx.currentTime;
+
+    const src = ctx.createBufferSource();
+    src.buffer = this.createPinkNoiseBuffer(ctx, 0.34);
+    const lp = ctx.createBiquadFilter();
+    lp.type = 'lowpass';
+    lp.frequency.setValueAtTime(520, now);
+    lp.frequency.exponentialRampToValueAtTime(260, now + 0.3);
+    const g = ctx.createGain();
+    g.gain.setValueAtTime(0.001, now);
+    g.gain.linearRampToValueAtTime(0.055, now + 0.04);
+    g.gain.exponentialRampToValueAtTime(0.001, now + 0.32);
+    src.connect(lp);
+    lp.connect(g);
+    g.connect(this.getBus(ctx, 'sfx'));
+    src.start(now);
+    src.stop(now + 0.34);
+    this.scheduleDisconnect(g, 380);
+
+    this.playTone(329.63, 0.13, 'sine', 0.036, 'sfx');
+    setTimeout(() => this.playTone(440.0, 0.14, 'sine', 0.038, 'sfx'), 85);
+    setTimeout(() => this.playTone(554.37, 0.2, 'triangle', 0.034, 'sfx'), 175);
   }
 
   public playLampCordPull(turnedOn: boolean) {

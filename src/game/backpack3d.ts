@@ -68,9 +68,63 @@ const ALL_INGREDIENTS: IngredientId[] = [
 ];
 
 export const BACKPACK_GROUND_CLEARANCE = 0.04;
-export const BACKPACK_BASE_HALF_WIDTH = 0.31;
-export const BACKPACK_BASE_BACK_EXTENT = 0.245;
-export const BACKPACK_BASE_FRONT_EXTENT = 0.27;
+export const BACKPACK_BASE_HALF_WIDTH = 0.42;
+export const BACKPACK_BASE_BACK_EXTENT = 0.325;
+export const BACKPACK_BASE_FRONT_EXTENT = 0.355;
+
+export interface BackpackSlotCoord {
+  index: number;
+  row: number;
+  col: number;
+  rows: number;
+  colsInRow: number;
+  x: number;
+  y: number;
+  z: number;
+}
+
+/**
+ * Computes comfortable, non-overlapping 3D grid coordinates inside the backpack cavity.
+ * Back rows step upward in Y (tiered organizer) so front items never occlude rear items.
+ */
+export function computeBackpackSlotLayout(total: number): BackpackSlotCoord[] {
+  if (total <= 0) return [];
+
+  const cols = total <= 3 ? total : total <= 16 ? 4 : Math.min(5, Math.ceil(total / 4));
+  const rows = Math.ceil(total / cols);
+
+  const colStep = cols <= 1 ? 0 : Math.min(0.185, 0.58 / (cols - 1));
+  const rowStep = rows <= 1 ? 0 : Math.min(0.16, 0.39 / (rows - 1));
+  const tierHeight = rows <= 1 ? 0 : rows === 2 ? 0.048 : rows === 3 ? 0.044 : 0.038;
+
+  const zSpan = (rows - 1) * rowStep;
+  const coords: BackpackSlotCoord[] = [];
+
+  for (let i = 0; i < total; i++) {
+    const row = Math.floor(i / cols);
+    const rowStart = row * cols;
+    const colsInRow = Math.min(cols, total - rowStart);
+    const col = i - rowStart;
+
+    const rowWidth = (colsInRow - 1) * colStep;
+    const x = colsInRow > 1 ? -rowWidth * 0.5 + col * colStep : 0;
+    const z = rows > 1 ? -zSpan * 0.5 + row * rowStep : 0;
+    const y = (rows - 1 - row) * tierHeight;
+
+    coords.push({
+      index: i,
+      row,
+      col,
+      rows,
+      colsInRow,
+      x,
+      y,
+      z,
+    });
+  }
+
+  return coords;
+}
 
 /**
  * Computes world-space XZ sample offsets covering the center, corners, and edges
@@ -332,77 +386,89 @@ export function createBackpack3DRig(uniforms: Ps1Uniforms): Backpack3DRig {
   const liningMat = trackMat({ color: 0xffffff, map: liningTex, emissive: 0x160d07, emissiveIntensity: 0.4 });
   const brassMat = trackMat({ color: 0xffffff, map: brassTex, emissive: 0x3b2a10, emissiveIntensity: 0.4 });
 
-  // 2. Rustic Open-Cavity Leather/Canvas Backpack Body (0.62m wide x 0.44m deep)
+  // 2. Spacious Rustic Open-Cavity Leather/Canvas Backpack Body (0.84m wide x 0.60m deep)
   // Bottom of bottomBase sits at packBody y=0 (box center 0.02 = half height 0.04/2),
   // raised by BACKPACK_GROUND_CLEARANCE above groundY so the cavity never clips into floors/slopes.
   const packBody = new THREE.Group();
   packBody.position.y = BACKPACK_GROUND_CLEARANCE;
   root.add(packBody);
 
-  const bottomBase = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(0.62, 0.04, 0.44)), leatherMat);
+  const bottomBase = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(0.84, 0.04, 0.6)), leatherMat);
   bottomBase.position.y = 0.02;
   packBody.add(bottomBase);
 
-  const interiorFloor = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(0.55, 0.02, 0.37)), liningMat);
+  const interiorFloor = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(0.76, 0.02, 0.52)), liningMat);
   interiorFloor.position.y = 0.045;
   packBody.add(interiorFloor);
 
-  // 4 cavity walls so items sit cleanly inside an open compartment
-  const frontWall = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(0.62, 0.16, 0.036)), canvasMat);
-  frontWall.position.set(0, 0.12, 0.202);
-  const backWall = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(0.62, 0.21, 0.036)), canvasMat);
-  backWall.position.set(0, 0.145, -0.202);
-  const leftWall = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(0.036, 0.185, 0.37)), canvasMat);
-  leftWall.position.set(-0.292, 0.132, 0);
-  const rightWall = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(0.036, 0.185, 0.37)), canvasMat);
-  rightWall.position.set(0.292, 0.132, 0);
+  // 4 cavity walls: low front rim so front items & rear tiers stay unobstructed
+  const frontWall = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(0.84, 0.105, 0.038)), canvasMat);
+  frontWall.position.set(0, 0.0925, 0.281);
+  const backWall = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(0.84, 0.25, 0.038)), canvasMat);
+  backWall.position.set(0, 0.165, -0.281);
+  const leftWall = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(0.038, 0.18, 0.524)), canvasMat);
+  leftWall.position.set(-0.401, 0.13, 0);
+  const rightWall = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(0.038, 0.18, 0.524)), canvasMat);
+  rightWall.position.set(0.401, 0.13, 0);
   packBody.add(frontWall, backWall, leftWall, rightWall);
 
   // Leather rim trim & front pouch accent
-  const frontPouch = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(0.32, 0.11, 0.055)), leatherMat);
-  frontPouch.position.set(0, 0.09, 0.242);
-  const pouchButton = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(0.04, 0.032, 0.02)), brassMat);
-  pouchButton.position.set(0, 0.115, 0.272);
+  const frontPouch = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(0.42, 0.085, 0.05)), leatherMat);
+  frontPouch.position.set(0, 0.075, 0.325);
+  const pouchButton = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(0.046, 0.034, 0.022)), brassMat);
+  pouchButton.position.set(0, 0.095, 0.354);
   packBody.add(frontPouch, pouchButton);
 
   // Curled leather shoulder straps on the back edge
-  const strapBackLeft = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(0.06, 0.14, 0.03)), leatherMat);
-  strapBackLeft.position.set(-0.17, 0.11, -0.23);
-  const strapBackRight = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(0.06, 0.14, 0.03)), leatherMat);
-  strapBackRight.position.set(0.17, 0.11, -0.23);
+  const strapBackLeft = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(0.072, 0.16, 0.034)), leatherMat);
+  strapBackLeft.position.set(-0.24, 0.125, -0.312);
+  const strapBackRight = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(0.072, 0.16, 0.034)), leatherMat);
+  strapBackRight.position.set(0.24, 0.125, -0.312);
   packBody.add(strapBackLeft, strapBackRight);
 
   // 3. Articulated Top Leather Flap (hinged along the back upper rim)
   const flapPivot = new THREE.Group();
-  flapPivot.position.set(0, 0.245, -0.202);
+  flapPivot.position.set(0, 0.29, -0.281);
   packBody.add(flapPivot);
 
-  const flapTop = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(0.64, 0.036, 0.45)), leatherMat);
-  flapTop.position.set(0, 0, 0.215);
+  const flapTop = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(0.86, 0.036, 0.61)), leatherMat);
+  flapTop.position.set(0, 0, 0.295);
   flapPivot.add(flapTop);
 
-  const flapLip = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(0.64, 0.095, 0.032)), leatherMat);
-  flapLip.position.set(0, -0.048, 0.432);
+  const flapLip = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(0.86, 0.095, 0.032)), leatherMat);
+  flapLip.position.set(0, -0.048, 0.592);
   flapPivot.add(flapLip);
 
-  const strapTopLeft = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(0.055, 0.014, 0.39)), canvasMat);
-  strapTopLeft.position.set(-0.17, 0.022, 0.22);
-  const strapTopRight = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(0.055, 0.014, 0.39)), canvasMat);
-  strapTopRight.position.set(0.17, 0.022, 0.22);
-  const buckleLeft = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(0.068, 0.034, 0.038)), brassMat);
-  buckleLeft.position.set(-0.17, -0.04, 0.442);
-  const buckleRight = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(0.068, 0.034, 0.038)), brassMat);
-  buckleRight.position.set(0.17, -0.04, 0.442);
+  const strapTopLeft = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(0.068, 0.015, 0.53)), canvasMat);
+  strapTopLeft.position.set(-0.24, 0.022, 0.3);
+  const strapTopRight = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(0.068, 0.015, 0.53)), canvasMat);
+  strapTopRight.position.set(0.24, 0.022, 0.3);
+  const buckleLeft = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(0.082, 0.036, 0.04)), brassMat);
+  buckleLeft.position.set(-0.24, -0.04, 0.602);
+  const buckleRight = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(0.082, 0.036, 0.04)), brassMat);
+  buckleRight.position.set(0.24, -0.04, 0.602);
   flapPivot.add(strapTopLeft, strapTopRight, buckleLeft, buckleRight);
 
-  // 4. Interior Items Root (sits inside the open cavity on interiorFloor y=0.055)
+  // 4. Interior Items Root + Dynamic Tiered Shelf Risers (sits on interiorFloor y=0.055)
   const itemsRoot = new THREE.Group();
   itemsRoot.position.y = 0.055;
   packBody.add(itemsRoot);
 
+  const tierRiserMeshes: THREE.Mesh[] = [];
+  const tierRiserGeo = trackGeo(new THREE.BoxGeometry(0.74, 1, 0.145));
+  for (let r = 0; r < 3; r++) {
+    const riser = new THREE.Mesh(tierRiserGeo, leatherMat);
+    riser.visible = false;
+    itemsRoot.add(riser);
+    tierRiserMeshes.push(riser);
+  }
+
   const hitProxyMat = new THREE.MeshBasicMaterial({ visible: false });
-  materials.push(hitProxyMat);
-  const slotHitGeo = trackGeo(new THREE.BoxGeometry(0.115, 0.19, 0.115));
+  const selectionBorderMat = new THREE.MeshBasicMaterial({ color: 0xffe885 });
+  materials.push(hitProxyMat, selectionBorderMat);
+  const slotHitGeo = trackGeo(new THREE.BoxGeometry(0.145, 0.19, 0.115));
+  const frameBarXGeo = trackGeo(new THREE.BoxGeometry(0.142, 0.008, 0.012));
+  const frameBarZGeo = trackGeo(new THREE.BoxGeometry(0.012, 0.008, 0.122));
 
   const potionKit = createPotionModelKit(uniforms, { affineScale: 0.4, snapScale: 0.65 });
 
@@ -421,8 +487,23 @@ export function createBackpack3DRig(uniforms: Ps1Uniforms): Backpack3DRig {
     slotGroup.visible = false;
     slotGroup.add(visualGroup);
 
+    // Golden pixel selection border around the slot footprint when hovered/focused
+    const borderGroup = new THREE.Group();
+    borderGroup.position.y = 0.005;
+    borderGroup.visible = false;
+    const bTop = new THREE.Mesh(frameBarXGeo, selectionBorderMat);
+    bTop.position.set(0, 0, -0.056);
+    const bBot = new THREE.Mesh(frameBarXGeo, selectionBorderMat);
+    bBot.position.set(0, 0, 0.056);
+    const bLeft = new THREE.Mesh(frameBarZGeo, selectionBorderMat);
+    bLeft.position.set(-0.065, 0, 0);
+    const bRight = new THREE.Mesh(frameBarZGeo, selectionBorderMat);
+    bRight.position.set(0.065, 0, 0);
+    borderGroup.add(bTop, bBot, bLeft, bRight);
+    slotGroup.add(borderGroup);
+
     const hitMesh = new THREE.Mesh(slotHitGeo, hitProxyMat);
-    hitMesh.position.set(0, 0.085, 0);
+    hitMesh.position.set(0, 0.088, 0);
     hitMesh.userData.backpackKey = key;
     slotGroup.add(hitMesh);
 
@@ -435,14 +516,17 @@ export function createBackpack3DRig(uniforms: Ps1Uniforms): Backpack3DRig {
       basePos: new THREE.Vector3(),
       baseScale: 1,
       hoverOffsetY,
-      setHighlighted,
+      setHighlighted: (hovered: boolean) => {
+        borderGroup.visible = hovered;
+        setHighlighted(hovered);
+      },
     });
   };
 
-  // Pre-build 3 Potion bottle slots
+  // Pre-build 3 Potion bottle slots (larger scale for crisp visibility)
   for (const pid of ALL_POTIONS) {
-    const bottle = potionKit.createBottleMesh(pid, { scale: 0.72 });
-    registerSlot(`potion:${pid}`, bottle.group, 0.17, bottle.setHighlighted);
+    const bottle = potionKit.createBottleMesh(pid, { scale: 0.84 });
+    registerSlot(`potion:${pid}`, bottle.group, 0.2, bottle.setHighlighted);
   }
 
   // Pre-build Crimson Healing Potion bottle slot
@@ -486,7 +570,7 @@ export function createBackpack3DRig(uniforms: Ps1Uniforms): Backpack3DRig {
   const healCorkMat = trackMat({ color: 0x9e6a3b });
 
   const healBottleGroup = new THREE.Group();
-  healBottleGroup.scale.setScalar(0.72);
+  healBottleGroup.scale.setScalar(0.84);
   const healLower = new THREE.Mesh(
     trackGeo(new THREE.CylinderGeometry(0.082, 0.056, 0.075, 8)),
     healBodyMat
@@ -524,12 +608,12 @@ export function createBackpack3DRig(uniforms: Ps1Uniforms): Backpack3DRig {
   });
 
   // Pre-build Empty Flask slot
-  const emptyFlask = potionKit.createEmptyFlaskMesh({ scale: 0.72 });
-  registerSlot('empty_flask', emptyFlask.group, 0.17, emptyFlask.setHighlighted);
+  const emptyFlask = potionKit.createEmptyFlaskMesh({ scale: 0.84 });
+  registerSlot('empty_flask', emptyFlask.group, 0.2, emptyFlask.setHighlighted);
 
-  // Pre-build 8 Ingredient pixel-art upright cards
-  const ingGeo = trackGeo(new THREE.PlaneGeometry(0.095, 0.095));
-  const ingBackingGeo = trackGeo(new THREE.BoxGeometry(0.085, 0.018, 0.085));
+  // Pre-build 8 Ingredient pixel-art upright cards (larger & clearer)
+  const ingGeo = trackGeo(new THREE.PlaneGeometry(0.118, 0.118));
+  const ingBackingGeo = trackGeo(new THREE.BoxGeometry(0.105, 0.016, 0.105));
   const ingBaseMat = trackMat({ color: 0x4b311b, emissive: 0x1a1008, emissiveIntensity: 0.35 });
   const ingBaseHighlightMat = trackMat({ color: 0x855a34, emissive: 0x4d351d, emissiveIntensity: 0.85 });
 
@@ -579,13 +663,13 @@ export function createBackpack3DRig(uniforms: Ps1Uniforms): Backpack3DRig {
 
     const g = new THREE.Group();
     const pedestal = new THREE.Mesh(ingBackingGeo, ingBaseMat);
-    pedestal.position.y = 0.009;
+    pedestal.position.y = 0.008;
     const spriteMesh = new THREE.Mesh(ingGeo, normalMat);
-    spriteMesh.position.set(0, 0.068, 0);
-    spriteMesh.rotation.x = -0.35;
+    spriteMesh.position.set(0, 0.076, 0);
+    spriteMesh.rotation.x = -0.28;
     g.add(pedestal, spriteMesh);
 
-    registerSlot(`ingredient:${id}`, g, 0.145, (hovered) => {
+    registerSlot(`ingredient:${id}`, g, 0.165, (hovered) => {
       spriteMesh.material = hovered ? hoverMat : normalMat;
       pedestal.material = hovered ? ingBaseHighlightMat : ingBaseMat;
     });
@@ -633,8 +717,9 @@ export function createBackpack3DRig(uniforms: Ps1Uniforms): Backpack3DRig {
   canHandleMesh.position.set(-0.005, 0.095, 0);
   canGroup.add(canBodyMesh, canSpoutMesh, canRoseMesh, canHandleMesh);
   canGroup.rotation.y = -0.45;
+  canGroup.scale.setScalar(1.16);
 
-  registerSlot('watering_can', canGroup, 0.155, (hovered) => {
+  registerSlot('watering_can', canGroup, 0.175, (hovered) => {
     const tin = hovered ? canTinHoverMat : canTinMat;
     canBodyMesh.material = tin;
     canSpoutMesh.material = tin;
@@ -672,9 +757,10 @@ export function createBackpack3DRig(uniforms: Ps1Uniforms): Backpack3DRig {
   bkClasp.position.set(0, 0.042, 0);
   bookSlotGroup.add(bkBottom, bkPages, bkTop, bkClasp);
   bookSlotGroup.rotation.set(0.32, -0.25, 0);
-  bookSlotGroup.position.y = 0.04;
+  bookSlotGroup.position.y = 0.045;
+  bookSlotGroup.scale.setScalar(1.15);
 
-  registerSlot('bestiary', bookSlotGroup, 0.145, (hovered) => {
+  registerSlot('bestiary', bookSlotGroup, 0.165, (hovered) => {
     const cov = hovered ? bookCoverHoverMat : bookCoverMat;
     bkBottom.material = cov;
     bkTop.material = cov;
@@ -732,8 +818,9 @@ export function createBackpack3DRig(uniforms: Ps1Uniforms): Backpack3DRig {
   coatClasp.position.set(0, 0.056, 0.022);
   raincoatGroup.add(coatFoldBase, coatFoldTop, coatHoodRoll, coatClasp);
   raincoatGroup.rotation.y = 0.25;
+  raincoatGroup.scale.setScalar(1.15);
 
-  registerSlot('raincoat', raincoatGroup, 0.145, (hovered) => {
+  registerSlot('raincoat', raincoatGroup, 0.165, (hovered) => {
     const rMat = hovered ? raincoatHoverMat : raincoatMat;
     coatFoldBase.material = rMat;
     coatFoldTop.material = rMat;
@@ -750,44 +837,45 @@ export function createBackpack3DRig(uniforms: Ps1Uniforms): Backpack3DRig {
       slot.slotGroup.visible = false;
       slot.setHighlighted(false);
     }
+    for (const riser of tierRiserMeshes) {
+      riser.visible = false;
+    }
 
     activeEntries.push(...buildBackpackInventoryEntries(inv));
 
     const total = activeEntries.length;
     if (total === 0) return activeEntries;
 
-    // Distribute items across up to 3 neat rows inside the 0.50m x 0.33m cavity
-    const cols = total <= 3 ? total : total <= 8 ? 4 : total <= 15 ? 5 : 6;
-    const rows = Math.ceil(total / cols);
-    const xSpan = cols > 1 ? Math.min(0.44, (cols - 1) * 0.11) : 0;
-    const zSpan = rows > 1 ? Math.min(0.24, (rows - 1) * 0.115) : 0;
+    const layout = computeBackpackSlotLayout(total);
+    const rowYByIndex = new Map<number, { y: number; z: number }>();
 
     for (let i = 0; i < total; i++) {
       const entry = activeEntries[i];
+      const coord = layout[i];
       const slot = slotsByKey.get(entry.key);
-      if (!slot) continue;
+      if (!slot || !coord) continue;
 
-      const row = Math.floor(i / cols);
-      const rowStart = row * cols;
-      const itemsInRow = Math.min(cols, total - rowStart);
-      const col = i - rowStart;
+      if (!rowYByIndex.has(coord.row) && coord.y > 0.004) {
+        rowYByIndex.set(coord.row, { y: coord.y, z: coord.z });
+      }
 
-      const x =
-        itemsInRow > 1
-          ? -xSpan * 0.5 + (col / (itemsInRow - 1)) * xSpan
-          : 0;
-      const z =
-        rows > 1
-          ? -zSpan * 0.5 + (row / (rows - 1)) * zSpan
-          : 0;
-
-      slot.basePos.set(x, 0, z);
+      slot.basePos.set(coord.x, coord.y, coord.z);
       slot.slotGroup.position.copy(slot.basePos);
       slot.slotGroup.scale.setScalar(1);
       slot.slotGroup.visible = true;
 
       hitTargets.push(slot.hitMesh);
       entryByHitUuid.set(slot.hitMesh.uuid, entry);
+    }
+
+    // Position raised organizer shelves beneath elevated back rows so items rest solidly
+    let riserIdx = 0;
+    for (const [, rowInfo] of rowYByIndex.entries()) {
+      const riser = tierRiserMeshes[riserIdx++];
+      if (!riser) break;
+      riser.scale.set(1, rowInfo.y, 1);
+      riser.position.set(0, rowInfo.y * 0.5, rowInfo.z);
+      riser.visible = true;
     }
 
     return activeEntries;
@@ -839,8 +927,8 @@ export function createBackpack3DRig(uniforms: Ps1Uniforms): Backpack3DRig {
         if (!slot) continue;
         const hovered = hoveredKey === entry.key;
         slot.setHighlighted(hovered);
-        const lift = hovered ? 0.026 + Math.sin(elapsed * 5.2) * 0.004 : 0;
-        const sc = hovered ? 1.16 : 1.0;
+        const lift = hovered ? 0.032 + Math.sin(elapsed * 5.2) * 0.005 : 0;
+        const sc = hovered ? 1.18 : 1.0;
         slot.slotGroup.position.set(slot.basePos.x, slot.basePos.y + lift, slot.basePos.z);
         slot.slotGroup.scale.setScalar(sc);
       }

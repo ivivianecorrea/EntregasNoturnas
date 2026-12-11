@@ -37,7 +37,7 @@ import {
   INGREDIENT_SPRITES,
   RECIPE_RESULT_SPRITES,
 } from './ingredientSprites';
-import { getRecipePosterEntries } from './alchemy';
+import { getOrderBoardVisibleSlots, getRecipePosterEntries } from './alchemy';
 import { createPotionModelKit } from './potionModels';
 import { GARDEN_DRY_GROWTH_DAYS, GARDEN_WATERED_GROWTH_DAYS } from './garden';
 import {
@@ -63,6 +63,11 @@ import {
   type ForestObstacleCircle,
 } from './faunaBuilder';
 import {
+  CAMPFIRE_COUNT,
+  FOREST_CAMPFIRE_SPOTS,
+  normalizeCampfireIndices,
+} from './campfires';
+import {
   CELESTIAL_GRID_SIZE,
   createCanvasPlotter,
   paintPixelMoonBody,
@@ -75,6 +80,7 @@ import {
 } from './celestialArt';
 import type {
   AabbCollider,
+  DeliveryOrder,
   GardenBedStatus,
   IngredientId,
   InteractableInfo,
@@ -170,6 +176,17 @@ export interface WorldRefs {
     shelfSlots: (PotionId | null)[],
     preferredTier?: number
   ) => number | null;
+  syncOrderBoard: (
+    deliveries: ReadonlyArray<DeliveryOrder>,
+    activeContractOrderId: string | null,
+    isNight: boolean,
+    highlightedSlot?: number | null
+  ) => void;
+  getOrderBoardSlipWorldPose: (
+    slotIndex: number,
+    outPos: THREE.Vector3,
+    outQuat: THREE.Quaternion
+  ) => boolean;
   starsPoints: THREE.Points;
   sunGroup: THREE.Group;
   moonGroup: THREE.Group;
@@ -193,6 +210,8 @@ export interface WorldRefs {
   ambientLights: THREE.PointLight[];
   treeColliders: AabbCollider[];
   chimneySmokeOrigin: THREE.Vector3;
+  syncCampfireLocations: (indices: ReadonlyArray<number>) => Array<{ x: number; y: number; z: number }>;
+  updateCampfiresAnimation: (dt: number, elapsed: number, nightFactor: number) => void;
   dispose: () => void;
 }
 
@@ -486,28 +505,31 @@ export function buildWorld(mats: Ps1MaterialSet): WorldRefs {
   centerLampGroup.add(cabinLight);
   ambientLights.push(cabinLight);
 
-  // Interior Prop A: Mural de Pedidos (mounted on back wall between Cauldron and Oil Barrel)
+  // Interior Prop A: Mural de Pedidos 3D Dinâmico (mounted on back wall between Cauldron and Oil Barrel)
   const boardCanvas = document.createElement('canvas');
-  boardCanvas.width = 64;
-  boardCanvas.height = 48;
+  boardCanvas.width = 96;
+  boardCanvas.height = 68;
   const bCtx = boardCanvas.getContext('2d')!;
+  bCtx.imageSmoothingEnabled = false;
   bCtx.fillStyle = '#523826';
-  bCtx.fillRect(0, 0, 64, 48);
-  bCtx.strokeStyle = '#2e1d12';
-  bCtx.lineWidth = 3;
-  bCtx.strokeRect(1, 1, 62, 46);
-  // 3 pinned parchment order slips
-  for (let i = 0; i < 3; i++) {
-    const nx = 6 + i * 19;
-    bCtx.fillStyle = '#e0cfa9';
-    bCtx.fillRect(nx, 8, 15, 28);
-    bCtx.fillStyle = i === 1 ? '#b83c4c' : '#c97b2c';
-    bCtx.fillRect(nx + 6, 9, 3, 3);
-    bCtx.fillStyle = '#402c1f';
-    bCtx.fillRect(nx + 2, 16, 11, 2);
-    bCtx.fillRect(nx + 2, 21, 9, 2);
-    bCtx.fillRect(nx + 2, 26, 10, 2);
+  bCtx.fillRect(0, 0, 96, 68);
+  // Plank grain lines
+  bCtx.fillStyle = '#432d1e';
+  for (let py = 12; py < 64; py += 14) {
+    bCtx.fillRect(4, py, 88, 2);
   }
+  bCtx.fillStyle = '#63452f';
+  for (let py = 7; py < 64; py += 14) {
+    bCtx.fillRect(6, py, 84, 1);
+  }
+  // Dark wood border frame
+  bCtx.strokeStyle = '#2a1a10';
+  bCtx.lineWidth = 4;
+  bCtx.strokeRect(2, 2, 92, 64);
+  bCtx.strokeStyle = '#6f4c32';
+  bCtx.lineWidth = 1;
+  bCtx.strokeRect(5, 5, 86, 58);
+
   const boardTex = new THREE.CanvasTexture(boardCanvas);
   boardTex.minFilter = THREE.NearestFilter;
   boardTex.magFilter = THREE.NearestFilter;
@@ -518,32 +540,276 @@ export function buildWorld(mats: Ps1MaterialSet): WorldRefs {
   const boardGroup = new THREE.Group();
   boardGroup.position.set(0, 1.8, -3.2);
   const boardMesh = new THREE.Mesh(
-    trackGeo(new THREE.BoxGeometry(1.75, 1.25, 0.12)),
+    trackGeo(new THREE.BoxGeometry(1.88, 1.28, 0.1)),
     mats.makeMat({ map: boardTex }, { affineScale: 0.35 })
   );
+  boardMesh.userData.interactableId = 'order_board_frame';
   boardGroup.add(boardMesh);
-  const boardProxy = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(2.2, 1.7, 0.7)), hitProxyMat);
-  boardGroup.add(boardProxy);
-  tagInteractable(boardGroup, 'order_board');
+
+  // Subtle brass mounting nails on board corners
+  const nailGeo = trackGeo(new THREE.CylinderGeometry(0.022, 0.022, 0.02, 6));
+  for (const [nx, ny] of [
+    [-0.86, 0.56],
+    [0.86, 0.56],
+    [-0.86, -0.56],
+    [0.86, -0.56],
+  ] as const) {
+    const nail = new THREE.Mesh(nailGeo, mats.brassMat);
+    nail.rotation.x = Math.PI / 2;
+    nail.position.set(nx, ny, 0.056);
+    nail.userData.interactableId = 'order_board_frame';
+    boardGroup.add(nail);
+  }
+
+  interface OrderBoardSlipVisual {
+    slotIndex: number;
+    anchor: THREE.Group;
+    slipMesh: THREE.Mesh;
+    slipMat: THREE.MeshLambertMaterial;
+    outlineMesh: THREE.Mesh;
+    outlineMat: THREE.MeshLambertMaterial;
+    pinMesh: THREE.Mesh;
+    pinMat: THREE.MeshLambertMaterial;
+    collider: THREE.Mesh;
+    canvas: HTMLCanvasElement;
+    ctx: CanvasRenderingContext2D;
+    tex: THREE.CanvasTexture;
+    lastDrawKey: string;
+  }
+
+  const slipLayout: ReadonlyArray<{ x: number; y: number; rotZ: number }> = [
+    { x: -0.54, y: 0.01, rotZ: 0.028 },
+    { x: 0.0, y: 0.035, rotZ: -0.018 },
+    { x: 0.54, y: 0.005, rotZ: 0.022 },
+  ];
+  const slipGeo = trackGeo(new THREE.BoxGeometry(0.42, 0.62, 0.016));
+  const slipOutlineGeo = trackGeo(new THREE.BoxGeometry(0.46, 0.66, 0.008));
+  const slipPinGeo = trackGeo(new THREE.CylinderGeometry(0.032, 0.036, 0.026, 6));
+  const slipColliderGeo = trackGeo(new THREE.BoxGeometry(0.48, 0.7, 0.22));
+  const POTION_SWATCH_HEX: Record<PotionId, string> = {
+    elixir_orvalho: '#48d8a8',
+    tonico_nevoa: '#689cff',
+    essencia_cinzas: '#f27c38',
+  };
+
+  const drawOrderSlipTexture = (
+    ctx: CanvasRenderingContext2D,
+    order: DeliveryOrder,
+    isActiveContract: boolean,
+    isHighlighted: boolean
+  ) => {
+    const W = 64;
+    const H = 96;
+    ctx.imageSmoothingEnabled = false;
+    ctx.clearRect(0, 0, W, H);
+
+    // Outer ink/highlight border
+    ctx.fillStyle = isHighlighted ? '#ffe27a' : isActiveContract ? '#d99b2e' : '#3a2212';
+    ctx.fillRect(0, 0, W, H);
+    ctx.fillStyle = isActiveContract ? '#b87a1c' : '#9c7848';
+    ctx.fillRect(2, 2, W - 4, H - 4);
+
+    // Aged parchment body
+    ctx.fillStyle = '#ead7ae';
+    ctx.fillRect(4, 4, W - 8, H - 8);
+    // Subtle torn top & bottom rolled curl strips
+    ctx.fillStyle = '#cfa96e';
+    ctx.fillRect(5, 5, W - 10, 4);
+    ctx.fillRect(5, H - 9, W - 10, 4);
+    ctx.fillStyle = '#f3e5c3';
+    ctx.fillRect(7, 11, W - 14, H - 22);
+
+    // Top pin shadow
+    ctx.fillStyle = '#6c4f2b';
+    ctx.fillRect(29, 10, 6, 4);
+
+    // Order number badge
+    ctx.fillStyle = '#2d1a0d';
+    ctx.font = 'bold 9px monospace';
+    ctx.fillText(`#${order.orderNumber}`, 10, 22);
+
+    // Colored potion vial icon on top-right
+    const potColor = POTION_SWATCH_HEX[order.potionId] ?? '#48d8a8';
+    ctx.fillStyle = '#2d1a0d';
+    ctx.fillRect(42, 14, 10, 11);
+    ctx.fillStyle = '#a89a86';
+    ctx.fillRect(45, 13, 4, 2);
+    ctx.fillStyle = potColor;
+    ctx.fillRect(44, 17, 6, 6);
+    ctx.fillStyle = '#ffffff';
+    ctx.fillRect(45, 18, 2, 2);
+
+    // Divider line
+    ctx.fillStyle = '#6e4b28';
+    ctx.fillRect(10, 29, W - 20, 2);
+
+    // Handwritten ink script lines (town + recipient + potion + coins)
+    ctx.fillStyle = '#3b2414';
+    ctx.fillRect(10, 36, 36, 3);
+    ctx.fillRect(10, 42, 28, 2);
+    ctx.fillRect(10, 49, 42, 3);
+    ctx.fillRect(10, 55, 32, 2);
+    ctx.fillRect(10, 63, 38, 3);
+    ctx.fillRect(10, 69, 24, 2);
+
+    // Wax seal or active contract ribbon stamp at bottom
+    if (isActiveContract) {
+      ctx.fillStyle = '#c47b14';
+      ctx.fillRect(9, 75, W - 18, 11);
+      ctx.fillStyle = '#fff5cf';
+      ctx.font = 'bold 8px monospace';
+      ctx.fillText('ATIVO', 18, 83);
+    } else {
+      ctx.fillStyle = '#9e2620';
+      ctx.fillRect(42, 74, 10, 10);
+      ctx.fillStyle = '#cf3f36';
+      ctx.fillRect(44, 76, 6, 6);
+    }
+  };
+
+  const orderBoardSlips: OrderBoardSlipVisual[] = slipLayout.map((cfg, slotIndex) => {
+    const anchor = new THREE.Group();
+    anchor.position.set(cfg.x, cfg.y, 0.072);
+    anchor.rotation.z = cfg.rotZ;
+    anchor.visible = false;
+    boardGroup.add(anchor);
+
+    const outlineMat = mats.makeMat({
+      color: 0xffe27a,
+      emissive: 0xffc83d,
+      emissiveIntensity: 1.05,
+    });
+    const outlineMesh = new THREE.Mesh(slipOutlineGeo, outlineMat);
+    outlineMesh.position.set(0, 0, -0.005);
+    outlineMesh.visible = false;
+    anchor.add(outlineMesh);
+
+    const slipCanvas = document.createElement('canvas');
+    slipCanvas.width = 64;
+    slipCanvas.height = 96;
+    const slipCtx = slipCanvas.getContext('2d')!;
+    const slipTex = new THREE.CanvasTexture(slipCanvas);
+    slipTex.minFilter = THREE.NearestFilter;
+    slipTex.magFilter = THREE.NearestFilter;
+    slipTex.generateMipmaps = false;
+    slipTex.colorSpace = THREE.SRGBColorSpace;
+    textures.push(slipTex);
+
+    const slipMat = mats.makeMat(
+      { map: slipTex, emissive: 0x000000, emissiveIntensity: 0 },
+      { affineScale: 0.3 }
+    );
+    const slipMesh = new THREE.Mesh(slipGeo, slipMat);
+    slipMesh.userData.interactableId = `order_board_slip_${slotIndex}`;
+    slipMesh.userData.orderBoardSlotIndex = slotIndex;
+    anchor.add(slipMesh);
+
+    const pinMat = mats.makeMat({
+      color: 0xb83c4c,
+      emissive: 0x3b0f14,
+      emissiveIntensity: 0.45,
+    });
+    const pinMesh = new THREE.Mesh(slipPinGeo, pinMat);
+    pinMesh.rotation.x = Math.PI / 2;
+    pinMesh.position.set(0, 0.255, 0.015);
+    pinMesh.userData.interactableId = `order_board_slip_${slotIndex}`;
+    pinMesh.userData.orderBoardSlotIndex = slotIndex;
+    anchor.add(pinMesh);
+
+    const collider = new THREE.Mesh(slipColliderGeo, hitProxyMat);
+    collider.position.set(0, 0, 0.04);
+    collider.userData.interactableId = `order_board_slip_${slotIndex}`;
+    collider.userData.orderBoardSlotIndex = slotIndex;
+    collider.visible = false;
+    anchor.add(collider);
+
+    return {
+      slotIndex,
+      anchor,
+      slipMesh,
+      slipMat,
+      outlineMesh,
+      outlineMat,
+      pinMesh,
+      pinMat,
+      collider,
+      canvas: slipCanvas,
+      ctx: slipCtx,
+      tex: slipTex,
+      lastDrawKey: '',
+    };
+  });
+
+  const syncOrderBoard = (
+    deliveries: ReadonlyArray<DeliveryOrder>,
+    activeContractOrderId: string | null,
+    isNight: boolean,
+    highlightedSlot: number | null = null
+  ) => {
+    const slots = getOrderBoardVisibleSlots(deliveries, isNight);
+    for (let i = 0; i < orderBoardSlips.length; i++) {
+      const slip = orderBoardSlips[i];
+      const order = slots[i] ?? null;
+      const visible = order !== null;
+      slip.anchor.visible = visible;
+      slip.collider.visible = visible;
+      if (!visible || !order) {
+        slip.outlineMesh.visible = false;
+        continue;
+      }
+
+      const isActive = order.id === activeContractOrderId;
+      const isHovered = highlightedSlot === i;
+      const cfg = slipLayout[i];
+      slip.anchor.position.set(
+        cfg.x,
+        cfg.y + (isHovered ? 0.012 : 0),
+        0.072 + (isHovered ? 0.025 : isActive ? 0.008 : 0)
+      );
+      slip.anchor.scale.setScalar(isHovered ? 1.07 : 1.0);
+
+      slip.outlineMesh.visible = isHovered || isActive;
+      slip.outlineMat.color.setHex(isHovered ? 0xffe27a : 0xd99b2e);
+      slip.outlineMat.emissive.setHex(isHovered ? 0xffc83d : 0x8c5a10);
+      slip.outlineMat.emissiveIntensity = isHovered ? 1.2 : 0.65;
+
+      slip.slipMat.emissive.setHex(isHovered ? 0x5c4212 : isActive ? 0x2e1f06 : 0x000000);
+      slip.slipMat.emissiveIntensity = isHovered ? 0.45 : isActive ? 0.22 : 0;
+
+      slip.pinMat.color.setHex(isActive ? 0xe8b238 : 0xb83c4c);
+      slip.pinMat.emissive.setHex(isActive ? 0x7a520a : 0x3b0f14);
+
+      const drawKey = `${order.id}|${order.orderNumber}|${order.potionId}|${isActive}|${isHovered}`;
+      if (slip.lastDrawKey !== drawKey) {
+        slip.lastDrawKey = drawKey;
+        drawOrderSlipTexture(slip.ctx, order, isActive, isHovered);
+        slip.tex.needsUpdate = true;
+      }
+    }
+  };
+
+  const getOrderBoardSlipWorldPose = (
+    slotIndex: number,
+    outPos: THREE.Vector3,
+    outQuat: THREE.Quaternion
+  ): boolean => {
+    const slip = orderBoardSlips[slotIndex];
+    if (!slip) return false;
+    boardGroup.updateWorldMatrix(true, true);
+    slip.slipMesh.getWorldPosition(outPos);
+    slip.slipMesh.getWorldQuaternion(outQuat);
+    return true;
+  };
+
   cabinGroup.add(boardGroup);
   interactableTargets.push(boardGroup);
-  interactables.push({
-    id: 'order_board',
-    kind: 'order_board',
-    label: 'Mural de Pedidos',
-    hint: '[E] Ler 3 Encomendas das Cidades',
-    x: 0,
-    y: baseY + 1.8,
-    z: -3.2,
-    radius: 3.4,
-  });
 
   // Shared potion & empty flask kit for cabin stations
   const potionKit = createPotionModelKit(mats.uniforms);
 
   // Interior Prop B: Mural de Receitas na Parede (pixelado rústico acima do caldeirão, com descoberta progressiva)
-  const posterW = 184;
-  const posterH = 204;
+  const posterW = 212;
+  const posterH = 222;
   const posterCanvas = document.createElement('canvas');
   posterCanvas.width = posterW;
   posterCanvas.height = posterH;
@@ -605,14 +871,27 @@ export function buildWorld(mats: Ps1MaterialSet): WorldRefs {
         pCtx.fillStyle = '#d3be93';
         pCtx.fillRect(12, ry - 1, posterW - 24, 1);
       }
-      drawMuralItemSprite(pCtx, INGREDIENT_SPRITES[row.ingA], 10, ry, row.ingADiscovered, 1);
-      drawPlus(29, ry + 5);
-      drawMuralItemSprite(pCtx, INGREDIENT_SPRITES[row.ingB], 38, ry, row.ingBDiscovered, 1);
-      drawArrow(57, ry + 5);
-      drawMuralItemSprite(pCtx, RECIPE_RESULT_SPRITES[row.id], 68, ry, row.recipeDiscovered, 1);
-      pCtx.fillStyle = row.recipeDiscovered ? '#2c190e' : '#5e4931';
-      pCtx.font = 'bold 8px monospace';
-      pCtx.fillText(row.label, 89, ry + 11);
+      if (row.ingC) {
+        drawMuralItemSprite(pCtx, INGREDIENT_SPRITES[row.ingA], 10, ry, row.ingADiscovered, 1);
+        drawPlus(27, ry + 5);
+        drawMuralItemSprite(pCtx, INGREDIENT_SPRITES[row.ingB], 34, ry, row.ingBDiscovered, 1);
+        drawPlus(51, ry + 5);
+        drawMuralItemSprite(pCtx, INGREDIENT_SPRITES[row.ingC], 58, ry, row.ingCDiscovered, 1);
+        drawArrow(75, ry + 5);
+        drawMuralItemSprite(pCtx, RECIPE_RESULT_SPRITES[row.id], 85, ry, row.recipeDiscovered, 1);
+        pCtx.fillStyle = row.recipeDiscovered ? '#2c190e' : '#5e4931';
+        pCtx.font = 'bold 8px monospace';
+        pCtx.fillText(row.label, 104, ry + 11);
+      } else {
+        drawMuralItemSprite(pCtx, INGREDIENT_SPRITES[row.ingA], 10, ry, row.ingADiscovered, 1);
+        drawPlus(29, ry + 5);
+        drawMuralItemSprite(pCtx, INGREDIENT_SPRITES[row.ingB], 38, ry, row.ingBDiscovered, 1);
+        drawArrow(57, ry + 5);
+        drawMuralItemSprite(pCtx, RECIPE_RESULT_SPRITES[row.id], 68, ry, row.recipeDiscovered, 1);
+        pCtx.fillStyle = row.recipeDiscovered ? '#2c190e' : '#5e4931';
+        pCtx.font = 'bold 8px monospace';
+        pCtx.fillText(row.label, 89, ry + 11);
+      }
     });
 
     posterTex.needsUpdate = true;
@@ -622,10 +901,10 @@ export function buildWorld(mats: Ps1MaterialSet): WorldRefs {
   updateRecipePoster(new Set<IngredientId>(), new Set<RecipeId>());
 
   const posterMesh = new THREE.Mesh(
-    trackGeo(new THREE.BoxGeometry(1.76, 1.95, 0.06)),
+    trackGeo(new THREE.BoxGeometry(1.94, 2.1, 0.06)),
     mats.makeMat({ map: posterTex }, { affineScale: 0.35 })
   );
-  posterMesh.position.set(-2.2, 2.22, -3.26);
+  posterMesh.position.set(-2.18, 2.22, -3.26);
   cabinGroup.add(posterMesh);
 
   // Interior Prop B2: Caldeirão 3D (Alchemy Cauldron Workbench + Splash/Steam Particles)
@@ -1866,6 +2145,9 @@ export function buildWorld(mats: Ps1MaterialSet): WorldRefs {
     for (const b of NARROW_BRIDGES) {
       if (Math.hypot(tx - b.x, tz - b.z) < 15.0) return false;
     }
+    for (const spot of FOREST_CAMPFIRE_SPOTS) {
+      if (Math.hypot(tx - spot.x, tz - spot.z) < 4.2) return false;
+    }
     return true;
   };
 
@@ -2361,6 +2643,229 @@ export function buildWorld(mats: Ps1MaterialSet): WorldRefs {
   };
   interactables.push(droppedParcelInteractable);
 
+  // 11C. Rare Relocatable Forest Campfires (3 active scattered across West/East/North clearings)
+  interface CampfireRig {
+    id: string;
+    group: THREE.Group;
+    interactable: InteractableInfo;
+    light: THREE.PointLight;
+    emberMat: THREE.MeshLambertMaterial;
+    outerFlame: THREE.Mesh;
+    midFlame: THREE.Mesh;
+    coreFlame: THREE.Mesh;
+    sparkGeo: THREE.BufferGeometry;
+    sparkPositions: Float32Array;
+    sparkPhases: Float32Array;
+    phase: number;
+  }
+
+  const campfireRigs: CampfireRig[] = [];
+  const stoneGeo = trackGeo(new THREE.DodecahedronGeometry(0.24, 0));
+  const ashBedGeo = trackGeo(new THREE.CylinderGeometry(0.68, 0.75, 0.08, 8));
+  const emberBedGeo = trackGeo(new THREE.DodecahedronGeometry(0.32, 0));
+  const logGeo = trackGeo(new THREE.CylinderGeometry(0.08, 0.105, 1.08, 6));
+  const flameOuterGeo = trackGeo(new THREE.ConeGeometry(0.32, 0.88, 5));
+  flameOuterGeo.translate(0, 0.44, 0);
+  const flameMidGeo = trackGeo(new THREE.ConeGeometry(0.21, 0.66, 5));
+  flameMidGeo.translate(0, 0.33, 0);
+  const flameCoreGeo = trackGeo(new THREE.ConeGeometry(0.11, 0.42, 4));
+  flameCoreGeo.translate(0, 0.21, 0);
+  const campfireHitGeo = trackGeo(new THREE.CylinderGeometry(1.15, 1.15, 1.9, 8));
+
+  const ashMat = trackMat(
+    mats.makeMat({ color: 0x221b18, emissive: 0x160a04, emissiveIntensity: 0.35 })
+  );
+  const flameOuterMat = trackMat(
+    new THREE.MeshBasicMaterial({ color: 0xff6718, fog: false })
+  );
+  const flameMidMat = trackMat(
+    new THREE.MeshBasicMaterial({ color: 0xffb62e, fog: false })
+  );
+  const flameCoreMat = trackMat(
+    new THREE.MeshBasicMaterial({ color: 0xfff4ad, fog: false })
+  );
+  const sparkMat = trackMat(
+    new THREE.PointsMaterial({
+      color: 0xffb84d,
+      size: 0.11,
+      sizeAttenuation: true,
+      transparent: true,
+      opacity: 0.92,
+      fog: false,
+      depthWrite: false,
+    })
+  );
+
+  const SPARK_COUNT = 14;
+  for (let i = 0; i < CAMPFIRE_COUNT; i++) {
+    const id = `forest_campfire_${i}`;
+    const cfGroup = new THREE.Group();
+
+    const ashBed = new THREE.Mesh(ashBedGeo, ashMat);
+    ashBed.position.y = 0.04;
+    cfGroup.add(ashBed);
+
+    // 8 low-poly cobble stones around the hearth pit
+    for (let s = 0; s < 8; s++) {
+      const ang = (s / 8) * Math.PI * 2 + (s % 2) * 0.12;
+      const stone = new THREE.Mesh(stoneGeo, mats.stoneMat);
+      stone.position.set(Math.cos(ang) * 0.78, 0.11, Math.sin(ang) * 0.78);
+      stone.rotation.set(s * 0.7, ang, s * 0.4);
+      stone.scale.set(1.15, 0.68, 0.95);
+      cfGroup.add(stone);
+    }
+
+    const emberMat = trackMat(
+      mats.makeMat({
+        color: 0xff4b12,
+        emissive: 0xff5a14,
+        emissiveIntensity: 1.35,
+      })
+    );
+    const emberBed = new THREE.Mesh(emberBedGeo, emberMat);
+    emberBed.position.y = 0.11;
+    emberBed.scale.set(1.25, 0.34, 1.25);
+    cfGroup.add(emberBed);
+
+    // 4 crossed firewood logs forming a teepee/cradle
+    for (let l = 0; l < 4; l++) {
+      const ang = (l / 4) * Math.PI * 2 + 0.35;
+      const log = new THREE.Mesh(logGeo, mats.barkMat);
+      log.position.set(Math.cos(ang) * 0.22, 0.22, Math.sin(ang) * 0.22);
+      log.rotation.order = 'YXZ';
+      log.rotation.y = ang;
+      log.rotation.x = 1.05;
+      cfGroup.add(log);
+    }
+
+    const outerFlame = new THREE.Mesh(flameOuterGeo, flameOuterMat);
+    outerFlame.position.y = 0.16;
+    const midFlame = new THREE.Mesh(flameMidGeo, flameMidMat);
+    midFlame.position.y = 0.2;
+    midFlame.rotation.y = 0.55;
+    const coreFlame = new THREE.Mesh(flameCoreGeo, flameCoreMat);
+    coreFlame.position.y = 0.22;
+    coreFlame.rotation.y = 1.1;
+    cfGroup.add(outerFlame, midFlame, coreFlame);
+
+    const sparkPositions = new Float32Array(SPARK_COUNT * 3);
+    const sparkPhases = new Float32Array(SPARK_COUNT);
+    for (let p = 0; p < SPARK_COUNT; p++) {
+      sparkPhases[p] = (p / SPARK_COUNT) + rand() * 0.15;
+    }
+    const sparkGeo = trackGeo(new THREE.BufferGeometry());
+    sparkGeo.setAttribute('position', new THREE.BufferAttribute(sparkPositions, 3));
+    const sparks = new THREE.Points(sparkGeo, sparkMat);
+    sparks.frustumCulled = false;
+    cfGroup.add(sparks);
+
+    const fireLight = new THREE.PointLight(0xff8e3c, 3.2, 18.0, 1.35);
+    fireLight.position.set(0, 0.95, 0);
+    cfGroup.add(fireLight);
+    ambientLights.push(fireLight);
+
+    const cfProxy = new THREE.Mesh(campfireHitGeo, hitProxyMat);
+    cfProxy.position.y = 0.85;
+    cfGroup.add(cfProxy);
+
+    tagInteractable(cfGroup, id);
+    root.add(cfGroup);
+    interactableTargets.push(cfGroup);
+
+    const cfInfo: InteractableInfo = {
+      id,
+      kind: 'campfire',
+      label: 'Fogueira da Floresta',
+      hint: '[E] Aquecer as Mãos (Imunidade ao Frio)',
+      x: 0,
+      y: 0,
+      z: 0,
+      radius: 4.5,
+    };
+    interactables.push(cfInfo);
+
+    campfireRigs.push({
+      id,
+      group: cfGroup,
+      interactable: cfInfo,
+      light: fireLight,
+      emberMat,
+      outerFlame,
+      midFlame,
+      coreFlame,
+      sparkGeo,
+      sparkPositions,
+      sparkPhases,
+      phase: i * 2.17 + 0.5,
+    });
+  }
+
+  const syncCampfireLocations = (
+    indices: ReadonlyArray<number>
+  ): Array<{ x: number; y: number; z: number }> => {
+    const resolved = normalizeCampfireIndices(indices);
+    const positions: Array<{ x: number; y: number; z: number }> = [];
+    for (let i = 0; i < campfireRigs.length; i++) {
+      const rig = campfireRigs[i];
+      const spot = FOREST_CAMPFIRE_SPOTS[resolved[i] % FOREST_CAMPFIRE_SPOTS.length];
+      const gy = groundHeightAt(spot.x, spot.z);
+      rig.group.position.set(spot.x, gy, spot.z);
+      rig.group.rotation.y = spot.yaw;
+      rig.interactable.x = spot.x;
+      rig.interactable.y = gy + 0.65;
+      rig.interactable.z = spot.z;
+      positions.push({ x: spot.x, y: gy, z: spot.z });
+    }
+    return positions;
+  };
+  syncCampfireLocations([0, 6, 12]);
+
+  const updateCampfiresAnimation = (_dt: number, elapsed: number, nightFactor: number) => {
+    for (const rig of campfireRigs) {
+      const t = elapsed + rig.phase;
+      const flickerA = Math.sin(t * 11.4) * 0.5 + Math.sin(t * 19.7) * 0.5;
+      const flickerB = Math.cos(t * 14.2) * 0.5 + Math.sin(t * 23.1) * 0.5;
+
+      rig.outerFlame.scale.set(
+        0.92 + flickerA * 0.14,
+        0.88 + flickerB * 0.22,
+        0.92 - flickerA * 0.12
+      );
+      rig.outerFlame.rotation.y = t * 1.1;
+      rig.outerFlame.rotation.z = flickerA * 0.12;
+
+      rig.midFlame.scale.set(
+        0.94 - flickerB * 0.12,
+        0.9 + flickerA * 0.24,
+        0.94 + flickerB * 0.12
+      );
+      rig.midFlame.rotation.y = -t * 1.45;
+      rig.midFlame.rotation.x = flickerB * 0.11;
+
+      rig.coreFlame.scale.set(
+        0.96 + flickerA * 0.1,
+        0.92 + flickerB * 0.2,
+        0.96 + flickerA * 0.1
+      );
+
+      rig.emberMat.emissiveIntensity = 1.2 + nightFactor * 0.45 + flickerA * 0.22;
+      rig.light.intensity = 2.6 + nightFactor * 1.65 + flickerA * 0.55;
+      rig.light.position.x = flickerB * 0.04;
+      rig.light.position.z = flickerA * 0.04;
+
+      for (let p = 0; p < SPARK_COUNT; p++) {
+        const age = (elapsed * 0.58 + rig.sparkPhases[p]) % 1;
+        const angle = rig.sparkPhases[p] * Math.PI * 2 + elapsed * 1.8 + p;
+        const sway = (0.14 + age * 0.34) * Math.sin(angle);
+        const swayZ = (0.14 + age * 0.34) * Math.cos(angle);
+        rig.sparkPositions[p * 3] = sway;
+        rig.sparkPositions[p * 3 + 1] = 0.28 + age * 1.85;
+        rig.sparkPositions[p * 3 + 2] = swayZ;
+      }
+      rig.sparkGeo.attributes.position.needsUpdate = true;
+    }
+  };
+
   // 12. Night sky stars
   const starCount = 260;
   const starPositions = new Float32Array(starCount * 3);
@@ -2701,6 +3206,8 @@ export function buildWorld(mats: Ps1MaterialSet): WorldRefs {
     oilLevelMesh,
     syncPotionShelf,
     getNearestFreeShelfSlotForHit,
+    syncOrderBoard,
+    getOrderBoardSlipWorldPose,
     starsPoints,
     sunGroup,
     moonGroup,
@@ -2717,6 +3224,8 @@ export function buildWorld(mats: Ps1MaterialSet): WorldRefs {
     ambientLights,
     treeColliders,
     chimneySmokeOrigin: new THREE.Vector3(CABIN_CENTER.x - 2.3, baseY + 6.2, CABIN_CENTER.z - 2.1),
+    syncCampfireLocations,
+    updateCampfiresAnimation,
     dispose: () => {
       potionKit.dispose();
       geometries.forEach((g) => g.dispose());

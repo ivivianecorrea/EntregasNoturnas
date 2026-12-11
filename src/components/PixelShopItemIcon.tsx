@@ -21,6 +21,7 @@ export type ShopSpriteId =
   | 'fairy_sweets'
   | 'sprint_tonic'
   | 'hot_tea'
+  | 'warm_elixir'
   | 'wing_tuning'
   | 'sealed_crate'
   | 'bark_coin';
@@ -370,6 +371,35 @@ const SHOP_SPRITES: Record<ShopSpriteId, SpriteSpec> = {
       '...KMMMMMMK.....',
       '....KKKKKK......',
       '................',
+      '................',
+    ],
+  },
+  warm_elixir: {
+    palette: {
+      K: '#210d06',
+      C: '#8c5a2b',
+      G: '#ffe4cc',
+      D: '#bf3415',
+      O: '#ff7729',
+      Y: '#ffd147',
+      W: '#fff4d6',
+    },
+    rows: [
+      '................',
+      '......KKKK......',
+      '......KCCK......',
+      '.....KKCCKK.....',
+      '.....KGGGGK.....',
+      '......KGGK......',
+      '....KKGGGGKK....',
+      '...KGGWWWWGGK...',
+      '..KGDYYYYYYDGK..',
+      '..KGDYYWWYYDGK..',
+      '..KDDYYYYYYDDK..',
+      '..KDOOOOOOOODK..',
+      '..KDDDDDDDDDDK..',
+      '...KKDDDDDDKK...',
+      '....KKKKKKKK....',
       '................',
     ],
   },

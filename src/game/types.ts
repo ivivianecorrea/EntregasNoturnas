@@ -95,7 +95,8 @@ export type RecipeId =
   | 'oleo_cinzas'
   | 'cura_campestre'
   | 'frasco_suspiro'
-  | 'tonico_agilidade';
+  | 'tonico_agilidade'
+  | 'elixir_termico';
 
 export type OrderTag = 'frasco frágil' | 'entrega urgente' | 'receita pura' | 'selo noturno';
 
@@ -147,6 +148,7 @@ export interface SpecialConsumables {
   fairySweets: number; // Doces para distrair Fadas-Gralha [T]
   sprintTonics: number; // Tônico de Corrida [K]
   hotTeas: number; // Chá Quente [H]
+  warmElixirs: number; // Elixir Térmico [J]
 }
 
 export interface AabbCollider {
@@ -188,7 +190,8 @@ export type InteractableKind =
   | 'window_curtain'
   | 'cabin_door'
   | 'study_desk'
-  | 'photo_gallery';
+  | 'photo_gallery'
+  | 'campfire';
 
 export interface InteractableInfo {
   id: string;
@@ -264,6 +267,7 @@ export interface HudSnapshot {
   outcome: GameOutcome;
   activeStation: ActiveStationModal;
   activeBedId: string | null;
+  activeOrderBoardOrderId: string | null;
   activeDialogue: ActiveDialogue | null;
   activeOverlay: ActiveOverlayScreen;
   day: number;
@@ -300,6 +304,8 @@ export interface HudSnapshot {
   hasCold: boolean;
   pendingCold: boolean;
   rainExposure: number;
+  coldImmunityTimer: number;
+  nearCampfire: boolean;
   sneezeAnimActive: boolean;
   sneezeAnimId: number;
   gardenBeds: GardenBedStatus[];

@@ -410,6 +410,7 @@ export function createInitialConsumables(): SpecialConsumables {
     fairySweets: 0,
     sprintTonics: 0,
     hotTeas: 0,
+    warmElixirs: 0,
   };
 }
 

@@ -12,6 +12,7 @@ import {
   createOrdersPreservingActiveContract,
   evaluateCauldronMix,
   findFirstEmptyShelfSlot,
+  getOrderBoardVisibleSlots,
   getPackedBoxLabel,
   HEAL_ANIM_DURATION,
   INGREDIENT_NAMES,
@@ -51,6 +52,12 @@ import {
 } from './bestiary';
 import { syncTownRecipientsForDay } from './townBuilder';
 import { scareFaunaOnSneeze, updateForestFaunaAnimations } from './faunaBuilder';
+import {
+  CAMPFIRE_COUNT,
+  CAMPFIRE_INTERACT_IMMUNITY_DURATION,
+  pickCampfireIndicesForNight,
+  stepCampfireProximityWarmth,
+} from './campfires';
 import {
   advanceGardenBedNight,
   createInitialGardenBeds,
@@ -149,6 +156,7 @@ import {
   resolveActiveControlMode,
 } from './inputMode';
 import type {
+  AabbCollider,
   ActiveControlMode,
   ActiveDialogue,
   ActiveOverlayScreen,
@@ -177,6 +185,7 @@ import type {
 } from './types';
 import type { AudioCategory } from './audio';
 import {
+  computeBackpackSlotLayout,
   createBackpack3DRig,
   getBackpackBaseSampleOffsets,
   resolveBackpackSurfaceY,
@@ -241,6 +250,7 @@ const POLAROID_DEVELOP_ANIM_DURATION = 2.4;
 const BESTIARY_COVER_OPEN_DURATION = 0.34;
 const BESTIARY_COVER_CLOSE_DURATION = 0.28;
 const BESTIARY_PAGE_FLIP_DURATION = 0.24;
+const WARM_ELIXIR_DURATION = 120;
 
 export function computeRaincoatReminderMessage(input: {
   rainIntensity: number;
@@ -364,9 +374,17 @@ export class VesperaEngine {
   private wakeCutsceneToastOverride: string | null = null;
 
   private cabinDoorCollider = createCabinDoorCollider();
+  private campfireColliders: AabbCollider[] = Array.from({ length: CAMPFIRE_COUNT }, () => ({
+    minX: 0,
+    maxX: 0,
+    minZ: 0,
+    maxZ: 0,
+    maxY: 1.5,
+  }));
   private colliders = [
     ...createStaticColliders(),
     ...this.world.treeColliders,
+    ...this.campfireColliders,
     this.cabinDoorCollider,
   ];
   private mode: GameMode = 'title';
@@ -375,6 +393,22 @@ export class VesperaEngine {
   private wakeCutsceneHud: WakeCutsceneHudState = createInactiveWakeCutsceneHud();
   private activeStation: ActiveStationModal = 'none';
   private activeBedId: string | null = null;
+  private activeOrderBoardOrderId: string | null = null;
+  private activeOrderBoardSlotIndex: number | null = null;
+  private highlightedOrderBoardSlot: number | null = null;
+  private activeOrderBoardTarget: { slotIndex: number; orderId: string | null } | null = null;
+  private orderBoardFocusPhase: 'idle' | 'zooming_in' | 'reading' | 'zooming_out' = 'idle';
+  private orderBoardZoomProgress = 0;
+  private readonly orderBoardBaseCamPos = new THREE.Vector3();
+  private readonly orderBoardBaseCamQuat = new THREE.Quaternion();
+  private readonly orderBoardTargetCamPos = new THREE.Vector3();
+  private readonly orderBoardTargetCamQuat = new THREE.Quaternion();
+  private readonly _slipWorldPos = new THREE.Vector3();
+  private readonly _slipWorldQuat = new THREE.Quaternion();
+  private readonly _slipNormal = new THREE.Vector3();
+  private readonly _slipLookMat = new THREE.Matrix4();
+  private readonly _camUp = new THREE.Vector3(0, 1, 0);
+  private lastSyncedBoardNight: boolean | null = null;
   private activeDialogue: ActiveDialogue | null = null;
   private activeOverlay: ActiveOverlayScreen = 'none';
   private day = 1;
@@ -385,7 +419,7 @@ export class VesperaEngine {
   private maxStamina = 100;
   private lanternOil = 100;
   private maxLanternOil = 100;
-  private lanternMode: LanternMode = 'strong';
+  private lanternMode: LanternMode = 'off';
   private oilFlasks = 2;
   private emberAnnounced = false;
   private potionsCarried = 1;
@@ -396,6 +430,12 @@ export class VesperaEngine {
   private upgrades = createInitialUpgrades();
   private consumables = createInitialConsumables();
   private sprintBoostTimer = 0;
+  private coldImmunityTimer = 0;
+  private activeCampfireIndices: number[] = pickCampfireIndicesForNight();
+  private campfirePositions: Array<{ x: number; y: number; z: number }> = [];
+  private nearCampfireWarmth = false;
+  private campfireToastCooldown = 0;
+  private prevNightPeriodForCampfires = false;
   private healAnimTimer = 0;
   private healAnimId = 0;
   private ingredients = createEmptyIngredients();
@@ -454,6 +494,8 @@ export class VesperaEngine {
   private backpackRestPos = new THREE.Vector3();
   private backpackYaw = 0;
   private backpackHoveredEntry: BackpackItemEntry | null = null;
+  private backpackEntries: BackpackItemEntry[] = [];
+  private backpackSelectionMode: 'pointer' | 'keyboard' = 'pointer';
   private backpackEmpty = true;
   private backpackMouseNdc = new THREE.Vector2(0, 0);
   private cauldronIngredients: IngredientId[] = [];
@@ -559,6 +601,7 @@ export class VesperaEngine {
   private useSweetJustPressed = false;
   private useSprintTonicJustPressed = false;
   private useHotTeaJustPressed = false;
+  private useWarmElixirJustPressed = false;
   private isPointerLocked = false;
   private isDraggingLook = false;
   private pendingYawDelta = 0;
@@ -833,6 +876,12 @@ export class VesperaEngine {
       this.audio.stopJumpscareScreamCry();
       this.activeStation = 'none';
       this.activeBedId = null;
+      this.activeOrderBoardOrderId = null;
+      this.activeOrderBoardSlotIndex = null;
+      this.highlightedOrderBoardSlot = null;
+      this.activeOrderBoardTarget = null;
+      this.orderBoardFocusPhase = 'idle';
+      this.orderBoardZoomProgress = 0;
       this.activeDialogue = null;
       this.activeOverlay = 'none';
       this.closePolaroidViewfinder(false);
@@ -857,6 +906,7 @@ export class VesperaEngine {
     this.upgrades = createInitialUpgrades();
     this.consumables = createInitialConsumables();
     this.sprintBoostTimer = 0;
+    this.coldImmunityTimer = 0;
     this.world.shortcutMarkersGroup.visible = false;
     this.ingredients = createEmptyIngredients();
     this.seeds = createEmptySeeds();
@@ -1095,6 +1145,12 @@ export class VesperaEngine {
     this.outcome = 'none';
     this.activeStation = 'none';
     this.activeBedId = null;
+    this.activeOrderBoardOrderId = null;
+    this.activeOrderBoardSlotIndex = null;
+    this.highlightedOrderBoardSlot = null;
+    this.activeOrderBoardTarget = null;
+    this.orderBoardFocusPhase = 'idle';
+    this.orderBoardZoomProgress = 0;
     this.activeDialogue = null;
     this.activeOverlay = 'none';
     this.snapCloseBackpack3D();
@@ -1104,6 +1160,8 @@ export class VesperaEngine {
     this.stamina = this.maxStamina;
     this.body.staminaExhausted = false;
     this.sprintBoostTimer = 0;
+    this.coldImmunityTimer = 0;
+    this.pendingThunder = [];
     this.healAnimTimer = 0;
     this.wateringAnimTimer = 0;
     this.maxLanternOil = getMaxLanternOilForUpgrade(this.upgrades);
@@ -1111,7 +1169,7 @@ export class VesperaEngine {
     this.maxIngredients = getMaxIngredientStockForUpgrade(this.upgrades);
     this.maxOilFlasks = getMaxOilFlasksForUpgrade(this.upgrades);
     this.lanternOil = this.maxLanternOil;
-    this.lanternMode = 'strong';
+    this.lanternMode = 'off';
     this.emberAnnounced = false;
     this.oilFlasks = Math.min(this.maxOilFlasks, Math.max(2, this.oilFlasks));
     this.potionsCarried = Math.min(this.maxPotions, Math.max(1, this.potionsCarried));
@@ -1168,6 +1226,7 @@ export class VesperaEngine {
       this.activeContractOrderId = null;
       this.deliveries = createOrdersForDay(this.day, this.completedDeliveriesCount + 1);
     }
+    this.syncOrderBoardVisual();
     this.world.shortcutMarkersGroup.visible = this.upgrades.mapShortcutsUnlocked;
     this.syncActiveParcelVisual();
     this.weatherState = createInitialWeatherState();
@@ -1266,19 +1325,116 @@ export class VesperaEngine {
       this.world.dragonflyRestPos.y,
       this.world.dragonflyRestPos.z
     );
+    this.relocateCampfiresForNight();
+    this.prevNightPeriodForCampfires = isNightPeriod(this.hourFloat);
+  }
+
+  private syncCampfireWorldPositions() {
+    this.campfirePositions = this.world.syncCampfireLocations(this.activeCampfireIndices);
+    for (let i = 0; i < this.campfireColliders.length; i++) {
+      const pos = this.campfirePositions[i];
+      const col = this.campfireColliders[i];
+      if (!pos || !col) continue;
+      col.minX = pos.x - 0.85;
+      col.maxX = pos.x + 0.85;
+      col.minZ = pos.z - 0.85;
+      col.maxZ = pos.z + 0.85;
+      col.maxY = pos.y + 1.35;
+    }
+  }
+
+  private relocateCampfiresForNight() {
+    this.activeCampfireIndices = pickCampfireIndicesForNight(this.activeCampfireIndices);
+    this.nearCampfireWarmth = false;
+    this.syncCampfireWorldPositions();
+  }
+
+  private getVisibleOrderForBoardSlot(slotIndex: number): DeliveryOrder | null {
+    const slots = getOrderBoardVisibleSlots(this.deliveries, isNightPeriod(this.hourFloat));
+    return slots[slotIndex] ?? null;
+  }
+
+  private syncOrderBoardVisual() {
+    const isNight = isNightPeriod(this.hourFloat);
+    this.lastSyncedBoardNight = isNight;
+    this.world.syncOrderBoard(
+      this.deliveries,
+      this.activeContractOrderId,
+      isNight,
+      this.highlightedOrderBoardSlot
+    );
+  }
+
+  private openOrderBoardSlip(slotIndex: number) {
+    if (
+      this.mode !== 'playing' ||
+      this.body.isMounted ||
+      this.wakeCutscene.active ||
+      this.backpackPhase !== 'closed' ||
+      this.activeStation !== 'none' ||
+      this.orderBoardFocusPhase !== 'idle' ||
+      this.activeDialogue !== null ||
+      this.activeOverlay !== 'none'
+    ) {
+      return;
+    }
+    const order = this.getVisibleOrderForBoardSlot(slotIndex);
+    if (!order) return;
+
+    this.orderBoardBaseCamPos.copy(this.camera.position);
+    this.orderBoardBaseCamQuat.copy(this.camera.quaternion);
+
+    if (
+      !this.world.getOrderBoardSlipWorldPose(slotIndex, this._slipWorldPos, this._slipWorldQuat)
+    ) {
+      return;
+    }
+    this._slipNormal.set(0, 0, 1).applyQuaternion(this._slipWorldQuat).normalize();
+    const aspect = Math.max(0.5, this.camera.aspect || 1.77);
+    const zoomDist = aspect < 1.0 ? 0.92 : 0.72;
+    this.orderBoardTargetCamPos
+      .copy(this._slipWorldPos)
+      .addScaledVector(this._slipNormal, zoomDist);
+    this._slipLookMat.lookAt(this.orderBoardTargetCamPos, this._slipWorldPos, this._camUp);
+    this.orderBoardTargetCamQuat.setFromRotationMatrix(this._slipLookMat);
+
+    this.keysHeld.clear();
+    this.isDraggingLook = false;
+    this.pendingYawDelta = 0;
+    this.pendingPitchDelta = 0;
+    this.activePrompt = null;
+    this.highlightedOrderBoardSlot = null;
+    this.activeOrderBoardTarget = null;
+    this.syncOrderBoardVisual();
+    if (document.pointerLockElement === this.renderer.domElement) {
+      document.exitPointerLock?.();
+    }
+
+    this.activeStation = 'order_board';
+    this.activeOrderBoardOrderId = order.id;
+    this.activeOrderBoardSlotIndex = slotIndex;
+    this.orderBoardFocusPhase = 'zooming_in';
+    this.orderBoardZoomProgress = 0;
+    this.audio.playParchmentScroll(true, false);
+    this.emitHud();
   }
 
   public closeStationModal() {
     const wasOrderBoard = this.activeStation === 'order_board';
-    const hadBoardScrolls =
-      wasOrderBoard &&
-      isNightPeriod(this.hourFloat) &&
-      this.deliveries.some((d) => !d.delivered);
     this.activeStation = 'none';
     this.activeBedId = null;
     this.keysHeld.clear();
-    if (hadBoardScrolls) {
-      this.audio.playParchmentScroll(false, true);
+    if (wasOrderBoard) {
+      this.audio.playParchmentScroll(false, false);
+      if (this.orderBoardZoomProgress > 0.001) {
+        this.orderBoardFocusPhase = 'zooming_out';
+      } else {
+        this.orderBoardFocusPhase = 'idle';
+        this.activeOrderBoardOrderId = null;
+        this.activeOrderBoardSlotIndex = null;
+      }
+      this.emitHud();
+      return;
     }
     this.emitHud();
   }
@@ -1363,15 +1519,15 @@ export class VesperaEngine {
   private computeBackpackRestPlacement() {
     const baseYaw = this.body.yaw;
     const candidateOffsets: Array<{ dist: number; yawOff: number }> = [
-      { dist: 0.86, yawOff: 0 },
-      { dist: 0.68, yawOff: 0 },
-      { dist: 0.84, yawOff: 0.45 },
-      { dist: 0.84, yawOff: -0.45 },
-      { dist: 0.62, yawOff: 0.65 },
-      { dist: 0.62, yawOff: -0.65 },
+      { dist: 0.96, yawOff: 0 },
+      { dist: 0.78, yawOff: 0 },
+      { dist: 0.94, yawOff: 0.42 },
+      { dist: 0.94, yawOff: -0.42 },
+      { dist: 0.72, yawOff: 0.65 },
+      { dist: 0.72, yawOff: -0.65 },
     ];
-    let chosenX = this.body.x - Math.sin(baseYaw) * 0.72;
-    let chosenZ = this.body.z - Math.cos(baseYaw) * 0.72;
+    let chosenX = this.body.x - Math.sin(baseYaw) * 0.84;
+    let chosenZ = this.body.z - Math.cos(baseYaw) * 0.84;
     let chosenYaw = baseYaw;
     for (const c of candidateOffsets) {
       const yaw = baseYaw + c.yawOff;
@@ -1412,7 +1568,12 @@ export class VesperaEngine {
       hasRaincoat: this.hasRaincoat,
       wearingRaincoat: this.wearingRaincoat,
     });
+    this.backpackEntries = entries;
     this.backpackEmpty = entries.length === 0;
+    if (this.backpackHoveredEntry) {
+      this.backpackHoveredEntry =
+        entries.find((e) => e.key === this.backpackHoveredEntry?.key) ?? null;
+    }
   }
 
   public toggleBackpack3D() {
@@ -1466,6 +1627,7 @@ export class VesperaEngine {
     }
     this.syncBackpackContents();
     this.backpackHoveredEntry = null;
+    this.backpackSelectionMode = 'pointer';
     this.backpackPhase = 'opening';
     this.renderer.domElement.style.cursor = 'default';
     this.audio.playBackpackOpen();
@@ -1506,6 +1668,50 @@ export class VesperaEngine {
     if (nextEntry?.key !== this.backpackHoveredEntry?.key) {
       this.backpackHoveredEntry = nextEntry;
       this.renderer.domElement.style.cursor = nextEntry ? 'pointer' : 'default';
+      if (nextEntry) {
+        this.audio.playBackpackHover();
+      }
+      this.emitHud();
+    }
+  }
+
+  private moveBackpackKeyboardSelection(dx: number, dz: number, stepLinear = 0) {
+    if (this.backpackPhase !== 'open' || this.backpackEntries.length === 0) return;
+    const total = this.backpackEntries.length;
+    const layout = computeBackpackSlotLayout(total);
+    this.backpackSelectionMode = 'keyboard';
+
+    const currentIdx = this.backpackHoveredEntry
+      ? this.backpackEntries.findIndex((e) => e.key === this.backpackHoveredEntry?.key)
+      : -1;
+
+    let nextIdx = 0;
+    if (currentIdx === -1) {
+      nextIdx = stepLinear < 0 ? total - 1 : 0;
+    } else if (stepLinear !== 0) {
+      nextIdx = (currentIdx + stepLinear + total) % total;
+    } else if (dx !== 0) {
+      nextIdx = (currentIdx + dx + total) % total;
+    } else if (dz !== 0) {
+      const cur = layout[currentIdx];
+      const maxRow = layout[layout.length - 1]?.row ?? 0;
+      const targetRow = (cur.row + dz + (maxRow + 1)) % (maxRow + 1);
+      let bestIdx = currentIdx;
+      let bestDist = Number.POSITIVE_INFINITY;
+      for (const c of layout) {
+        if (c.row !== targetRow) continue;
+        const dist = Math.abs(c.x - cur.x);
+        if (dist < bestDist) {
+          bestDist = dist;
+          bestIdx = c.index;
+        }
+      }
+      nextIdx = bestIdx;
+    }
+
+    const nextEntry = this.backpackEntries[nextIdx] ?? null;
+    if (nextEntry?.key !== this.backpackHoveredEntry?.key) {
+      this.backpackHoveredEntry = nextEntry;
       if (nextEntry) {
         this.audio.playBackpackHover();
       }
@@ -1898,6 +2104,7 @@ export class VesperaEngine {
       this.leftHandItem = 'none';
     }
     this.syncActiveParcelVisual();
+    this.syncOrderBoardVisual();
     this.audio.playDelivery();
 
     const remaining = this.deliveries.filter((d) => !d.delivered).length;
@@ -1974,6 +2181,7 @@ export class VesperaEngine {
       this.audio.playInteract();
     }
     this.showToast(res.message);
+    this.syncOrderBoardVisual();
     this.notifyProgressChanged(false);
     this.emitHud();
     return { ok: res.ok, message: res.message };
@@ -2002,6 +2210,7 @@ export class VesperaEngine {
     }
     this.syncActiveParcelVisual();
     this.syncEquippedPotion();
+    this.syncOrderBoardVisual();
     this.audio.playInteract();
     this.showToast(res.message);
     this.notifyProgressChanged(false);
@@ -2039,18 +2248,16 @@ export class VesperaEngine {
     const bed = this.gardenBeds.find((b) => b.id === this.activeBedId);
     if (!bed) return;
     if (this.seeds[seedId] <= 0) {
-      this.showToast(`Sem mudas de ${INGREDIENT_NAMES[seedId]}. Colete plantas silvestres na floresta!`);
       return;
     }
     const res = plantSeedInBed(bed, seedId);
     if (!res.ok) {
-      this.showToast(res.message);
       return;
     }
     this.seeds[seedId] -= 1;
     this.syncAllGardenVisuals();
     this.audio.playInteract();
-    this.showToast(res.message);
+    this.emitHud();
     this.closeStationModal();
   }
 
@@ -2122,6 +2329,30 @@ export class VesperaEngine {
     this.body.staminaExhausted = false;
     this.audio.playPotionConsume('sprint');
     this.showToast('Tônico de Corrida ativado: velocidade e vigor máximos por 20s!');
+    this.emitHud();
+  }
+
+  public useWarmElixir() {
+    if (this.mode !== 'playing') return;
+    if (this.consumables.warmElixirs <= 0) {
+      this.audio.playHurt();
+      this.showToast(
+        'Sem Elixir Térmico (misture Óleo Luminoso + Folha de Cinza + Flor-de-Orvalho no Caldeirão).'
+      );
+      return;
+    }
+    this.consumables = {
+      ...this.consumables,
+      warmElixirs: this.consumables.warmElixirs - 1,
+    };
+    this.coldImmunityTimer = WARM_ELIXIR_DURATION;
+    if (!this.coldState.pendingCold) {
+      this.coldState.exposure = Math.max(0, this.coldState.exposure - 40);
+    }
+    this.persistColdState();
+    this.audio.playPotionConsume('tea');
+    this.showToast('Elixir Térmico bebido! Imunidade temporária ao frio na floresta por 2 min.');
+    this.notifyProgressChanged(false);
     this.emitHud();
   }
 
@@ -2378,6 +2609,12 @@ export class VesperaEngine {
       if (res.sprintTonicGain) {
         this.consumables.sprintTonics += res.sprintTonicGain;
       }
+      if (res.warmElixirGain) {
+        this.consumables.warmElixirs = Math.min(
+          4,
+          this.consumables.warmElixirs + res.warmElixirGain
+        );
+      }
       if (res.soundFlaskGain) {
         this.consumables.soundFlasks += res.soundFlaskGain;
       }
@@ -2412,6 +2649,12 @@ export class VesperaEngine {
       }
       if (res.sprintTonicGain) {
         this.consumables.sprintTonics += res.sprintTonicGain;
+      }
+      if (res.warmElixirGain) {
+        this.consumables.warmElixirs = Math.min(
+          4,
+          this.consumables.warmElixirs + res.warmElixirGain
+        );
       }
       this.showToast(`${res.title} engarrafado! (${res.description})`);
     }
@@ -2728,6 +2971,7 @@ export class VesperaEngine {
       }
     });
     this.syncActiveParcelVisual();
+    this.syncOrderBoardVisual();
     this.captureDayStartSnapshot();
 
     if (options?.enterGame) {
@@ -3762,6 +4006,30 @@ export class VesperaEngine {
         e.preventDefault();
         this.snapCloseBackpack3D();
         this.toggleBestiaryInHand(true);
+      } else if (this.backpackPhase === 'open') {
+        if (code === 'ArrowLeft' || code === 'KeyA') {
+          e.preventDefault();
+          this.moveBackpackKeyboardSelection(-1, 0);
+        } else if (code === 'ArrowRight' || code === 'KeyD') {
+          e.preventDefault();
+          this.moveBackpackKeyboardSelection(1, 0);
+        } else if (code === 'ArrowUp' || code === 'KeyW') {
+          e.preventDefault();
+          this.moveBackpackKeyboardSelection(0, -1);
+        } else if (code === 'ArrowDown' || code === 'KeyS') {
+          e.preventDefault();
+          this.moveBackpackKeyboardSelection(0, 1);
+        } else if (code === 'Tab') {
+          e.preventDefault();
+          this.moveBackpackKeyboardSelection(0, 0, e.shiftKey ? -1 : 1);
+        } else if ((code === 'Enter' || code === 'Space' || code === 'KeyE') && !e.repeat) {
+          e.preventDefault();
+          if (this.backpackHoveredEntry) {
+            this.handleBackpackClickSelection();
+          } else {
+            this.moveBackpackKeyboardSelection(0, 0, 1);
+          }
+        }
       }
       return;
     }
@@ -3855,6 +4123,7 @@ export class VesperaEngine {
       if (code === 'Equal' || code === 'NumpadAdd') this.adjustPolaroidZoom(1);
       if (code === 'Minus' || code === 'NumpadSubtract') this.adjustPolaroidZoom(-1);
       if (code === 'KeyH') this.useHotTeaJustPressed = true;
+      if (code === 'KeyJ') this.useWarmElixirJustPressed = true;
       if (code === 'KeyV' && this.hasRaincoat && this.wearingRaincoat) this.unequipRaincoat();
       if (code === 'Digit2') this.toggleOverlay('list');
       if (code === 'Digit3') this.toggleOverlay('map');
@@ -3921,6 +4190,7 @@ export class VesperaEngine {
     if (!touch) return;
 
     if (this.backpackPhase !== 'closed') {
+      this.backpackSelectionMode = 'pointer';
       this.activeLookTouchId = touch.identifier;
       this.lookTouchStartX = touch.clientX;
       this.lookTouchStartY = touch.clientY;
@@ -4047,6 +4317,7 @@ export class VesperaEngine {
       return;
     if (this.backpackPhase !== 'closed') {
       if (e.button === 0 && this.backpackPhase === 'open') {
+        this.backpackSelectionMode = 'pointer';
         this.updateBackpackNdcFromClient(e.clientX, e.clientY);
         this.updateBackpackHover();
         this.handleBackpackClickSelection();
@@ -4087,6 +4358,13 @@ export class VesperaEngine {
       this.toggleLanternMode();
       return;
     }
+    if (e.button === 0 && !this.isPointerLocked && this.tryDirectOrderBoardClick(e.clientX, e.clientY)) {
+      return;
+    }
+    if (e.button === 0 && this.activeOrderBoardTarget?.orderId) {
+      this.openOrderBoardSlip(this.activeOrderBoardTarget.slotIndex);
+      return;
+    }
     if (
       e.button === 0 &&
       (this.activeInteractable?.kind === 'lamp_cord' ||
@@ -4125,6 +4403,7 @@ export class VesperaEngine {
     )
       return;
     if (this.backpackPhase !== 'closed') {
+      this.backpackSelectionMode = 'pointer';
       this.updateBackpackNdcFromClient(e.clientX, e.clientY);
       if (this.backpackPhase === 'open') {
         this.updateBackpackHover();
@@ -4515,6 +4794,12 @@ export class VesperaEngine {
     const baseBrewY = this.cauldronIngredients.length === 0 ? 1.44 : 1.54;
     this.world.cauldronBrew.position.y = baseBrewY + Math.sin(this.elapsed * 3.0) * 0.015;
     this.world.updateCauldronParticles(dt, cauldronEval.state, cauldronEval.brewHex);
+    const atmoForCampfires = computeAtmosphere(this.hourFloat);
+    this.world.updateCampfiresAnimation(
+      dt,
+      this.elapsed,
+      Math.min(1, Math.max(0, atmoForCampfires.starAlpha))
+    );
     if (this.packingSealedFlashTimer > 0) {
       this.packingSealedFlashTimer = Math.max(0, this.packingSealedFlashTimer - dt);
       if (this.packingSealedFlashTimer === 0) {
@@ -4627,6 +4912,7 @@ export class VesperaEngine {
     this.useSweetJustPressed = false;
     this.useSprintTonicJustPressed = false;
     this.useHotTeaJustPressed = false;
+    this.useWarmElixirJustPressed = false;
     this.pendingYawDelta = 0;
     this.pendingPitchDelta = 0;
     this.resetTouchInputs();
@@ -4777,6 +5063,102 @@ export class VesperaEngine {
       }
       return;
     }
+    if (this.activeStation === 'order_board' || this.orderBoardFocusPhase !== 'idle') {
+      this.audio.silenceDragonflyFlightAudio();
+      this.body.vx = 0;
+      this.body.vz = 0;
+      this.jumpJustPressed = false;
+      this.interactJustPressed = false;
+      this.pendingYawDelta = 0;
+      this.pendingPitchDelta = 0;
+      this.activePrompt = null;
+
+      if (this.orderBoardFocusPhase === 'zooming_in') {
+        this.orderBoardZoomProgress = Math.min(1, this.orderBoardZoomProgress + dt / 0.28);
+        if (this.orderBoardZoomProgress >= 1) {
+          this.orderBoardFocusPhase = 'reading';
+        }
+      } else if (this.orderBoardFocusPhase === 'zooming_out') {
+        this.orderBoardZoomProgress = Math.max(0, this.orderBoardZoomProgress - dt / 0.28);
+        if (this.orderBoardZoomProgress <= 0) {
+          this.orderBoardFocusPhase = 'idle';
+          this.activeOrderBoardOrderId = null;
+          this.activeOrderBoardSlotIndex = null;
+          this.camera.position.copy(this.orderBoardBaseCamPos);
+          this.camera.quaternion.copy(this.orderBoardBaseCamQuat);
+          this.camera.updateMatrixWorld();
+          this.emitHud();
+          return;
+        }
+      }
+
+      const zoomT = THREE.MathUtils.smoothstep(this.orderBoardZoomProgress, 0, 1);
+      this.camera.position.lerpVectors(
+        this.orderBoardBaseCamPos,
+        this.orderBoardTargetCamPos,
+        zoomT
+      );
+      this.camera.quaternion.slerpQuaternions(
+        this.orderBoardBaseCamQuat,
+        this.orderBoardTargetCamQuat,
+        zoomT
+      );
+      this.camera.updateMatrixWorld();
+
+      const sinCamY = Math.sin(this.body.yaw);
+      const cosCamY = Math.cos(this.body.yaw);
+      const atmoBoard = computeAtmosphere(this.hourFloat);
+      const lightProfileBoard = getLanternLightProfile(
+        this.lanternMode,
+        this.lanternOil,
+        atmoBoard.lanternWarmth,
+        true,
+        getLanternDrainMultiplier(this.upgrades),
+        this.upgrades.lanternLevel
+      );
+      const flickerBoard = 0.92 + Math.sin(this.elapsed * 14) * 0.08;
+      this.playerLanternLight.position.set(
+        this.camera.position.x - sinCamY * 0.35 + cosCamY * 0.22,
+        Math.max(this.body.y + 0.42, this.camera.position.y - 0.55),
+        this.camera.position.z - cosCamY * 0.35 - sinCamY * 0.22
+      );
+      this.playerLanternLight.distance = lightProfileBoard.radius;
+      this.playerLanternLight.intensity = lightProfileBoard.intensity * flickerBoard;
+      this.playerLanternLight.color.setHex(
+        lightProfileBoard.effectiveState === 'ember' ? 0xff5a22 : 0xff9a3d
+      );
+      this.viewmodel.uniforms.uLanternColor.value.copy(this.playerLanternLight.color);
+      this.viewmodel.uniforms.uLanternIntensity.value =
+        lightProfileBoard.effectiveState === 'off'
+          ? 0.08
+          : Math.min(2.2, lightProfileBoard.intensity * 0.45) * flickerBoard;
+      this.viewmodel.update(
+        this.elapsed,
+        this.body.walkDistance,
+        0,
+        false,
+        this.settings.headBobEnabled,
+        false,
+        null,
+        false,
+        null,
+        false,
+        0,
+        this.settings.ps1JitterEnabled,
+        this.wearingRaincoat,
+        0,
+        0
+      );
+      if (this.toastTimer > 0) {
+        this.toastTimer -= dt;
+        if (this.toastTimer <= 0) {
+          this.toastMessage = null;
+          this.emitHud();
+        }
+      }
+      return;
+    }
+
     if (
       this.activeStation !== 'none' ||
       this.activeDialogue !== null ||
@@ -4830,21 +5212,27 @@ export class VesperaEngine {
 
       const p = this.backpackAnimProgress;
       const crouchT = THREE.MathUtils.smoothstep(p, 0, 0.85);
-      const targetCrouchEyeY = Math.max(this.body.y + 0.88, this.backpackRestPos.y + 0.68);
+      const aspect = Math.max(0.45, this.camera.aspect || 1.77);
+      const narrowFactor = aspect < 1.05 ? THREE.MathUtils.clamp(1.05 / aspect, 1.0, 1.52) : 1.0;
+      const targetCrouchEyeY = Math.max(
+        this.body.y + 1.06 + (narrowFactor - 1) * 0.34,
+        this.backpackRestPos.y + 0.92 + (narrowFactor - 1) * 0.34
+      );
       const cameraY = THREE.MathUtils.lerp(
         this.body.y + PLAYER_EYE_HEIGHT,
         targetCrouchEyeY,
         crouchT
       );
-      const leanFwd = crouchT * 0.06;
+      const stepBack = crouchT * (narrowFactor - 1) * 0.32;
+      const leanFwd = crouchT * 0.04 - stepBack;
       const horizDist = Math.max(
-        0.35,
+        0.42,
         Math.hypot(this.backpackRestPos.x - this.body.x, this.backpackRestPos.z - this.body.z) - leanFwd
       );
       const targetPitch = THREE.MathUtils.clamp(
-        Math.atan2(this.backpackRestPos.y + 0.18 - targetCrouchEyeY, horizDist) + 0.06,
-        -0.84,
-        -0.18
+        Math.atan2(this.backpackRestPos.y + 0.16 - targetCrouchEyeY, horizDist) + 0.03,
+        -0.96,
+        -0.24
       );
       const curPitch = THREE.MathUtils.lerp(this.backpackBasePitch, targetPitch, crouchT);
       const sinY = Math.sin(this.body.yaw);
@@ -4866,7 +5254,7 @@ export class VesperaEngine {
         this.elapsed
       );
 
-      if (this.backpackPhase === 'open') {
+      if (this.backpackPhase === 'open' && this.backpackSelectionMode === 'pointer') {
         this.updateBackpackHover();
       }
 
@@ -5081,6 +5469,14 @@ export class VesperaEngine {
         this.notifyProgressChanged(true);
       }
     }
+    const curNightPeriod = isNightPeriod(this.hourFloat);
+    if (this.lastSyncedBoardNight !== curNightPeriod) {
+      this.syncOrderBoardVisual();
+    }
+    if (!this.prevNightPeriodForCampfires && curNightPeriod) {
+      this.relocateCampfiresForNight();
+    }
+    this.prevNightPeriodForCampfires = curNightPeriod;
 
     let yawDelta = this.pendingYawDelta;
     this.pendingYawDelta = 0;
@@ -5115,6 +5511,8 @@ export class VesperaEngine {
     const ascend = Math.max(-1, Math.min(1, kbAscend + touchAscend));
 
     this.sprintBoostTimer = Math.max(0, this.sprintBoostTimer - dt);
+    this.coldImmunityTimer = Math.max(0, this.coldImmunityTimer - dt);
+    this.campfireToastCooldown = Math.max(0, this.campfireToastCooldown - dt);
     this.takeoffGraceTimer = Math.max(0, this.takeoffGraceTimer - dt);
     this.fragileBreakCooldown = Math.max(0, this.fragileBreakCooldown - dt);
     this.ceilingToastCooldown = Math.max(0, this.ceilingToastCooldown - dt);
@@ -5149,7 +5547,9 @@ export class VesperaEngine {
         dragonflyMaxAltitude: flightMods.maxAltitude,
         walkSpeedMult:
           rainExposurePre.walkSpeedMult * (this.coldState.hasCold ? COLD_WALK_SPEED_MULT : 1),
-        staminaRegenMult: this.coldState.hasCold ? COLD_STAMINA_REGEN_MULT : 1,
+        staminaRegenMult:
+          (this.coldState.hasCold ? COLD_STAMINA_REGEN_MULT : 1) *
+          (this.nearCampfireWarmth ? 1.35 : 1),
       },
       dt,
       this.colliders,
@@ -5226,12 +5626,47 @@ export class VesperaEngine {
       (targetSoaked - this.soakedIntensity) * (1 - Math.exp(-(targetSoaked > 0 ? 4.5 : 2.8) * dt));
     if (this.soakedIntensity < 0.01) this.soakedIntensity = 0;
 
+    let nearestCampfirePos: { x: number; y: number; z: number } | null = null;
+    let nearestCampfireDist = Infinity;
+    let nearestCampfireAudioDist = Infinity;
+    for (const pos of this.campfirePositions) {
+      const horiz = Math.hypot(this.body.x - pos.x, this.body.z - pos.z);
+      const vert = Math.abs(this.body.y - pos.y);
+      const dist3d = Math.hypot(horiz, vert);
+      if (dist3d < nearestCampfireAudioDist) {
+        nearestCampfireAudioDist = dist3d;
+        nearestCampfirePos = pos;
+      }
+      if (vert <= 4.2 && horiz < nearestCampfireDist) {
+        nearestCampfireDist = horiz;
+      }
+    }
+    this.audio.updateCampfireAudio(dt, nearestCampfirePos, nearestCampfireAudioDist, inCabin);
+
+    const wasNearCampfire = this.nearCampfireWarmth;
+    const campfireWarmth = stepCampfireProximityWarmth({
+      distToNearest: inCabin ? Infinity : nearestCampfireDist,
+      currentImmunity: this.coldImmunityTimer,
+      coldState: this.coldState,
+      soakedIntensity: this.soakedIntensity,
+      dt,
+    });
+    this.nearCampfireWarmth = campfireWarmth.inWarmthZone;
+    this.coldImmunityTimer = campfireWarmth.nextImmunity;
+    this.soakedIntensity = campfireWarmth.nextSoaked;
+    if (campfireWarmth.inWarmthZone && !wasNearCampfire && this.campfireToastCooldown <= 0) {
+      this.campfireToastCooldown = 10;
+      this.audio.playCampfireWarmthBoost();
+      this.showToast('Fogueira da floresta: o calor aquece você e restaura a imunidade ao frio!');
+    }
+
     const coldStep = stepRainColdExposure(
       this.coldState,
       {
         rainIntensity: this.weatherState.rainIntensity,
         isInsideCabin: inCabin,
         wearingRaincoat: this.wearingRaincoat,
+        coldImmune: this.coldImmunityTimer > 0,
       },
       dt
     );
@@ -5309,6 +5744,11 @@ export class VesperaEngine {
     if (this.useHotTeaJustPressed) {
       this.useHotTeaJustPressed = false;
       this.useHotTea();
+    }
+
+    if (this.useWarmElixirJustPressed) {
+      this.useWarmElixirJustPressed = false;
+      this.useWarmElixir();
     }
 
     if (this.healAnimTimer > 0) {
@@ -5530,7 +5970,7 @@ export class VesperaEngine {
     const raincoatCheck = computeRaincoatReminderMessage({
       rainIntensity: this.weatherState.rainIntensity,
       inCabin: !outdoors,
-      wearingRaincoat: this.wearingRaincoat,
+      wearingRaincoat: this.wearingRaincoat || this.coldImmunityTimer > 0,
       hasRaincoat: this.hasRaincoat,
       isTouchControl: this.getActiveControlMode() === 'touch',
       cooldownRemaining: this.raincoatReminderCooldown,
@@ -6427,12 +6867,30 @@ export class VesperaEngine {
     const hits = this.raycaster.intersectObjects(this.world.interactableTargets, true);
 
     this.activeShelfTarget = null;
+    this.activeOrderBoardTarget = null;
     let nextHighlightedSlot: number | null = null;
+    let nextHighlightedBoardSlot: number | null = null;
     let best: InteractableInfo | null = null;
 
     for (const hit of hits) {
       const id = hit.object.userData.interactableId as string | undefined;
       if (!id) continue;
+
+      if (id.startsWith('order_board_slip_') || id === 'order_board_frame') {
+        if (hit.distance > 3.8 || this.body.isMounted) continue;
+        const slotIdx = hit.object.userData.orderBoardSlotIndex as number | undefined;
+        if (id.startsWith('order_board_slip_') && slotIdx !== undefined) {
+          const order = this.getVisibleOrderForBoardSlot(slotIdx);
+          if (order) {
+            nextHighlightedBoardSlot = slotIdx;
+            this.activeOrderBoardTarget = { slotIndex: slotIdx, orderId: order.id };
+            break;
+          }
+          continue;
+        }
+        this.activeOrderBoardTarget = { slotIndex: -1, orderId: null };
+        break;
+      }
 
       if (id.startsWith('potion_shelf_slot_') || id === 'potion_shelf_frame') {
         if (hit.distance > 3.6 || this.body.isMounted) continue;
@@ -6492,6 +6950,39 @@ export class VesperaEngine {
     if (nextHighlightedSlot !== this.highlightedShelfSlot) {
       this.highlightedShelfSlot = nextHighlightedSlot;
       this.world.syncPotionShelf(this.shelfSlots, this.highlightedShelfSlot);
+    }
+
+    if (nextHighlightedBoardSlot !== this.highlightedOrderBoardSlot) {
+      this.highlightedOrderBoardSlot = nextHighlightedBoardSlot;
+      this.syncOrderBoardVisual();
+    }
+
+    if (this.activeOrderBoardTarget) {
+      this.activeInteractable = null;
+      if (this.activeOrderBoardTarget.orderId) {
+        const order = this.deliveries.find((d) => d.id === this.activeOrderBoardTarget!.orderId);
+        if (order) {
+          const isContract = order.id === this.activeContractOrderId;
+          this.activePrompt = {
+            label: `Pedido #${order.orderNumber} · ${order.townName}`,
+            hint: isContract ? '[E] Ler Contrato Ativo' : '[E] Ler Pergaminho',
+            available: true,
+          };
+          return;
+        }
+      }
+      const isNight = isNightPeriod(this.hourFloat);
+      const hasOpen = this.deliveries.some((d) => !d.delivered);
+      this.activePrompt = {
+        label: 'Mural de Pedidos',
+        hint: !isNight
+          ? 'Vazio durante o dia · Volte ao anoitecer'
+          : !hasOpen
+          ? 'Todos os pedidos da noite foram entregues'
+          : 'Aponte para uma folha pregada para ler',
+        available: false,
+      };
+      return;
     }
 
     if (this.activeShelfTarget) {
@@ -6673,19 +7164,6 @@ export class VesperaEngine {
             totalPinned > 0
               ? `${totalPinned} Polaroid(s) fixada(s) · [E] Ver Resumo`
               : '[E] Ver Mural (fotografe com [X])',
-          available: true,
-        };
-        return;
-      }
-      if (best.kind === 'order_board') {
-        const isNight = isNightPeriod(this.hourFloat);
-        this.activePrompt = {
-          label: best.label,
-          hint: isNight
-            ? '[E] Abrir Mural de Pedidos'
-            : this.activeContractOrderId
-            ? '[E] Ver Contrato Ativo (Entregas ao Anoitecer)'
-            : '[E] Conferir Mural (Pedidos ao Anoitecer)',
           available: true,
         };
         return;
@@ -6889,6 +7367,14 @@ export class VesperaEngine {
         };
         return;
       }
+      if (best.kind === 'campfire') {
+        this.activePrompt = {
+          label: 'Fogueira da Floresta',
+          hint: '[E] Aquecer as Mãos (Imunidade ao Frio 90s)',
+          available: true,
+        };
+        return;
+      }
       this.activePrompt = {
         label: best.label,
         hint: best.hint,
@@ -6956,6 +7442,7 @@ export class VesperaEngine {
     }
     if (item.kind === 'dragonfly' && this.body.isMounted) return true;
     if (item.kind === 'cabin_door' && this.body.isMounted) return true;
+    if (item.kind === 'campfire' && this.body.isMounted) return true;
     if (item.kind === 'study_desk' && this.hasBestiaryKit) return true;
     if (item.kind === 'dropped_parcel' && !this.droppedBoxTownId) return true;
     return false;
@@ -6985,6 +7472,36 @@ export class VesperaEngine {
     this.emitHud();
   }
 
+  private tryDirectOrderBoardClick(clientX: number, clientY: number): boolean {
+    if (this.body.isMounted || !this.isCameraInsideCabin()) return false;
+    const rect = this.renderer.domElement.getBoundingClientRect();
+    if (rect.width <= 0 || rect.height <= 0) return false;
+    this._tapNdc.set(
+      ((clientX - rect.left) / rect.width) * 2 - 1,
+      -((clientY - rect.top) / rect.height) * 2 + 1
+    );
+    this.raycaster.setFromCamera(this._tapNdc, this.camera);
+    this.raycaster.far = 3.9;
+    const hits = this.raycaster.intersectObjects(this.world.interactableTargets, true);
+    for (const hit of hits) {
+      const id = hit.object.userData.interactableId as string | undefined;
+      if (!id) continue;
+      if (id.startsWith('order_board_slip_') && hit.distance <= 3.8) {
+        const slotIdx = hit.object.userData.orderBoardSlotIndex as number | undefined;
+        if (slotIdx !== undefined && this.getVisibleOrderForBoardSlot(slotIdx)) {
+          this.openOrderBoardSlip(slotIdx);
+          return true;
+        }
+        continue;
+      }
+      if (id === 'order_board_frame' && hit.distance <= 3.8) {
+        return false;
+      }
+      break;
+    }
+    return false;
+  }
+
   private tryDirectTapOnCabinProp(clientX: number, clientY: number) {
     if (this.body.isMounted) return;
     const insideCabin = this.isCameraInsideCabin();
@@ -6995,7 +7512,7 @@ export class VesperaEngine {
       -((clientY - rect.top) / rect.height) * 2 + 1
     );
     this.raycaster.setFromCamera(this._tapNdc, this.camera);
-    this.raycaster.far = 3.2;
+    this.raycaster.far = 3.9;
     const hits = this.raycaster.intersectObjects(this.world.interactableTargets, true);
     for (const hit of hits) {
       const id = hit.object.userData.interactableId as string | undefined;
@@ -7005,6 +7522,17 @@ export class VesperaEngine {
         return;
       }
       if (!insideCabin) break;
+      if (id.startsWith('order_board_slip_') && hit.distance <= 3.8) {
+        const slotIdx = hit.object.userData.orderBoardSlotIndex as number | undefined;
+        if (slotIdx !== undefined && this.getVisibleOrderForBoardSlot(slotIdx)) {
+          this.openOrderBoardSlip(slotIdx);
+          return;
+        }
+        continue;
+      }
+      if (id === 'order_board_frame' && hit.distance <= 3.8) {
+        return;
+      }
       if (id === 'cabin_study_desk' && !this.hasBestiaryKit && hit.distance <= 3.1) {
         this.collectStudyKit();
         return;
@@ -7095,6 +7623,15 @@ export class VesperaEngine {
         return;
       }
       this.dismountDragonfly();
+      return;
+    }
+
+    if (this.activeOrderBoardTarget && !this.body.isMounted) {
+      if (this.activeOrderBoardTarget.orderId && this.activeOrderBoardTarget.slotIndex >= 0) {
+        this.openOrderBoardSlip(this.activeOrderBoardTarget.slotIndex);
+      } else {
+        this.audio.playTone(220, 0.05, 'triangle', 0.04);
+      }
       return;
     }
 
@@ -7198,6 +7735,25 @@ export class VesperaEngine {
         this.toggleCabinDoor();
         break;
       }
+      case 'campfire': {
+        this.coldImmunityTimer = Math.max(
+          this.coldImmunityTimer,
+          CAMPFIRE_INTERACT_IMMUNITY_DURATION
+        );
+        if (!this.coldState.pendingCold) {
+          this.coldState.exposure = 0;
+        }
+        this.soakedIntensity = 0;
+        this.stamina = Math.min(this.maxStamina, this.stamina + 24);
+        this.body.staminaExhausted = false;
+        this.persistColdState();
+        this.campfireToastCooldown = 8;
+        this.audio.playCampfireWarmthBoost();
+        this.showToast(
+          `Você se aqueceu na fogueira! Imunidade ao frio restaurada (${Math.ceil(this.coldImmunityTimer)}s).`
+        );
+        break;
+      }
       case 'wild_plant': {
         const wp = this.world.wildPlants.get(item.id);
         if (!wp || wp.harvested) return;
@@ -7267,7 +7823,6 @@ export class VesperaEngine {
             this.emitHud();
           } else {
             this.audio.playHurt();
-            this.showToast(res.message);
           }
         }
         break;
@@ -7311,7 +7866,6 @@ export class VesperaEngine {
         break;
       }
       case 'order_board': {
-        this.openStationModal('order_board');
         return;
       }
       case 'empty_flask_basket': {
@@ -7427,6 +7981,9 @@ export class VesperaEngine {
         this.body.staminaExhausted = false;
         if (transition.kind === 'to_night') {
           this.hourFloat = transition.nextHourFloat;
+          this.relocateCampfiresForNight();
+          this.prevNightPeriodForCampfires = true;
+          this.syncOrderBoardVisual();
           this.health = Math.min(this.maxHealth, this.health + 25);
           this.audio.playDelivery();
           this.showToast(
@@ -7562,6 +8119,7 @@ export class VesperaEngine {
       outcome: this.outcome,
       activeStation: this.activeStation,
       activeBedId: this.activeBedId,
+      activeOrderBoardOrderId: this.activeOrderBoardOrderId,
       activeDialogue: this.activeDialogue,
       activeOverlay: this.activeOverlay,
       day: this.day,
@@ -7598,6 +8156,8 @@ export class VesperaEngine {
       hasCold: this.coldState.hasCold,
       pendingCold: this.coldState.pendingCold,
       rainExposure: Math.round(this.coldState.exposure),
+      coldImmunityTimer: Math.ceil(this.coldImmunityTimer),
+      nearCampfire: this.nearCampfireWarmth,
       sneezeAnimActive: this.sneezeAnimTimer > 0,
       sneezeAnimId: this.sneezeAnimId,
       gardenBeds: this.gardenBeds.map((b) => ({ ...b })),

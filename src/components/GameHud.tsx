@@ -29,6 +29,7 @@ interface GameHudProps {
   onUseFairySweet: () => void;
   onUseSprintTonic: () => void;
   onUseHotTea: () => void;
+  onUseWarmElixir: () => void;
   onUnequipRaincoat: () => void;
   onTogglePolaroid: () => void;
   onShootPolaroid: () => void;
@@ -210,6 +211,7 @@ export const GameHud: React.FC<GameHudProps> = ({
   onUseFairySweet,
   onUseSprintTonic,
   onUseHotTea,
+  onUseWarmElixir,
   onUnequipRaincoat,
   onTogglePolaroid,
   onShootPolaroid,
@@ -687,6 +689,14 @@ export const GameHud: React.FC<GameHudProps> = ({
                 : ''}
             </div>
           )}
+          {(hud.nearCampfire || hud.coldImmunityTimer > 0) && (
+            <div className="text-sm font-bold leading-snug text-[#ffb86c]">
+              {hud.nearCampfire ? 'Aquecendo na Fogueira · ' : ''}
+              {hud.coldImmunityTimer > 0
+                ? `Imune ao Frio · ${Math.ceil(hud.coldImmunityTimer)}s`
+                : 'Calor reconfortante'}
+            </div>
+          )}
           {hud.hasCold ? (
             <div className="text-sm font-bold leading-snug text-[#bfe6ff]">
               Resfriado ·{' '}
@@ -698,7 +708,7 @@ export const GameHud: React.FC<GameHudProps> = ({
             <div className="text-sm font-bold leading-snug text-[#ffe885]">
               Friagem acumulada · Risco de resfriado amanhã
             </div>
-          ) : hud.rainExposure >= 35 && hud.rainIntensity >= 0.15 ? (
+          ) : hud.coldImmunityTimer <= 0 && hud.rainExposure >= 35 && hud.rainIntensity >= 0.15 ? (
             <div className="text-sm font-bold leading-snug text-[#d4ecff]">
               Frio da chuva: {hud.rainExposure}%
             </div>
@@ -760,17 +770,17 @@ export const GameHud: React.FC<GameHudProps> = ({
                   e.currentTarget.blur();
                   setTutorialCollapsed(false);
                 }}
-                className="font-pixel ps1-hud-text mt-1 cursor-pointer border-2 border-white bg-transparent px-3 py-1.5 text-base font-bold text-white shadow-[2px_2px_0px_#000000] hover:underline hover:decoration-2 hover:underline-offset-4 focus-visible:outline-none"
+                className="font-pixel ps1-hud-text mt-1 cursor-pointer border-2 border-white bg-transparent px-2.5 py-1 text-sm font-bold text-white shadow-[2px_2px_0px_#000000] hover:underline hover:decoration-2 hover:underline-offset-4 focus-visible:outline-none"
               >
-                [+] Tutorial 1ª Entrega ({tutorialStep.stepNumber}/{tutorialStep.totalSteps})
+                [+] Tutorial ({tutorialStep.stepNumber}/{tutorialStep.totalSteps})
               </button>
             ) : (
               <aside
                 aria-label="Tutorial da primeira entrega"
-                className="font-pixel ps1-hud-text mt-1.5 max-w-xs border-2 border-white bg-transparent p-4 text-left text-base text-white shadow-[2px_2px_0px_#000000] sm:max-w-sm"
+                className="font-pixel ps1-hud-text mt-1 max-w-[280px] border-2 border-white bg-transparent p-2.5 text-left text-white shadow-[2px_2px_0px_#000000] sm:max-w-[320px] sm:p-3"
               >
-                <div className="flex items-center justify-between gap-2 border-b border-white pb-2.5">
-                  <span className="text-base font-bold leading-normal text-white">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-xs font-bold leading-none text-white sm:text-sm">
                     Tutorial 1ª Entrega ({tutorialStep.stepNumber}/{tutorialStep.totalSteps})
                   </span>
                   <button
@@ -782,19 +792,30 @@ export const GameHud: React.FC<GameHudProps> = ({
                       e.currentTarget.blur();
                       setTutorialCollapsed(true);
                     }}
-                    className="ps1-hud-btn cursor-pointer px-1 text-base font-bold leading-none text-white"
+                    className="ps1-hud-btn cursor-pointer px-1 text-sm font-bold leading-none text-white"
                   >
                     [–]
                   </button>
                 </div>
-                <div className="mt-3 flex flex-col gap-3">
-                  <div className="text-base font-bold leading-relaxed text-white">
+                <div
+                  className="mt-1.5 h-1.5 w-full overflow-hidden border border-white/75"
+                  aria-hidden="true"
+                >
+                  <div
+                    className="h-full bg-[#4ade80] transition-[width] duration-300"
+                    style={{
+                      width: `${Math.round((tutorialStep.stepNumber / tutorialStep.totalSteps) * 100)}%`,
+                    }}
+                  />
+                </div>
+                <div className="mt-2 flex flex-col gap-1.5">
+                  <div className="text-sm font-bold leading-snug text-[#ffe885] sm:text-base">
                     {tutorialStep.heading}
                   </div>
-                  <p className="text-base font-normal leading-relaxed text-white">
+                  <p className="whitespace-pre-line text-xs font-normal leading-snug text-white sm:text-sm">
                     {adaptControlPromptText(tutorialStep.instruction, hud.activeControlMode)}
                   </p>
-                  <p className="text-base font-normal leading-relaxed text-white">
+                  <p className="whitespace-pre-line text-xs font-normal leading-snug text-white/95 sm:text-sm">
                     {adaptControlPromptText(tutorialStep.tip, hud.activeControlMode)}
                   </p>
                 </div>
@@ -970,7 +991,7 @@ export const GameHud: React.FC<GameHudProps> = ({
       {/* 3D BACKPACK HOVER TOOLTIP & CONTROLS HINT */}
       {hud.backpackOpen && hud.backpackHoveredItem && (
         <div
-          className="ps1-hud-text pointer-events-none fixed z-30 -translate-x-1/2 -translate-y-full whitespace-nowrap text-base font-bold"
+          className="font-pixel pointer-events-none fixed z-30 -translate-x-1/2 -translate-y-full whitespace-nowrap border-2 border-[#ffe885] bg-black/85 px-2.5 py-1 text-sm font-bold text-[#fff4b8] shadow-[2px_2px_0px_#000000] sm:text-base"
           style={{
             left: `${Math.round(hud.backpackHoveredItem.screenX)}px`,
             top: `${Math.round(hud.backpackHoveredItem.screenY)}px`,
@@ -982,14 +1003,14 @@ export const GameHud: React.FC<GameHudProps> = ({
       )}
 
       {hud.backpackOpen && (
-        <div className="ps1-hud-text pointer-events-none fixed bottom-24 left-1/2 z-20 -translate-x-1/2 whitespace-nowrap text-center text-sm font-bold">
+        <div className="ps1-hud-text pointer-events-none fixed bottom-24 left-1/2 z-20 max-w-[92vw] -translate-x-1/2 text-center text-xs font-bold sm:whitespace-nowrap sm:text-sm">
           {hud.backpackEmpty
             ? isTouch
               ? 'Mochila vazia · Toque em Mochila para fechar'
               : 'Mochila vazia · [1 / Esc] Fechar'
             : isTouch
-            ? 'Toque no item para usar ou equipar · Toque em Mochila para fechar'
-            : '[Clique] Usar / Equipar item · [1 / Esc] Fechar'}
+            ? 'Toque no item para usar ou equipar · Mochila para fechar'
+            : '[Setas / WASD] Navegar · [Clique / E] Selecionar · [1 / Esc] Fechar'}
         </div>
       )}
 
@@ -1059,9 +1080,18 @@ export const GameHud: React.FC<GameHudProps> = ({
 
         {/* Bottom-Right: Line 1 (Barra de Óleo) -> Line 2 ([R] Óleo (x/2)) */}
         <div className="pointer-events-auto flex flex-col items-end gap-1.5">
-          {hud.sprintBoostTimer > 0 && (
-            <div className="ps1-hud-text text-base font-bold">
-              Tônico Ativo {Math.ceil(hud.sprintBoostTimer)}s
+          {(hud.sprintBoostTimer > 0 || hud.coldImmunityTimer > 0) && (
+            <div className="flex flex-wrap items-center justify-end gap-3">
+              {hud.sprintBoostTimer > 0 && (
+                <div className="ps1-hud-text text-base font-bold">
+                  Tônico Ativo {Math.ceil(hud.sprintBoostTimer)}s
+                </div>
+              )}
+              {hud.coldImmunityTimer > 0 && (
+                <div className="ps1-hud-text text-base font-bold text-[#ffb86c]">
+                  Imune ao Frio {Math.ceil(hud.coldImmunityTimer)}s
+                </div>
+              )}
             </div>
           )}
 
@@ -1069,6 +1099,7 @@ export const GameHud: React.FC<GameHudProps> = ({
             hud.consumables.fairySweets > 0 ||
             hud.consumables.sprintTonics > 0 ||
             hud.consumables.hotTeas > 0 ||
+            hud.consumables.warmElixirs > 0 ||
             hud.hasWateringCan ||
             hud.hasBestiaryKit ||
             (hud.hasRaincoat && hud.wearingRaincoat) ||
@@ -1225,6 +1256,26 @@ export const GameHud: React.FC<GameHudProps> = ({
                   <PixelShopItemIcon id="hot_tea" size={16} />
                   <span>
                     {keyTag('[H]')}Chá ({hud.consumables.hotTeas})
+                  </span>
+                </button>
+              )}
+              {hud.consumables.warmElixirs > 0 && (
+                <button
+                  type="button"
+                  tabIndex={-1}
+                  onClick={(e) => {
+                    e.currentTarget.blur();
+                    onUseWarmElixir();
+                  }}
+                  className={`ps1-hud-btn inline-flex cursor-pointer items-center gap-1.5 whitespace-nowrap text-base font-bold ${
+                    hud.coldImmunityTimer > 0
+                      ? 'text-[#ffb86c] underline decoration-2 underline-offset-4'
+                      : ''
+                  } ${isTouch ? 'py-1' : ''}`}
+                >
+                  <PixelShopItemIcon id="warm_elixir" size={16} />
+                  <span>
+                    {keyTag('[J]')}Térmico ({hud.consumables.warmElixirs})
                   </span>
                 </button>
               )}

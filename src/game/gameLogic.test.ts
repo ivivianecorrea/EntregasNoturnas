@@ -18,6 +18,7 @@ import {
   formatDayDeliveriesHudLine,
   getDeliveryHudStatus,
   getFirstDeliveryTutorialStep,
+  getOrderBoardVisibleSlots,
   getPackedBoxLabel,
   getRecipePosterEntries,
   HEAL_ANIM_DURATION,
@@ -34,6 +35,15 @@ import {
   takePotionFromShelfSlot,
   TUTORIAL_COMPLETION_COIN_REWARD,
 } from './alchemy';
+import {
+  CAMPFIRE_COUNT,
+  CAMPFIRE_PROXIMITY_IMMUNITY_CAP,
+  CAMPFIRE_WARMTH_RADIUS,
+  FOREST_CAMPFIRE_SPOTS,
+  normalizeCampfireIndices,
+  pickCampfireIndicesForNight,
+  stepCampfireProximityWarmth,
+} from './campfires';
 import { RECIPE_RESULT_SPRITES } from './ingredientSprites';
 import type { IngredientId, RecipeId } from './types';
 import {
@@ -188,6 +198,7 @@ import {
   BACKPACK_BASE_HALF_WIDTH,
   BACKPACK_GROUND_CLEARANCE,
   buildBackpackInventoryEntries,
+  computeBackpackSlotLayout,
   getBackpackBaseSampleOffsets,
   resolveBackpackSurfaceY,
 } from './backpack3d';
@@ -2455,6 +2466,33 @@ test('backpack vertical placement uses exact downward raycast and highest footpr
   (slopedMesh.material as THREE.Material).dispose();
 });
 
+test('enlarged backpack grid spaces slots cleanly without hitbox overlap and steps back rows higher', () => {
+  assert.equal(computeBackpackSlotLayout(0).length, 0);
+
+  // Full 16-item inventory uses a crisp 4x4 tiered grid inside 0.76m x 0.52m cavity
+  const full = computeBackpackSlotLayout(16);
+  assert.equal(full.length, 16);
+  assert.equal(full[0].rows, 4);
+
+  // Adjacent slots in the same row have generous horizontal separation (>= 0.18m, wider than 0.145m hitbox)
+  const colGap = full[1].x - full[0].x;
+  assert.ok(colGap >= 0.18, `Expected horizontal slot gap >= 0.18m, got ${colGap}`);
+
+  // Adjacent rows have clear depth separation (>= 0.125m, deeper than 0.115m hitbox)
+  const rowGap = full[4].z - full[0].z;
+  assert.ok(rowGap >= 0.125, `Expected depth row gap >= 0.125m, got ${rowGap}`);
+
+  // Back rows step upward in Y relative to front rows so front items never occlude rear items
+  assert.ok(full[0].y > full[4].y && full[4].y > full[8].y && full[8].y > full[12].y);
+  assert.equal(full[12].y, 0);
+
+  // Every slot stays comfortably inside the 0.76m x 0.52m interior floor
+  for (const slot of full) {
+    assert.ok(Math.abs(slot.x) <= 0.31);
+    assert.ok(Math.abs(slot.z) <= 0.21);
+  }
+});
+
 test('footstep surface detection distinguishes cabin wood, pier/bridges, paved roads, and forest grass', () => {
   // Cabin interior & front porch
   assert.equal(detectFootstepSurface(0.2, -0.3), 'wood');
@@ -2597,14 +2635,14 @@ test('celestial Sun and Moon positions track 24h cycle accurately across day and
 });
 
 test('cauldron mural starts with all ? and black item silhouettes and unlocks progressively', () => {
-  assert.equal(CAULDRON_RECIPE_BOOK.length, 10);
+  assert.equal(CAULDRON_RECIPE_BOOK.length, 11);
   for (const entry of CAULDRON_RECIPE_BOOK) {
     assert.ok(RECIPE_RESULT_SPRITES[entry.id], `Missing sprite for recipe ${entry.id}`);
   }
 
   // Initial state: zero ingredients and zero recipes discovered
   const emptyEntries = getRecipePosterEntries(new Set<IngredientId>(), new Set<RecipeId>());
-  assert.equal(emptyEntries.length, 10);
+  assert.equal(emptyEntries.length, 11);
   for (const row of emptyEntries) {
     assert.equal(row.ingADiscovered, false);
     assert.equal(row.ingBDiscovered, false);
@@ -2703,7 +2741,7 @@ test('first-delivery tutorial guides steps 1-10 from study kit pickup until firs
   assert.equal(s1Study.stepNumber, 1);
   assert.equal(s1Study.totalSteps, 10);
   assert.equal(s1Study.id, 'collect_study_kit');
-  assert.ok(s1Study.instruction.includes('natureza ou de alguns... seres que podem aparecer na floresta'));
+  assert.ok(s1Study.instruction.includes('Câmera') && s1Study.instruction.includes('Bestiário'));
 
   // Step 2: Afternoon after picking up study kit, before sleeping
   const s2Wait = getFirstDeliveryTutorialStep(baseState)!;
@@ -2810,7 +2848,7 @@ test('first-delivery tutorial guides steps 1-10 from study kit pickup until firs
   assert.equal(s10Sleep.stepNumber, 10);
   assert.equal(s10Sleep.totalSteps, 10);
   assert.equal(s10Sleep.id, 'sleep_finish_day');
-  assert.equal(s10Sleep.instruction, 'Durma na cama para finalizar o dia.');
+  assert.equal(s10Sleep.instruction, 'Durma na Cama [E] para encerrar o dia.');
   assert.equal(TUTORIAL_COMPLETION_COIN_REWARD, 20);
 
   // After sleeping and completing tutorial -> tutorial disappears
@@ -5363,7 +5401,21 @@ test('backpack inventory exposes healing potions & raincoat toggles, while tutor
     isCarryingBox: true,
     isMounted: true,
   })!;
-  assert.ok(step8.tip.includes('Botão Direito') && !step8.tip.includes('[F]'));
+  assert.ok(
+    step8.tip.includes('Botão Direito') &&
+      step8.tip.includes('1º clique') &&
+      step8.tip.includes('2º clique') &&
+      step8.tip.includes('3º clique') &&
+      !step8.tip.includes('[F]')
+  );
+  const step8TouchTip = adaptControlPromptText(step8.tip, 'touch');
+  assert.ok(
+    step8TouchTip.includes('Botão Lampião') &&
+      step8TouchTip.includes('1º toque:') &&
+      step8TouchTip.includes('2º toque:') &&
+      step8TouchTip.includes('3º toque:') &&
+      step8TouchTip.includes('\n')
+  );
 });
 
 test('Polaroid camera detects towns and residents into Cidades and Moradores Bestiary categories cleanly', () => {
@@ -5496,6 +5548,205 @@ test('Polaroid camera detects towns and residents into Cidades and Moradores Bes
   );
   assert.ok(spy.texts.some((t) => t.includes('MORADOR DESCONHECIDO')));
 });
+
+test('dynamic lightning and thunder trigger during rainy and stormy weather even on foot', () => {
+  let seed = 987654;
+  const rng = () => {
+    seed = (seed * 1664525 + 1013904223) >>> 0;
+    return seed / 4294967296;
+  };
+
+  const state = createInitialWeatherState();
+  let thunderStrikesOnFoot = 0;
+  let seenStormOnFoot = false;
+
+  for (let i = 0; i < 1500; i++) {
+    const res = stepWeatherDirector(state, { isNight: true, isMounted: false }, 0.2, rng);
+    if (state.kind === 'light_rain' || state.kind === 'heavy_rain') {
+      seenStormOnFoot = true;
+    }
+    thunderStrikesOnFoot += res.lightningEvents.length;
+  }
+
+  assert.equal(seenStormOnFoot, true, 'Expected rain/storm phases on foot at night');
+  assert.ok(
+    thunderStrikesOnFoot > 0,
+    'Expected dynamic lightning & thunder events during rainy/stormy weather on foot'
+  );
+});
+
+test('Elixir Térmico cauldron recipe grants temporary cold immunity against forest rain chill', () => {
+  // Any order of oleo_luminoso + folha_cinza + flor_orvalho brews Elixir Térmico
+  const brewA = evaluateCauldronMix(['oleo_luminoso', 'folha_cinza', 'flor_orvalho']);
+  assert.equal(brewA.state, 'ready');
+  assert.equal(brewA.craftResult?.recipeId, 'elixir_termico');
+  assert.equal(brewA.craftResult?.warmElixirGain, 1);
+
+  const brewB = evaluateCauldronMix(['flor_orvalho', 'oleo_luminoso', 'folha_cinza']);
+  assert.equal(brewB.state, 'ready');
+  assert.equal(brewB.craftResult?.recipeId, 'elixir_termico');
+  assert.equal(brewB.craftResult?.warmElixirGain, 1);
+
+  // Poster entry displays 3 ingredients when unlocked
+  const entries = getRecipePosterEntries(
+    new Set<IngredientId>(['oleo_luminoso', 'folha_cinza', 'flor_orvalho']),
+    new Set<RecipeId>(['elixir_termico'])
+  );
+  const thermalRow = entries.find((e) => e.id === 'elixir_termico')!;
+  assert.equal(thermalRow.ingADiscovered, true);
+  assert.equal(thermalRow.ingBDiscovered, true);
+  assert.equal(thermalRow.ingCDiscovered, true);
+  assert.equal(thermalRow.recipeDiscovered, true);
+  assert.equal(thermalRow.label, 'TERMICO [J]');
+
+  // Cold immunity stops rain exposure accumulation and gently warms existing dampness
+  const cold = createInitialColdExposureState();
+  cold.exposure = 40;
+  for (let i = 0; i < 40; i++) {
+    const step = stepRainColdExposure(
+      cold,
+      { rainIntensity: 1.0, isInsideCabin: false, wearingRaincoat: false, coldImmune: true },
+      0.2
+    );
+    assert.equal(step.justCrossedThreshold, false);
+    assert.ok(step.ratePerSec <= 0);
+  }
+  assert.equal(cold.pendingCold, false);
+  assert.ok(cold.exposure < 20, 'Cold exposure should decay instead of building while immune');
+
+  // Touch prompt strips [J] cleanly
+  assert.equal(
+    adaptControlPromptText('Tome Elixir Térmico [J] na tempestade.', 'touch'),
+    'Tome Elixir Térmico na tempestade.'
+  );
+});
+
+test('3D order board shows dynamic slips matching available orders at night and hides all during daytime', () => {
+  const orders = createOrdersForDay(1, 1);
+  assert.equal(orders.length, 3);
+
+  // Daytime: board is empty (0 clickable leaves)
+  const daySlots = getOrderBoardVisibleSlots(orders, false);
+  assert.deepEqual(daySlots, [null, null, null]);
+
+  // Dusk/Night: all 3 undelivered orders appear as pinned leaves
+  const nightAll = getOrderBoardVisibleSlots(orders, true);
+  assert.equal(nightAll.filter(Boolean).length, 3);
+  assert.equal(nightAll[0]?.id, orders[0].id);
+  assert.equal(nightAll[1]?.id, orders[1].id);
+  assert.equal(nightAll[2]?.id, orders[2].id);
+
+  // Delivering order #1 removes its leaf from the board, leaving 2 leaves
+  orders[0].delivered = true;
+  const nightTwo = getOrderBoardVisibleSlots(orders, true);
+  assert.equal(nightTwo[0], null);
+  assert.equal(nightTwo[1]?.id, orders[1].id);
+  assert.equal(nightTwo[2]?.id, orders[2].id);
+  assert.equal(nightTwo.filter(Boolean).length, 2);
+
+  // Delivering remaining orders empties the board completely
+  orders[1].delivered = true;
+  orders[2].delivered = true;
+  const nightEmpty = getOrderBoardVisibleSlots(orders, true);
+  assert.deepEqual(nightEmpty, [null, null, null]);
+});
+
+test('forest campfires sit in safe clearings, relocate every night, and restore cold immunity when approached', () => {
+  assert.ok(FOREST_CAMPFIRE_SPOTS.length >= 12);
+  for (let i = 0; i < FOREST_CAMPFIRE_SPOTS.length; i++) {
+    const s = FOREST_CAMPFIRE_SPOTS[i];
+    assert.ok(Math.hypot(s.x - CABIN_CENTER.x, s.z - CABIN_CENTER.z) >= 22);
+    assert.ok(Math.hypot(s.x - PIER_CENTER.x, s.z - PIER_CENTER.z) >= 18);
+    assert.ok(Math.hypot(s.x - TOWN_A.x, s.z - TOWN_A.z) >= 28);
+    assert.ok(Math.hypot(s.x - TOWN_B.x, s.z - TOWN_B.z) >= 28);
+    assert.ok(Math.hypot(s.x - TOWN_C.x, s.z - TOWN_C.z) >= 28);
+    assert.ok(distanceToAnyRoad(s.x, s.z) >= 7.0, `${s.id} too close to road`);
+    for (const b of NARROW_BRIDGES) {
+      assert.ok(Math.hypot(s.x - b.x, s.z - b.z) >= 22, `${s.id} too close to bridge ${b.id}`);
+    }
+    for (const cz of CANOPY_LANDING_ZONES) {
+      assert.ok(Math.hypot(s.x - cz.x, s.z - cz.z) >= 16, `${s.id} too close to canopy ${cz.id}`);
+    }
+    const water = getWaterProximity(s.x, s.z);
+    assert.equal(water.insideWater, false, `${s.id} inside water`);
+    assert.ok(water.edgeDist >= 3.5, `${s.id} too close to water`);
+
+    for (let j = i + 1; j < FOREST_CAMPFIRE_SPOTS.length; j++) {
+      const other = FOREST_CAMPFIRE_SPOTS[j];
+      assert.ok(
+        Math.hypot(s.x - other.x, s.z - other.z) >= 22,
+        `${s.id} and ${other.id} should be well spaced`
+      );
+    }
+  }
+
+  // Nightly selection always returns 3 distinct sectors (west, east, north) and moves all 3 each night
+  let prev = pickCampfireIndicesForNight(undefined, () => 0.25);
+  assert.equal(prev.length, CAMPFIRE_COUNT);
+  assert.equal(new Set(prev.map((idx) => FOREST_CAMPFIRE_SPOTS[idx].sector)).size, 3);
+
+  for (let night = 0; night < 10; night++) {
+    const next = pickCampfireIndicesForNight(prev, () => ((night * 37) % 100) / 100);
+    assert.equal(next.length, CAMPFIRE_COUNT);
+    assert.equal(new Set(next.map((idx) => FOREST_CAMPFIRE_SPOTS[idx].sector)).size, 3);
+    for (let k = 0; k < CAMPFIRE_COUNT; k++) {
+      assert.notEqual(next[k], prev[k], `Campfire ${k} must relocate to a different spot each night`);
+    }
+    prev = next;
+  }
+
+  // Normalization recovers invalid payloads
+  assert.equal(normalizeCampfireIndices([0, 0, 1]).length, CAMPFIRE_COUNT);
+  assert.deepEqual(normalizeCampfireIndices([1, 7, 13]), [1, 7, 13]);
+
+  // Approaching a campfire dries rain soak, eases exposure, and restores cold immunity up to cap
+  const cold = createInitialColdExposureState();
+  cold.exposure = 55;
+  let immunity = 0;
+  let soaked = 0.85;
+  for (let tick = 0; tick < 20; tick++) {
+    const res = stepCampfireProximityWarmth({
+      distToNearest: CAMPFIRE_WARMTH_RADIUS - 1.2,
+      currentImmunity: immunity,
+      coldState: cold,
+      soakedIntensity: soaked,
+      dt: 0.2,
+    });
+    assert.equal(res.inWarmthZone, true);
+    immunity = res.nextImmunity;
+    soaked = res.nextSoaked;
+  }
+  assert.ok(cold.exposure < 1, 'Standing near campfire should clear chill exposure');
+  assert.ok(soaked < 0.05, 'Standing near campfire should dry rain soak');
+  assert.equal(immunity, CAMPFIRE_PROXIMITY_IMMUNITY_CAP);
+
+  // Far away from any campfire grants no warmth
+  const coldFar = createInitialColdExposureState();
+  coldFar.exposure = 30;
+  const farRes = stepCampfireProximityWarmth({
+    distToNearest: CAMPFIRE_WARMTH_RADIUS + 3,
+    currentImmunity: 12,
+    coldState: coldFar,
+    soakedIntensity: 0.5,
+    dt: 0.2,
+  });
+  assert.equal(farRes.inWarmthZone, false);
+  assert.equal(farRes.nextImmunity, 12);
+  assert.equal(coldFar.exposure, 30);
+
+  // Longer elixir immunity is not clamped downward by campfire proximity
+  const elixirRes = stepCampfireProximityWarmth({
+    distToNearest: 1.5,
+    currentImmunity: 110,
+    coldState: cold,
+    soakedIntensity: 0,
+    dt: 0.2,
+  });
+  assert.equal(elixirRes.nextImmunity, 110);
+});
+
+
+
 
 
 

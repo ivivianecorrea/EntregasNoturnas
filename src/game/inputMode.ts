@@ -77,6 +77,8 @@ const TOUCH_REPLACEMENTS: Array<[RegExp, string]> = [
   [/\[2 \/ Esc\]/gi, ''],
   [/\[3 \/ Esc\]/gi, ''],
   [/\[1 \/ Esc\]/gi, 'Mochila'],
+  [/aperte \[F\] ou \[E\]/gi, 'toque em Esvaziar ou Interagir'],
+  [/Aperte \[F\] ou \[E\]/g, 'Toque em Esvaziar ou Interagir'],
   [/\[F\]\s*ou\s*\[E\]/gi, 'Esvaziar ou Interagir'],
   [/\[Aperte E repetidamente para se soltar\]/gi, '[Toque em SOLTAR! repetidamente]'],
   [/aperte \[E\]/gi, 'toque em Interagir'],
@@ -85,6 +87,13 @@ const TOUCH_REPLACEMENTS: Array<[RegExp, string]> = [
   [/Pressione \[E\]/g, 'Toque em Interagir'],
   [/Aperte \[5\]/g, 'Toque em Caixa'],
   [/aperte \[5\]/gi, 'toque em Caixa'],
+  [/Lampião \(Botão Direito\)/gi, 'Botão Lampião'],
+  [/Botão Direito do mouse/gi, 'botão Lampião'],
+  [/Botão Direito/gi, 'botão Lampião'],
+  [/1º clique:/gi, '1º toque:'],
+  [/2º clique:/gi, '2º toque:'],
+  [/3º clique:/gi, '3º toque:'],
+  [/\[Espaço\] sobe · \[Ctrl\] desce/gi, 'Subir / Descer altitude'],
   [/\[WASD\]/gi, 'Analógico'],
   [/\[Espaço\]/gi, 'Subir'],
   [/\[C \/ Ctrl\]/gi, 'Descer'],
@@ -111,6 +120,7 @@ const TOUCH_REPLACEMENTS: Array<[RegExp, string]> = [
   [/\[K\]/gi, ''],
   [/\[G\]/gi, ''],
   [/\[T\]/gi, ''],
+  [/\[J\]/gi, ''],
 ];
 
 export function adaptControlPromptText(text: string, mode: ActiveControlMode): string {
@@ -123,8 +133,10 @@ export function adaptControlPromptText(text: string, mode: ActiveControlMode): s
 
   return adapted
     .replace(/\(\s*\)/g, '')
-    .replace(/\s{2,}/g, ' ')
-    .replace(/\s+([.,!?:;])/g, '$1')
-    .replace(/:\s*([.,!?])/g, '$1')
+    .replace(/[^\S\n]{2,}/g, ' ')
+    .replace(/[^\S\n]+([.,!?:;])/g, '$1')
+    .replace(/:[^\S\n]*([.,!?])/g, '$1')
+    .replace(/[^\S\n]+\n/g, '\n')
+    .replace(/\n[^\S\n]+/g, '\n')
     .trim();
 }

@@ -61,6 +61,7 @@ const INITIAL_HUD: HudSnapshot = {
   outcome: 'none',
   activeStation: 'none',
   activeBedId: null,
+  activeOrderBoardOrderId: null,
   activeDialogue: null,
   activeOverlay: 'none',
   day: 1,
@@ -73,7 +74,7 @@ const INITIAL_HUD: HudSnapshot = {
   maxStamina: 100,
   lanternOil: 100,
   maxLanternOil: 100,
-  lanternMode: 'strong',
+  lanternMode: 'off',
   lanternEmber: false,
   oilFlasks: 2,
   potionsCarried: 1,
@@ -97,6 +98,8 @@ const INITIAL_HUD: HudSnapshot = {
   hasCold: false,
   pendingCold: false,
   rainExposure: 0,
+  coldImmunityTimer: 0,
+  nearCampfire: false,
   sneezeAnimActive: false,
   sneezeAnimId: 0,
   gardenBeds: createInitialGardenBeds(),
@@ -557,6 +560,7 @@ export default function App() {
               onUseFairySweet={() => engineRef.current?.useFairySweet()}
               onUseSprintTonic={() => engineRef.current?.useSprintTonic()}
               onUseHotTea={() => engineRef.current?.useHotTea()}
+              onUseWarmElixir={() => engineRef.current?.useWarmElixir()}
               onUnequipRaincoat={() => engineRef.current?.unequipRaincoat()}
               onTogglePolaroid={() => engineRef.current?.togglePolaroidViewfinder()}
               onShootPolaroid={() => engineRef.current?.capturePolaroidPhoto()}
@@ -579,7 +583,9 @@ export default function App() {
               onSecondaryAction={() => engineRef.current?.triggerTouchSecondaryAction()}
               onJumpChange={(held) => engineRef.current?.setTouchJumpHeld(held)}
               onDescendChange={(held) => engineRef.current?.setTouchDescendHeld(held)}
+              onToggleLantern={() => engineRef.current?.toggleLanternMode()}
               onUseHotTea={() => engineRef.current?.useHotTea()}
+              onUseWarmElixir={() => engineRef.current?.useWarmElixir()}
               onUnequipRaincoat={() => engineRef.current?.unequipRaincoat()}
               onTogglePolaroid={() => engineRef.current?.togglePolaroidViewfinder()}
               onShootPolaroid={() => engineRef.current?.capturePolaroidPhoto()}

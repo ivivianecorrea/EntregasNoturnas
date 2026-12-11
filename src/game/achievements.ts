@@ -69,6 +69,7 @@ const VALID_RECIPE_IDS: readonly RecipeId[] = [
   'cura_campestre',
   'frasco_suspiro',
   'tonico_agilidade',
+  'elixir_termico',
 ];
 
 const VALID_INGREDIENT_IDS: readonly IngredientId[] = [
