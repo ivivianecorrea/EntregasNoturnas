@@ -8,7 +8,8 @@ export type LeftHandItem =
   | 'potion'
   | 'empty_flask'
   | 'ingredient'
-  | 'watering_can';
+  | 'watering_can'
+  | 'bestiary';
 
 export type ActiveOverlayScreen = 'none' | 'list' | 'map' | 'backpack';
 
@@ -137,12 +138,14 @@ export interface PlayerUpgrades {
   dragonflyAgilityLevel: number; // Arnês de Voo: 0..3 (+agilidade de pouso/decolagem)
   cloakLevel: number; // Capa Reforçada: 0..3 (+vitalidade máxima)
   cauldronLevel: number; // Caldeirão de Cobre: 0..3 (-tempo de preparo e chance de frasco extra)
+  cameraLensLevel: number; // Lente Teleobjetiva Polaroid: 0..3 (expande zoom máximo até 5.5x)
+  cameraWideAngleLevel: number; // Lente Grande-Angular Polaroid: 0..3 (expande zoom mínimo até 0.7x)
 }
 
 export interface SpecialConsumables {
   soundFlasks: number; // Frasco de Suspiro/Som [G]
   fairySweets: number; // Doces para distrair Fadas-Gralha [T]
-  sprintTonics: number; // Tônico de Corrida [X]
+  sprintTonics: number; // Tônico de Corrida [K]
   hotTeas: number; // Chá Quente [H]
 }
 
@@ -174,7 +177,9 @@ export type InteractableKind =
   | 'coat_rack'
   | 'lamp_cord'
   | 'window_curtain'
-  | 'cabin_door';
+  | 'cabin_door'
+  | 'study_desk'
+  | 'photo_gallery';
 
 export interface InteractableInfo {
   id: string;
@@ -268,6 +273,7 @@ export interface HudSnapshot {
   packedBoxes: PackedBoxInventory;
   activeParcelTownId: TownId | null;
   hasWateringCan: boolean;
+  hasBestiaryKit: boolean;
   hasRaincoat: boolean;
   wearingRaincoat: boolean;
   hasCold: boolean;
@@ -281,6 +287,19 @@ export interface HudSnapshot {
   equippedIngredientId: IngredientId | null;
   holdingEmptyFlask: boolean;
   holdingWateringCan: boolean;
+  holdingBestiary: boolean;
+  polaroidViewfinderActive: boolean;
+  polaroidZoom: number;
+  polaroidMinZoom: number;
+  polaroidMaxZoom: number;
+  polaroidFlashAlpha: number;
+  polaroidDeveloping: boolean;
+  bestiaryBookPhase: 'closed' | 'opening' | 'open' | 'closing';
+  bestiaryBookSpread: number;
+  bestiaryBookTotalSpreads: number;
+  bestiaryDiscoveredCount: number;
+  bestiaryTotalCount: number;
+  bestiaryAlertText: string | null;
   backpackOpen: boolean;
   backpackEmpty: boolean;
   backpackHoveredItem: {

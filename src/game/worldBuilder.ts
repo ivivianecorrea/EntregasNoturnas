@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import type { BestiaryEntryId, ScenicPolaroidPhoto } from './bestiary';
 import {
   buildCanopyArchSide,
   buildCrossedFoliageGeoAt,
@@ -111,6 +112,12 @@ export interface WorldRefs {
   wildPlants: Map<string, WildPlantNode>;
   wateringCanProp: THREE.Group;
   syncRaincoatRack: (hasRaincoatOnRack: boolean) => void;
+  syncStudyDeskKit: (availableOnDesk: boolean) => void;
+  syncPhotoGalleryBoard: (
+    discoveredIds: ReadonlyArray<string>,
+    photoImages: Partial<Record<BestiaryEntryId, CanvasImageSource>>,
+    scenicPhotos?: ReadonlyArray<ScenicPolaroidPhoto>
+  ) => void;
   critters: ForestCritterRig[];
   deliveryVisuals: Map<string, { beacon: THREE.Mesh; parcel: THREE.Object3D }>;
   npcGroups: Array<{ group: THREE.Group; baseY: number; phase: number }>;
@@ -2688,6 +2695,8 @@ export function buildWorld(mats: Ps1MaterialSet): WorldRefs {
     cabinLight,
     cabinLights: cabinDecor.cabinLights,
     cabinDecor,
+    syncStudyDeskKit: cabinDecor.syncStudyDeskKit,
+    syncPhotoGalleryBoard: cabinDecor.syncPhotoGalleryBoard,
     firefliesPoints,
     firefliesUniforms,
     ambientLights,

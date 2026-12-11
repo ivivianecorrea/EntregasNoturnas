@@ -16,6 +16,8 @@ export type ShopSpriteId =
   | 'sound_flask'
   | 'sturdy_seal'
   | 'shortcut_chart'
+  | 'camera_telephoto'
+  | 'camera_wide_angle'
   | 'fairy_sweets'
   | 'sprint_tonic'
   | 'hot_tea'
@@ -226,6 +228,63 @@ const SHOP_SPRITES: Record<ShopSpriteId, SpriteSpec> = {
       '.KPPPPPPPPPPSSK.',
       '.KSSSSSSSSSSSSK.',
       '..KKKKKKKKKKKK..',
+      '................',
+      '................',
+    ],
+  },
+  camera_telephoto: {
+    palette: {
+      K: '#14111a',
+      B: '#333642',
+      M: '#5c6478',
+      Y: '#d9a43b',
+      C: '#4cb6eb',
+      W: '#dff6ff',
+    },
+    rows: [
+      '................',
+      '................',
+      '.....KKKKKK.....',
+      '....KMMMMMMK....',
+      '..KKKBBBBBBKKK..',
+      '.KYYKBBBBBBKCCK.',
+      'KYYYBBBBBBKCCWWK',
+      'KYYYMMMMMMKCWWCK',
+      'KYYYMMMMMMKCCCCK',
+      'KYYYBBBBBBKCCCCK',
+      '.KYYKBBBBBBKCCK.',
+      '..KKKBBBBBBKKK..',
+      '....KMMMMMMK....',
+      '.....KKKKKK.....',
+      '................',
+      '................',
+    ],
+  },
+  camera_wide_angle: {
+    palette: {
+      K: '#14111a',
+      B: '#333642',
+      M: '#7a8499',
+      Y: '#f0b843',
+      C: '#3899d9',
+      L: '#9be0ff',
+      W: '#ffffff',
+    },
+    rows: [
+      '................',
+      '....KKKKKKKK....',
+      '..KKMMMMMMMMKK..',
+      '.KMMBBBBBBBBMMK.',
+      '.KMBCCLLLLCCBMK.',
+      'KMBCCWWWWLLCCBMK',
+      'KMBCWWLLLLCCBBMK',
+      'KMBCLLLLCCCCBBMK',
+      'KMBCLLLLCCCCBBMK',
+      'KMBCCCCCCCCCBBMK',
+      '.KMBCCCCCCCCBMK.',
+      '.KYYBBBBBBBBYYK.',
+      '..KKYYYYYYYYKK..',
+      '....KKKKKKKK....',
       '................',
       '................',
     ],

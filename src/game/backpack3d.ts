@@ -5,7 +5,12 @@ import { createPotionModelKit } from './potionModels';
 import { applyPs1Shader, type Ps1Uniforms } from './ps1Materials';
 import type { IngredientId, IngredientInventory, PotionId, PotionInventory } from './types';
 
-export type BackpackItemKind = 'potion' | 'empty_flask' | 'ingredient' | 'watering_can';
+export type BackpackItemKind =
+  | 'potion'
+  | 'empty_flask'
+  | 'ingredient'
+  | 'watering_can'
+  | 'bestiary';
 
 export interface BackpackItemEntry {
   key: string;
@@ -21,6 +26,7 @@ export interface BackpackInventoryState {
   emptyFlasks: number;
   ingredients: IngredientInventory;
   hasWateringCan: boolean;
+  hasBestiaryKit: boolean;
 }
 
 export interface Backpack3DRig {
@@ -475,6 +481,45 @@ export function createBackpack3DRig(uniforms: Ps1Uniforms): Backpack3DRig {
     canRoseMesh.material = hovered ? canBrassHoverMat : brassMat;
   });
 
+  // Pre-build 3D Low-Poly Miniature Bestiary Book slot
+  const bookCoverMat = trackMat({
+    color: 0xffffff,
+    map: leatherTex,
+    emissive: 0x261409,
+    emissiveIntensity: 0.45,
+  });
+  const bookCoverHoverMat = trackMat({
+    color: 0xffe4be,
+    map: leatherTex,
+    emissive: 0x73411a,
+    emissiveIntensity: 1.05,
+  });
+  const bookPagesMat = trackMat({
+    color: 0xe6d3aa,
+    emissive: 0x3b311e,
+    emissiveIntensity: 0.35,
+  });
+
+  const bookSlotGroup = new THREE.Group();
+  const bkBottom = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(0.108, 0.008, 0.132)), bookCoverMat);
+  bkBottom.position.y = 0.008;
+  const bkPages = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(0.098, 0.022, 0.122)), bookPagesMat);
+  bkPages.position.y = 0.022;
+  const bkTop = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(0.108, 0.008, 0.132)), bookCoverMat);
+  bkTop.position.y = 0.036;
+  const bkClasp = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(0.038, 0.007, 0.048)), brassMat);
+  bkClasp.position.set(0, 0.042, 0);
+  bookSlotGroup.add(bkBottom, bkPages, bkTop, bkClasp);
+  bookSlotGroup.rotation.set(0.32, -0.25, 0);
+  bookSlotGroup.position.y = 0.04;
+
+  registerSlot('bestiary', bookSlotGroup, 0.145, (hovered) => {
+    const cov = hovered ? bookCoverHoverMat : bookCoverMat;
+    bkBottom.material = cov;
+    bkTop.material = cov;
+    bkClasp.material = hovered ? canBrassHoverMat : brassMat;
+  });
+
   const syncInventory = (inv: BackpackInventoryState): BackpackItemEntry[] => {
     activeEntries.length = 0;
     hitTargets.length = 0;
@@ -512,6 +557,15 @@ export function createBackpack3DRig(uniforms: Ps1Uniforms): Backpack3DRig {
         key: 'watering_can',
         kind: 'watering_can',
         name: 'Regador',
+        count: 1,
+      });
+    }
+
+    if (inv.hasBestiaryKit) {
+      activeEntries.push({
+        key: 'bestiary',
+        kind: 'bestiary',
+        name: 'Livro Bestiário',
         count: 1,
       });
     }

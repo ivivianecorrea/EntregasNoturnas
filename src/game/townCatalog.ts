@@ -271,8 +271,8 @@ export const SHOP_CATALOG: Record<ShopId, ShopDefinition> = {
     name: 'Banca de Mapas',
     keeperName: 'Cartógrafo Tinta',
     greeting:
-      'Se a Névoa da Encruzilhada embaralhar suas placas de novo, confie no pergaminho. Estes atalhos mantêm os monstros longe.',
-    signLines: ['BANCA DE', 'MAPAS', 'ATALHOS SEGUROS'],
+      'Se a Névoa da Encruzilhada embaralhar suas placas de novo, confie no pergaminho — e leve lentes de precisão para sua Polaroid enxergar mais perto ou mais aberto.',
+    signLines: ['BANCA DE', 'MAPAS & LENTES', 'ATALHOS & ZOOM'],
     accentHex: 0xc29eff,
     localX: 4.4,
     localZ: 4.4,
@@ -285,6 +285,28 @@ export const SHOP_CATALOG: Record<ShopId, ShopDefinition> = {
         effectText: 'Marca atalhos seguros no [3] Mapa e protege esses desvios contra emboscadas',
         isAvailable: (u) => !u.mapShortcutsUnlocked,
         statusLabel: (u) => (u.mapShortcutsUnlocked ? 'MÁXIMO' : 'Desbloqueia atalhos'),
+      },
+      {
+        id: 'camera_telephoto',
+        name: 'Lente Teleobjetiva',
+        cost: 32,
+        effectText:
+          'Expande o zoom máximo da Câmera Polaroid [X] (até 5.5x) para fotografar seres distantes',
+        isAvailable: (u) => u.cameraLensLevel < MAX_UPGRADE_LEVEL,
+        statusLabel: (u) =>
+          u.cameraLensLevel >= MAX_UPGRADE_LEVEL ? 'MÁXIMO' : `Nível ${u.cameraLensLevel}/3`,
+      },
+      {
+        id: 'camera_wide_angle',
+        name: 'Lente Grande-Angular',
+        cost: 28,
+        effectText:
+          'Expande o zoom mínimo da Câmera Polaroid [X] (até 0.7x) abrindo o campo de visão',
+        isAvailable: (u) => u.cameraWideAngleLevel < MAX_UPGRADE_LEVEL,
+        statusLabel: (u) =>
+          u.cameraWideAngleLevel >= MAX_UPGRADE_LEVEL
+            ? 'MÁXIMO'
+            : `Nível ${u.cameraWideAngleLevel}/3`,
       },
     ],
   },
@@ -329,7 +351,7 @@ export const SHOP_CATALOG: Record<ShopId, ShopDefinition> = {
       },
       {
         id: 'sprint_tonic',
-        name: 'Tônico de Corrida [X]',
+        name: 'Tônico de Corrida [K]',
         cost: 22,
         effectText: '+40% velocidade e vigor firme por 20s para fugir até a libélula',
         isAvailable: (_u, c) => c.sprintTonics < 4,
@@ -377,6 +399,8 @@ export function createInitialUpgrades(): PlayerUpgrades {
     dragonflyAgilityLevel: 0,
     cloakLevel: 0,
     cauldronLevel: 0,
+    cameraLensLevel: 0,
+    cameraWideAngleLevel: 0,
   };
 }
 
@@ -561,6 +585,18 @@ export function purchaseShopOffer(
       break;
     case 'shortcut_chart':
       nextUpgrades.mapShortcutsUnlocked = true;
+      break;
+    case 'camera_telephoto':
+      nextUpgrades.cameraLensLevel = Math.min(
+        MAX_UPGRADE_LEVEL,
+        nextUpgrades.cameraLensLevel + 1
+      );
+      break;
+    case 'camera_wide_angle':
+      nextUpgrades.cameraWideAngleLevel = Math.min(
+        MAX_UPGRADE_LEVEL,
+        nextUpgrades.cameraWideAngleLevel + 1
+      );
       break;
     case 'fairy_sweets':
       nextConsumables.fairySweets += 1;

@@ -186,6 +186,7 @@ export interface FirstDeliveryTutorialStep {
   stepNumber: number;
   totalSteps: number;
   id:
+    | 'collect_study_kit'
     | 'wait_night'
     | 'pick_order'
     | 'gather_ingredients'
@@ -222,6 +223,7 @@ export function getFirstDeliveryTutorialStep(
   > & {
     playerX?: number;
     playerZ?: number;
+    hasBestiaryKit?: boolean;
     tutorialCompleted?: boolean;
     tutorialReturnedToCabin?: boolean;
   }
@@ -230,7 +232,7 @@ export function getFirstDeliveryTutorialStep(
     return null;
   }
 
-  const TOTAL_STEPS = 9;
+  const TOTAL_STEPS = 10;
   const hasCompletedFirstDelivery =
     hud.completedDeliveriesCount > 0 || hud.deliveries.some((d) => d.delivered);
 
@@ -243,7 +245,7 @@ export function getFirstDeliveryTutorialStep(
 
     if (isAtCabinSafely) {
       return {
-        stepNumber: 9,
+        stepNumber: 10,
         totalSteps: TOTAL_STEPS,
         id: 'sleep_finish_day',
         heading: 'Finalizar o Dia',
@@ -253,7 +255,7 @@ export function getFirstDeliveryTutorialStep(
     }
 
     return {
-      stepNumber: 8,
+      stepNumber: 9,
       totalSteps: TOTAL_STEPS,
       id: 'return_cabin',
       heading: 'Voltar à Cabana',
@@ -268,13 +270,25 @@ export function getFirstDeliveryTutorialStep(
     : null;
 
   if (!activeContract) {
+    if (!hud.hasBestiaryKit && !isNight) {
+      return {
+        stepNumber: 1,
+        totalSteps: TOTAL_STEPS,
+        id: 'collect_study_kit',
+        heading: 'Mesa de Estudos',
+        instruction:
+          'Pegue a Câmera Polaroid e o Livro Bestiário [E] na escrivaninha da cabana para registrar fotos da natureza ou de alguns... seres que podem aparecer na floresta.',
+        tip: 'Depois, use [X] para sacar a câmera e [Z] para abrir o Bestiário.',
+      };
+    }
+
     if (!isNight) {
       const totalPlants =
         (hud.ingredients.flor_orvalho ?? 0) +
         (hud.ingredients.cogumelo_vidro ?? 0) +
         (hud.ingredients.folha_cinza ?? 0);
       return {
-        stepNumber: 1,
+        stepNumber: 2,
         totalSteps: TOTAL_STEPS,
         id: 'wait_night',
         heading: 'Preparar o Dia',
@@ -287,7 +301,7 @@ export function getFirstDeliveryTutorialStep(
     }
 
     return {
-      stepNumber: 2,
+      stepNumber: 3,
       totalSteps: TOTAL_STEPS,
       id: 'pick_order',
       heading: 'Aceitar o 1º Pedido',
@@ -300,7 +314,7 @@ export function getFirstDeliveryTutorialStep(
   if ((hud.packedBoxes[activeContract.townId] ?? 0) > 0) {
     if (hud.isMounted) {
       return {
-        stepNumber: 7,
+        stepNumber: 8,
         totalSteps: TOTAL_STEPS,
         id: 'deliver_order',
         heading: 'Entregar na Cidade',
@@ -309,7 +323,7 @@ export function getFirstDeliveryTutorialStep(
       };
     }
     return {
-      stepNumber: 6,
+      stepNumber: 7,
       totalSteps: TOTAL_STEPS,
       id: 'mount_dragonfly',
       heading: 'Montar na Libélula',
@@ -322,7 +336,7 @@ export function getFirstDeliveryTutorialStep(
 
   if (hud.packingBenchPotionId === activeContract.potionId) {
     return {
-      stepNumber: 5,
+      stepNumber: 6,
       totalSteps: TOTAL_STEPS,
       id: 'pack_potion',
       heading: 'Lacrar a Encomenda',
@@ -333,7 +347,7 @@ export function getFirstDeliveryTutorialStep(
 
   if ((hud.craftedPotions[activeContract.potionId] ?? 0) > 0) {
     return {
-      stepNumber: 5,
+      stepNumber: 6,
       totalSteps: TOTAL_STEPS,
       id: 'pack_potion',
       heading: 'Embalar na Bancada',
@@ -347,7 +361,7 @@ export function getFirstDeliveryTutorialStep(
 
   if ((hud.shelfPotions[activeContract.potionId] ?? 0) > 0) {
     return {
-      stepNumber: 5,
+      stepNumber: 6,
       totalSteps: TOTAL_STEPS,
       id: 'pack_potion',
       heading: 'Embalar na Bancada',
@@ -359,7 +373,7 @@ export function getFirstDeliveryTutorialStep(
   const cauldronEval = evaluateCauldronMix(hud.cauldronIngredients);
   if (cauldronEval.state === 'spoiled') {
     return {
-      stepNumber: 3,
+      stepNumber: 4,
       totalSteps: TOTAL_STEPS,
       id: 'brew_ingredients',
       heading: 'Limpar o Caldeirão',
@@ -374,7 +388,7 @@ export function getFirstDeliveryTutorialStep(
     cauldronEval.craftResult?.potionId === activeContract.potionId
   ) {
     return {
-      stepNumber: 4,
+      stepNumber: 5,
       totalSteps: TOTAL_STEPS,
       id: 'bottle_potion',
       heading: 'Engarrafar Poção',
@@ -394,7 +408,7 @@ export function getFirstDeliveryTutorialStep(
 
   if (missing.length > 0) {
     return {
-      stepNumber: 3,
+      stepNumber: 4,
       totalSteps: TOTAL_STEPS,
       id: 'gather_ingredients',
       heading: 'Colher Ingredientes',
@@ -407,7 +421,7 @@ export function getFirstDeliveryTutorialStep(
   const holdingRequired =
     hud.equippedIngredientId === reqA || hud.equippedIngredientId === reqB;
   return {
-    stepNumber: 3,
+    stepNumber: 4,
     totalSteps: TOTAL_STEPS,
     id: 'brew_ingredients',
     heading: 'Preparar no Caldeirão',
@@ -510,7 +524,7 @@ export const CAULDRON_RECIPE_BOOK: CauldronRecipeBookEntry[] = [
     id: 'tonico_agilidade',
     ingA: 'resina',
     ingB: 'folha_cinza',
-    posterLabel: 'VELOZ [X]',
+    posterLabel: 'VELOZ [K]',
     name: 'Tônico Veloz',
   },
 ];
@@ -1094,7 +1108,7 @@ export function previewCraft(a: IngredientId, b: IngredientId): CraftResult {
       oilFlaskGain: 1,
       sprintTonicGain: 1,
       title: 'Óleo de Penas',
-      description: '+1 frasco de óleo [R], +20% óleo e +1 Tônico de Corrida [X]',
+      description: '+1 frasco de óleo [R], +20% óleo e +1 Tônico de Corrida [K]',
     };
   }
   if (pair === 'flor_orvalho+resina') {
@@ -1124,7 +1138,7 @@ export function previewCraft(a: IngredientId, b: IngredientId): CraftResult {
       healthPotionGain: 1,
       sprintTonicGain: 1,
       title: 'Tônico Veloz',
-      description: '+1 frasco de cura [Q] e +1 Tônico de Corrida [X]',
+      description: '+1 frasco de cura [Q] e +1 Tônico de Corrida [K]',
     };
   }
   if (has('esporo_dourado') || has('lagrima_espelho') || has('seiva_salgueiro')) {

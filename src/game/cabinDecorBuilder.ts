@@ -1,4 +1,12 @@
 import * as THREE from 'three';
+import {
+  drawCabinPhotoGalleryCanvas,
+  ensureBestiaryPixelFontLoaded,
+  PHOTO_GALLERY_CANVAS_HEIGHT,
+  PHOTO_GALLERY_CANVAS_WIDTH,
+  type BestiaryEntryId,
+  type ScenicPolaroidPhoto,
+} from './bestiary';
 import type { Ps1MaterialSet } from './ps1Materials';
 import { computeCabinWindowAppearance } from './timeCycle';
 import type { InteractableInfo } from './types';
@@ -152,6 +160,12 @@ export interface CabinDecorRefs {
   isDoorOpen: () => boolean;
   setDoorOpenImmediate: (open: boolean) => void;
   getDoorOpenProgress: () => number;
+  syncStudyDeskKit: (availableOnDesk: boolean) => void;
+  syncPhotoGalleryBoard: (
+    discoveredIds: ReadonlyArray<string>,
+    photoImages: Partial<Record<BestiaryEntryId, CanvasImageSource>>,
+    scenicPhotos?: ReadonlyArray<ScenicPolaroidPhoto>
+  ) => void;
   updateCabinAtmosphere: (params: {
     dt: number;
     elapsed: number;
@@ -683,12 +697,13 @@ export function buildCozyCabinDecor(input: BuildCabinDecorInput): CabinDecorRefs
   }
 
   // =========================================================================
-  // 4. ALCHEMIST DECOR: LOW BOOKCASE, HANGING HERBS, KETTLES, CRATES & BASKETS
+  // 4. ALCHEMIST DECOR: LOW BOOKCASE, STUDY DESK, HANGING HERBS, KETTLES & CRATES
   // =========================================================================
-  // A. Low Bookcase flush against East wall beneath the new lateral window
+  // A. Low Bookcase tucked neatly into West wall gap between Potion Shelf and Bed
   const bookcaseGroup = new THREE.Group();
-  bookcaseGroup.position.set(3.04, 0.2, -0.65);
-  bookcaseGroup.rotation.y = Math.PI / 2;
+  bookcaseGroup.position.set(-3.02, 0.2, 0.6);
+  bookcaseGroup.rotation.y = -Math.PI / 2;
+  bookcaseGroup.scale.set(0.76, 1, 1);
 
   const bcBack = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(1.3, 0.96, 0.05)), mats.barkMat);
   bcBack.position.set(0, 0.48, -0.16);
@@ -759,6 +774,224 @@ export function buildCozyCabinDecor(input: BuildCabinDecorInput): CabinDecorRefs
   openBook.rotation.y = 0.22;
   bookcaseGroup.add(openBook);
   cabinGroup.add(bookcaseGroup);
+
+  // A2. Study Desk + Wooden Chair beneath East lateral window with Polaroid Camera & Bestiary Book
+  const studyDeskGroup = new THREE.Group();
+  studyDeskGroup.position.set(2.74, 0.2, -0.65);
+  studyDeskGroup.rotation.y = -Math.PI / 2; // local +Z faces into cabin (-X), local -Z toward East window
+
+  const deskWoodMat = mats.makeMat({ color: 0x6f4528, map: mats.cabinWallMat.map });
+  const deskDarkMat = mats.makeMat({ color: 0x452917, map: mats.barkMat.map });
+  const deskBlotterMat = mats.makeMat({ color: 0x2a4536 });
+  const parchmentMat = mats.makeMat({ color: 0xead8b1 });
+
+  const deskTop = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(1.22, 0.06, 0.64)), deskWoodMat);
+  deskTop.position.set(0, 0.74, 0);
+  const deskApron = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(1.12, 0.1, 0.54)), deskDarkMat);
+  deskApron.position.set(0, 0.66, 0);
+  const deskPedestal = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(0.32, 0.64, 0.56)), deskDarkMat);
+  deskPedestal.position.set(-0.39, 0.34, 0);
+  const drawerA = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(0.28, 0.17, 0.03)), deskWoodMat);
+  drawerA.position.set(-0.39, 0.52, 0.285);
+  const drawerB = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(0.28, 0.17, 0.03)), deskWoodMat);
+  drawerB.position.set(-0.39, 0.3, 0.285);
+  const knobA = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(0.04, 0.03, 0.03)), mats.brassMat);
+  knobA.position.set(-0.39, 0.52, 0.31);
+  const knobB = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(0.04, 0.03, 0.03)), mats.brassMat);
+  knobB.position.set(-0.39, 0.3, 0.31);
+
+  const legGeo = trackGeo(new THREE.BoxGeometry(0.07, 0.72, 0.07));
+  const deskLegR1 = new THREE.Mesh(legGeo, deskDarkMat);
+  deskLegR1.position.set(0.54, 0.36, 0.26);
+  const deskLegR2 = new THREE.Mesh(legGeo, deskDarkMat);
+  deskLegR2.position.set(0.54, 0.36, -0.26);
+
+  // Desk blotter, notes & stacked alchemy research props
+  const blotter = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(0.58, 0.012, 0.38)), deskBlotterMat);
+  blotter.position.set(0.04, 0.776, 0.04);
+
+  const noteSheetA = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(0.2, 0.01, 0.25)), parchmentMat);
+  noteSheetA.position.set(0.38, 0.778, -0.08);
+  noteSheetA.rotation.y = -0.24;
+  const noteSheetB = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(0.18, 0.01, 0.22)), parchmentMat);
+  noteSheetB.position.set(0.35, 0.785, -0.05);
+  noteSheetB.rotation.y = 0.14;
+
+  // Stacked books + brass research flask + inkwell on left side of desk
+  const stackBook1 = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(0.24, 0.055, 0.19)), bookMats[0]);
+  stackBook1.position.set(-0.42, 0.798, -0.14);
+  stackBook1.rotation.y = 0.12;
+  const stackBook2 = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(0.21, 0.05, 0.17)), bookMats[1]);
+  stackBook2.position.set(-0.41, 0.85, -0.13);
+  stackBook2.rotation.y = -0.15;
+  const inkwell = new THREE.Mesh(
+    trackGeo(new THREE.CylinderGeometry(0.032, 0.04, 0.06, 6)),
+    mats.makeMat({ color: 0x202736 })
+  );
+  inkwell.position.set(0.46, 0.8, 0.16);
+  const quill = new THREE.Mesh(
+    trackGeo(new THREE.ConeGeometry(0.016, 0.17, 4)),
+    mats.makeMat({ color: 0xf4ecd8 })
+  );
+  quill.position.set(0.48, 0.88, 0.16);
+  quill.rotation.z = -0.35;
+
+  const researchVial = new THREE.Mesh(
+    trackGeo(new THREE.CylinderGeometry(0.042, 0.058, 0.14, 6)),
+    mats.makeMat({ color: 0x67d8b5, emissive: 0x1a6852, emissiveIntensity: 0.45 })
+  );
+  researchVial.position.set(-0.45, 0.84, 0.15);
+  const brassStand = new THREE.Mesh(
+    trackGeo(new THREE.CylinderGeometry(0.055, 0.065, 0.03, 6)),
+    mats.brassMat
+  );
+  brassStand.position.set(-0.45, 0.785, 0.15);
+
+  studyDeskGroup.add(
+    deskTop,
+    deskApron,
+    deskPedestal,
+    drawerA,
+    drawerB,
+    knobA,
+    knobB,
+    deskLegR1,
+    deskLegR2,
+    blotter,
+    noteSheetA,
+    noteSheetB,
+    stackBook1,
+    stackBook2,
+    inkwell,
+    quill,
+    researchVial,
+    brassStand
+  );
+
+  // Wooden study chair slightly angled in front of desk
+  const chairGroup = new THREE.Group();
+  chairGroup.position.set(-0.04, 0, 0.52);
+  chairGroup.rotation.y = Math.PI + 0.26;
+  const chairSeat = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(0.44, 0.05, 0.44)), deskWoodMat);
+  chairSeat.position.y = 0.45;
+  const chairCushion = new THREE.Mesh(
+    trackGeo(new THREE.BoxGeometry(0.36, 0.035, 0.36)),
+    mats.makeMat({ color: 0x7c342b })
+  );
+  chairCushion.position.y = 0.49;
+  const cLegGeo = trackGeo(new THREE.BoxGeometry(0.05, 0.44, 0.05));
+  [
+    [-0.17, 0.22, -0.17],
+    [0.17, 0.22, -0.17],
+    [-0.17, 0.22, 0.17],
+    [0.17, 0.22, 0.17],
+  ].forEach(([lx, ly, lz]) => {
+    const leg = new THREE.Mesh(cLegGeo, deskDarkMat);
+    leg.position.set(lx, ly, lz);
+    chairGroup.add(leg);
+  });
+  const backPostL = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(0.05, 0.52, 0.05)), deskDarkMat);
+  backPostL.position.set(-0.17, 0.72, -0.18);
+  const backPostR = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(0.05, 0.52, 0.05)), deskDarkMat);
+  backPostR.position.set(0.17, 0.72, -0.18);
+  const backRail = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(0.4, 0.14, 0.045)), deskWoodMat);
+  backRail.position.set(0, 0.9, -0.18);
+  const backMid = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(0.36, 0.08, 0.04)), deskWoodMat);
+  backMid.position.set(0, 0.7, -0.18);
+  chairGroup.add(chairSeat, chairCushion, backPostL, backPostR, backRail, backMid);
+  studyDeskGroup.add(chairGroup);
+
+  // Collectible Study Kit on top of Desk: 3D Polaroid Camera (with strap) + Bestiary Book
+  const studyDeskKitGroup = new THREE.Group();
+  studyDeskKitGroup.position.set(0.04, 0.782, 0.06);
+
+  // 1) Polaroid Camera with rainbow stripe & neck strap
+  const deskCamGroup = new THREE.Group();
+  deskCamGroup.position.set(0.13, 0.05, 0.02);
+  deskCamGroup.rotation.y = -0.34;
+  const camBodyWhite = new THREE.Mesh(
+    trackGeo(new THREE.BoxGeometry(0.16, 0.095, 0.13)),
+    mats.makeMat({ color: 0xebe2cf, emissive: 0x262118, emissiveIntensity: 0.25 })
+  );
+  camBodyWhite.position.y = 0.045;
+  const camBaseDark = new THREE.Mesh(
+    trackGeo(new THREE.BoxGeometry(0.165, 0.032, 0.15)),
+    mats.makeMat({ color: 0x222026 })
+  );
+  camBaseDark.position.set(0, -0.015, 0.01);
+  const camLens = new THREE.Mesh(
+    trackGeo(new THREE.CylinderGeometry(0.032, 0.036, 0.04, 8)),
+    mats.makeMat({ color: 0x16181f })
+  );
+  camLens.rotation.x = Math.PI / 2;
+  camLens.position.set(0, 0.042, 0.072);
+  const camLensGlass = new THREE.Mesh(
+    trackGeo(new THREE.CylinderGeometry(0.02, 0.02, 0.012, 8)),
+    mats.makeMat({ color: 0x5aa3c8, emissive: 0x204d66, emissiveIntensity: 0.55 })
+  );
+  camLensGlass.rotation.x = Math.PI / 2;
+  camLensGlass.position.set(0, 0.042, 0.09);
+  const camRedBtn = new THREE.Mesh(
+    trackGeo(new THREE.CylinderGeometry(0.012, 0.012, 0.014, 6)),
+    mats.makeMat({ color: 0xd93829, emissive: 0x450d08, emissiveIntensity: 0.45 })
+  );
+  camRedBtn.rotation.x = Math.PI / 2;
+  camRedBtn.position.set(0.052, 0.064, 0.068);
+  const camStripe = new THREE.Mesh(
+    trackGeo(new THREE.BoxGeometry(0.016, 0.05, 0.012)),
+    mats.makeMat({ color: 0xe68c32, emissive: 0x592f0b, emissiveIntensity: 0.35 })
+  );
+  camStripe.position.set(0, 0.014, 0.068);
+  const camStrap = new THREE.Mesh(
+    trackGeo(new THREE.TorusGeometry(0.095, 0.01, 4, 10, Math.PI * 1.15)),
+    mats.makeMat({ color: 0x5e3c24 })
+  );
+  camStrap.rotation.x = Math.PI / 2 - 0.14;
+  camStrap.position.set(-0.02, -0.022, -0.04);
+  deskCamGroup.add(camBodyWhite, camBaseDark, camLens, camLensGlass, camRedBtn, camStripe, camStrap);
+
+  // 2) Bestiary Book resting right beside the Polaroid camera
+  const deskBookGroup = new THREE.Group();
+  deskBookGroup.position.set(-0.15, 0.028, 0.02);
+  deskBookGroup.rotation.y = 0.22;
+  const dbCoverMat = mats.makeMat({
+    color: 0x472917,
+    emissive: 0x1a0d05,
+    emissiveIntensity: 0.28,
+  });
+  const dbCoverBottom = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(0.21, 0.012, 0.26)), dbCoverMat);
+  dbCoverBottom.position.y = -0.02;
+  const dbPages = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(0.19, 0.032, 0.24)), parchmentMat);
+  const dbCoverTop = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(0.21, 0.012, 0.26)), dbCoverMat);
+  dbCoverTop.position.y = 0.022;
+  const dbEmblem = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(0.07, 0.008, 0.09)), mats.brassMat);
+  dbEmblem.position.set(0, 0.028, 0);
+  deskBookGroup.add(dbCoverBottom, dbPages, dbCoverTop, dbEmblem);
+
+  studyDeskKitGroup.add(deskCamGroup, deskBookGroup);
+  studyDeskGroup.add(studyDeskKitGroup);
+
+  const studyDeskProxy = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(1.35, 1.15, 0.85)), hitProxyMat);
+  studyDeskProxy.position.set(0, 0.62, 0.04);
+  studyDeskGroup.add(studyDeskProxy);
+
+  tagObj(studyDeskGroup, 'cabin_study_desk');
+  cabinGroup.add(studyDeskGroup);
+  interactableTargets.push(studyDeskGroup);
+  interactables.push({
+    id: 'cabin_study_desk',
+    kind: 'study_desk',
+    label: 'Escrivaninha de Estudos',
+    hint: '[E] Pegar Câmera Polaroid e Bestiário',
+    x: 2.66,
+    y: baseY + 1.0,
+    z: -0.65,
+    radius: 3.0,
+  });
+
+  const syncStudyDeskKit = (visible: boolean) => {
+    studyDeskKitGroup.visible = visible;
+  };
 
   // B. Ceiling Cross-Beams & Hanging Dried Herb Bundles near Workbench
   const beamGeo = trackGeo(new THREE.BoxGeometry(7.0, 0.18, 0.18));
@@ -965,11 +1198,17 @@ export function buildCozyCabinDecor(input: BuildCabinDecorInput): CabinDecorRefs
   bedCandleLight.position.set(-2.82, 1.56, 2.96);
   cabinGroup.add(bedCandleLight);
 
-  // Bookcase top candle
-  addCozyCandle(3.04, 1.17, -1.16, 3.8);
+  // Relocated Bookcase top candle + warm desk lamp candle
+  addCozyCandle(-3.0, 1.17, 0.98, 3.8);
   const bookcaseCandleLight = new THREE.PointLight(0xffaa48, 0.92, 3.9, 1.45);
-  bookcaseCandleLight.position.set(2.86, 1.46, -1.14);
+  bookcaseCandleLight.position.set(-2.82, 1.46, 0.96);
   cabinGroup.add(bookcaseCandleLight);
+
+  // Study desk candle illumination
+  addCozyCandle(2.94, 0.97, -1.06, 5.1);
+  const studyCandleLight = new THREE.PointLight(0xffba63, 1.05, 4.1, 1.45);
+  studyCandleLight.position.set(2.74, 1.32, -0.96);
+  cabinGroup.add(studyCandleLight);
 
   // =========================================================================
   // 6. INTERACTIVE CENTRAL LAMP PULL CORD + PENDULUM PHYSICS
@@ -1550,6 +1789,189 @@ export function buildCozyCabinDecor(input: BuildCabinDecorInput): CabinDecorRefs
   );
   bedGroup.add(dragonflyPlushGroup);
 
+  // =========================================================================
+  // 10. POLAROID PHOTO GALLERY BOARD (Mural de Fotos na Parede Leste)
+  // =========================================================================
+  const galleryCanvas = document.createElement('canvas');
+  galleryCanvas.width = PHOTO_GALLERY_CANVAS_WIDTH;
+  galleryCanvas.height = PHOTO_GALLERY_CANVAS_HEIGHT;
+
+  const galleryTex = new THREE.CanvasTexture(galleryCanvas);
+  galleryTex.minFilter = THREE.NearestFilter;
+  galleryTex.magFilter = THREE.NearestFilter;
+  galleryTex.generateMipmaps = false;
+  galleryTex.colorSpace = THREE.SRGBColorSpace;
+  textures.push(galleryTex);
+
+  const photoGalleryGroup = new THREE.Group();
+  photoGalleryGroup.position.set(3.245, 2.15, 1.48);
+  photoGalleryGroup.rotation.y = -Math.PI / 2; // local +Z faces cabin interior (-X)
+
+  const galleryWoodMat = mats.makeMat({ color: 0x5c3720, map: mats.barkMat.map });
+  const galleryTrimMat = mats.makeMat({ color: 0x3b2213, map: mats.barkMat.map });
+  const galleryDisplayMat = mats.makeMat(
+    {
+      color: 0xffffff,
+      map: galleryTex,
+      emissive: 0xffe4b8,
+      emissiveMap: galleryTex,
+      emissiveIntensity: 0.22,
+    },
+    { affineScale: 0.28 }
+  );
+
+  // Recessed dark-oak backing slab & cork display face
+  const galleryBack = new THREE.Mesh(
+    trackGeo(new THREE.BoxGeometry(2.14, 1.48, 0.04)),
+    galleryTrimMat
+  );
+  galleryBack.position.set(0, 0, 0);
+
+  const galleryCorkFace = new THREE.Mesh(
+    trackGeo(new THREE.PlaneGeometry(2.04, 1.4)),
+    galleryDisplayMat
+  );
+  galleryCorkFace.position.set(0, 0, 0.023);
+
+  // 4 mitered wooden frame rails + bottom memorabilia ledge
+  const frameTop = new THREE.Mesh(
+    trackGeo(new THREE.BoxGeometry(2.24, 0.085, 0.075)),
+    galleryWoodMat
+  );
+  frameTop.position.set(0, 0.74, 0.014);
+
+  const frameBottomLedge = new THREE.Mesh(
+    trackGeo(new THREE.BoxGeometry(2.24, 0.08, 0.125)),
+    galleryWoodMat
+  );
+  frameBottomLedge.position.set(0, -0.74, 0.036);
+
+  const frameSideGeo = trackGeo(new THREE.BoxGeometry(0.085, 1.42, 0.075));
+  const frameLeft = new THREE.Mesh(frameSideGeo, galleryWoodMat);
+  frameLeft.position.set(-1.075, 0, 0.014);
+  const frameRight = new THREE.Mesh(frameSideGeo, galleryWoodMat);
+  frameRight.position.set(1.075, 0, 0.014);
+
+  // 4 brass corner brackets
+  const cornerGeo = trackGeo(new THREE.BoxGeometry(0.11, 0.11, 0.085));
+  for (const [cx, cy] of [
+    [-1.07, 0.74],
+    [1.07, 0.74],
+    [-1.07, -0.74],
+    [1.07, -0.74],
+  ]) {
+    const bracket = new THREE.Mesh(cornerGeo, mats.brassMat);
+    bracket.position.set(cx, cy, 0.018);
+    photoGalleryGroup.add(bracket);
+  }
+
+  // Overhanging brass gallery sconce light bar above the board
+  const sconceArmGeo = trackGeo(new THREE.BoxGeometry(0.035, 0.035, 0.14));
+  for (const ax of [-0.42, 0.42]) {
+    const arm = new THREE.Mesh(sconceArmGeo, mats.brassMat);
+    arm.position.set(ax, 0.785, 0.075);
+    photoGalleryGroup.add(arm);
+  }
+  const sconceHood = new THREE.Mesh(
+    trackGeo(new THREE.BoxGeometry(1.06, 0.045, 0.095)),
+    mats.brassMat
+  );
+  sconceHood.position.set(0, 0.8, 0.14);
+  sconceHood.rotation.x = 0.25;
+  const sconceBulb = new THREE.Mesh(
+    trackGeo(new THREE.BoxGeometry(0.96, 0.022, 0.055)),
+    trackMat(new THREE.MeshBasicMaterial({ color: 0xffdf9a, fog: false }))
+  );
+  sconceBulb.position.set(0, 0.78, 0.14);
+  photoGalleryGroup.add(sconceHood, sconceBulb);
+
+  // Bottom ledge souvenirs: spare Polaroid film box + brass pushpin tin
+  const spareFilmBox = new THREE.Mesh(
+    trackGeo(new THREE.BoxGeometry(0.12, 0.036, 0.075)),
+    mats.makeMat({ color: 0xe8dfd0 })
+  );
+  spareFilmBox.position.set(-0.68, -0.68, 0.056);
+  spareFilmBox.rotation.y = 0.14;
+  const spareFilmStripe = new THREE.Mesh(
+    trackGeo(new THREE.BoxGeometry(0.032, 0.038, 0.077)),
+    mats.makeMat({ color: 0xd96b27 })
+  );
+  spareFilmStripe.position.set(-0.65, -0.68, 0.056);
+  spareFilmStripe.rotation.y = 0.14;
+
+  const pinTin = new THREE.Mesh(
+    trackGeo(new THREE.CylinderGeometry(0.042, 0.046, 0.028, 6)),
+    mats.brassMat
+  );
+  pinTin.position.set(0.68, -0.686, 0.062);
+  const redTackCap = new THREE.Mesh(
+    trackGeo(new THREE.CylinderGeometry(0.014, 0.014, 0.016, 5)),
+    mats.makeMat({ color: 0xb8322c })
+  );
+  redTackCap.position.set(0.675, -0.668, 0.058);
+
+  const galleryHitProxy = new THREE.Mesh(
+    trackGeo(new THREE.BoxGeometry(2.26, 1.58, 0.42)),
+    hitProxyMat
+  );
+  galleryHitProxy.position.set(0, 0, 0.14);
+
+  photoGalleryGroup.add(
+    galleryBack,
+    galleryCorkFace,
+    frameTop,
+    frameBottomLedge,
+    frameLeft,
+    frameRight,
+    spareFilmBox,
+    spareFilmStripe,
+    pinTin,
+    redTackCap,
+    galleryHitProxy
+  );
+
+  tagObj(photoGalleryGroup, 'photo_gallery_board');
+  cabinGroup.add(photoGalleryGroup);
+  interactableTargets.push(photoGalleryGroup);
+  interactables.push({
+    id: 'photo_gallery_board',
+    kind: 'photo_gallery',
+    label: 'Mural de Fotos Polaroid',
+    hint: '[E] Ver Mural de Fotos',
+    x: 2.55,
+    y: baseY + 1.9,
+    z: 1.48,
+    radius: 3.1,
+  });
+
+  let lastGalleryDiscovered: ReadonlyArray<string> = [];
+  let lastGalleryPhotos: Partial<Record<BestiaryEntryId, CanvasImageSource>> = {};
+  let lastGalleryScenic: ReadonlyArray<ScenicPolaroidPhoto> = [];
+
+  const syncPhotoGalleryBoard = (
+    discoveredIds: ReadonlyArray<string>,
+    photoImages: Partial<Record<BestiaryEntryId, CanvasImageSource>>,
+    scenicPhotos: ReadonlyArray<ScenicPolaroidPhoto> = []
+  ) => {
+    lastGalleryDiscovered = [...discoveredIds];
+    lastGalleryPhotos = photoImages;
+    lastGalleryScenic = scenicPhotos;
+    drawCabinPhotoGalleryCanvas(
+      galleryCanvas,
+      discoveredIds,
+      photoImages,
+      scenicPhotos
+    );
+    galleryTex.needsUpdate = true;
+  };
+
+  syncPhotoGalleryBoard([], {}, []);
+  void ensureBestiaryPixelFontLoaded().then((loaded) => {
+    if (loaded) {
+      syncPhotoGalleryBoard(lastGalleryDiscovered, lastGalleryPhotos, lastGalleryScenic);
+    }
+  });
+
   const tmpColor = new THREE.Color();
   const lampOffColor = new THREE.Color(0x473828);
   const lampOnColor = new THREE.Color(0xffdf9a);
@@ -1641,8 +2063,8 @@ export function buildCozyCabinDecor(input: BuildCabinDecorInput): CabinDecorRefs
     hearthLight.intensity = (cauldronActive ? 1.72 : 1.38) * hearthPulse;
     emberGlowMat.emissiveIntensity = 1.25 + hearthPulse * 0.55;
 
-    const candleLights = [packCandleLight, bedCandleLight, bookcaseCandleLight];
-    const baseCandleIntensities = [1.05, 0.96, 0.9];
+    const candleLights = [packCandleLight, bedCandleLight, bookcaseCandleLight, studyCandleLight];
+    const baseCandleIntensities = [1.05, 0.96, 0.9, 1.02];
     for (let i = 0; i < candleFlames.length; i++) {
       const f = candleFlames[i];
       const wave = Math.sin(elapsed * 8.4 + f.phase * 2.1) * 0.1 + Math.cos(elapsed * 13.5 + f.phase) * 0.05;
@@ -1739,6 +2161,8 @@ export function buildCozyCabinDecor(input: BuildCabinDecorInput): CabinDecorRefs
     isDoorOpen,
     setDoorOpenImmediate,
     getDoorOpenProgress,
+    syncStudyDeskKit,
+    syncPhotoGalleryBoard,
     updateCabinAtmosphere,
   };
 }

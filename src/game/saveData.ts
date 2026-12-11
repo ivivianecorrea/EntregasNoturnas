@@ -8,6 +8,11 @@ import {
   SHELF_SLOT_COUNT,
 } from './alchemy';
 import { isValidDifficultyId } from './difficulty';
+import {
+  clampBestiarySpread,
+  isValidBestiaryEntryId,
+  type BestiaryEntryId,
+} from './bestiary';
 import { createInitialGardenBeds } from './garden';
 import { INPUT_MODE_ORDER } from './inputMode';
 import { START_HOUR } from './timeCycle';
@@ -53,6 +58,12 @@ function clampVolumeUnit(val: unknown, fallback = 1): number {
   return Math.max(0, Math.min(1, Math.round(val * 100) / 100));
 }
 
+export interface SerializableBestiaryProgress {
+  unlocked: boolean;
+  discoveredIds: BestiaryEntryId[];
+  lastPage: number;
+}
+
 export interface SerializableGameProgress {
   day: number;
   hourFloat: number;
@@ -87,6 +98,7 @@ export interface SerializableGameProgress {
   cabinOilCharges: number;
   carryingPurchasedOilBarrel: boolean;
   settings: GameSettings;
+  bestiary?: SerializableBestiaryProgress;
 }
 
 const finiteNonNeg = (val: unknown, fallback = 0): number =>
@@ -149,6 +161,14 @@ export function sanitizeSerializableProgress(
     ),
     cloakLevel: Math.min(3, intNonNeg(rawUpg.cloakLevel, defaultUpgrades.cloakLevel)),
     cauldronLevel: Math.min(3, intNonNeg(rawUpg.cauldronLevel, defaultUpgrades.cauldronLevel)),
+    cameraLensLevel: Math.min(
+      3,
+      intNonNeg(rawUpg.cameraLensLevel, defaultUpgrades.cameraLensLevel)
+    ),
+    cameraWideAngleLevel: Math.min(
+      3,
+      intNonNeg(rawUpg.cameraWideAngleLevel, defaultUpgrades.cameraWideAngleLevel)
+    ),
   };
 
   const defaultCons = createInitialConsumables();
@@ -298,6 +318,15 @@ export function sanitizeSerializableProgress(
     ),
     carryingPurchasedOilBarrel: Boolean(src.carryingPurchasedOilBarrel),
     settings,
+    bestiary: {
+      unlocked: Boolean(src.bestiary?.unlocked),
+      discoveredIds: Array.isArray(src.bestiary?.discoveredIds)
+        ? Array.from(
+            new Set(src.bestiary.discoveredIds.filter((id): id is BestiaryEntryId => isValidBestiaryEntryId(id)))
+          ).slice(0, 32)
+        : [],
+      lastPage: clampBestiarySpread(src.bestiary?.lastPage ?? 0),
+    },
   };
 }
 

@@ -91,6 +91,7 @@ const INITIAL_HUD: HudSnapshot = {
   packedBoxes: createEmptyPackedBoxes(),
   activeParcelTownId: null,
   hasWateringCan: false,
+  hasBestiaryKit: false,
   hasRaincoat: false,
   wearingRaincoat: false,
   hasCold: false,
@@ -104,6 +105,19 @@ const INITIAL_HUD: HudSnapshot = {
   equippedIngredientId: null,
   holdingEmptyFlask: false,
   holdingWateringCan: false,
+  holdingBestiary: false,
+  polaroidViewfinderActive: false,
+  polaroidZoom: 1,
+  polaroidMinZoom: 1,
+  polaroidMaxZoom: 2.2,
+  polaroidFlashAlpha: 0,
+  polaroidDeveloping: false,
+  bestiaryBookPhase: 'closed',
+  bestiaryBookSpread: 0,
+  bestiaryBookTotalSpreads: 23,
+  bestiaryDiscoveredCount: 0,
+  bestiaryTotalCount: 22,
+  bestiaryAlertText: null,
   backpackOpen: false,
   backpackEmpty: true,
   backpackHoveredItem: null,
@@ -542,6 +556,14 @@ export default function App() {
               onUseSprintTonic={() => engineRef.current?.useSprintTonic()}
               onUseHotTea={() => engineRef.current?.useHotTea()}
               onToggleRaincoat={() => engineRef.current?.toggleRaincoat()}
+              onTogglePolaroid={() => engineRef.current?.togglePolaroidViewfinder()}
+              onShootPolaroid={() => engineRef.current?.capturePolaroidPhoto()}
+              onAdjustPolaroidZoom={(deltaSteps) => engineRef.current?.adjustPolaroidZoom(deltaSteps)}
+              onToggleBestiary={() => engineRef.current?.toggleBestiaryInHand()}
+              onBestiaryPrevPage={() => engineRef.current?.stepBestiaryPage(-1)}
+              onBestiaryNextPage={() => engineRef.current?.stepBestiaryPage(1)}
+              onBestiaryIndex={() => engineRef.current?.jumpBestiaryToSpread(0)}
+              onBestiaryCloseBook={() => engineRef.current?.closeBestiaryBook(false)}
               onRequestLock={() => engineRef.current?.requestPointerLock()}
               onSkipWakeCutscene={() => engineRef.current?.skipWakeCutscene()}
             />
@@ -556,6 +578,14 @@ export default function App() {
               onDescendChange={(held) => engineRef.current?.setTouchDescendHeld(held)}
               onToggleRaincoat={() => engineRef.current?.toggleRaincoat()}
               onUseHotTea={() => engineRef.current?.useHotTea()}
+              onTogglePolaroid={() => engineRef.current?.togglePolaroidViewfinder()}
+              onShootPolaroid={() => engineRef.current?.capturePolaroidPhoto()}
+              onAdjustPolaroidZoom={(deltaSteps) => engineRef.current?.adjustPolaroidZoom(deltaSteps)}
+              onToggleBestiary={() => engineRef.current?.toggleBestiaryInHand()}
+              onBestiaryPrevPage={() => engineRef.current?.stepBestiaryPage(-1)}
+              onBestiaryNextPage={() => engineRef.current?.stepBestiaryPage(1)}
+              onBestiaryIndex={() => engineRef.current?.jumpBestiaryToSpread(0)}
+              onBestiaryCloseBook={() => engineRef.current?.closeBestiaryBook(false)}
             />
           </>
         )}

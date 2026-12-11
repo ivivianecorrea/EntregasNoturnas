@@ -12,6 +12,14 @@ interface TouchControlsProps {
   onDescendChange: (held: boolean) => void;
   onToggleRaincoat: () => void;
   onUseHotTea: () => void;
+  onTogglePolaroid: () => void;
+  onShootPolaroid: () => void;
+  onAdjustPolaroidZoom: (deltaSteps: number) => void;
+  onToggleBestiary: () => void;
+  onBestiaryPrevPage: () => void;
+  onBestiaryNextPage: () => void;
+  onBestiaryIndex: () => void;
+  onBestiaryCloseBook: () => void;
 }
 
 const STICK_MAX_RADIUS = 38;
@@ -27,6 +35,14 @@ export const TouchControls: React.FC<TouchControlsProps> = ({
   onDescendChange,
   onToggleRaincoat,
   onUseHotTea,
+  onTogglePolaroid,
+  onShootPolaroid,
+  onAdjustPolaroidZoom,
+  onToggleBestiary,
+  onBestiaryPrevPage,
+  onBestiaryNextPage,
+  onBestiaryIndex,
+  onBestiaryCloseBook,
 }) => {
   const stickZoneRef = useRef<HTMLDivElement | null>(null);
   const stickPointerIdRef = useRef<number | null>(null);
@@ -170,9 +186,151 @@ export const TouchControls: React.FC<TouchControlsProps> = ({
         </span>
       </div>
 
-      {/* Right Thumb: Contextual Action + Raincoat + Jump / Ascend / Descend */}
+      {/* Right Thumb: Contextual Action + Polaroid / Bestiary / Raincoat + Jump / Ascend / Descend */}
       <div className="pointer-events-auto fixed bottom-36 right-4 flex flex-col items-end gap-2.5 sm:bottom-40 sm:right-6">
-        <div className="flex items-center gap-2">
+        {hud.polaroidViewfinderActive ? (
+          <div className="flex flex-wrap items-center justify-end gap-2">
+            <button
+              type="button"
+              tabIndex={-1}
+              disabled={hud.polaroidZoom <= hud.polaroidMinZoom + 0.01}
+              onPointerDown={(e) => {
+                e.stopPropagation();
+                e.preventDefault();
+                onAdjustPolaroidZoom(-1);
+              }}
+              className="font-pixel ps1-hud-text min-h-[42px] touch-none cursor-pointer border-2 border-white/90 bg-black/55 px-3 py-2 text-sm font-bold uppercase text-white shadow-[2px_2px_0px_#000000] active:scale-95 disabled:opacity-45"
+            >
+              -Zoom
+            </button>
+            <button
+              type="button"
+              tabIndex={-1}
+              disabled={hud.polaroidZoom >= hud.polaroidMaxZoom - 0.01}
+              onPointerDown={(e) => {
+                e.stopPropagation();
+                e.preventDefault();
+                onAdjustPolaroidZoom(1);
+              }}
+              className="font-pixel ps1-hud-text min-h-[42px] touch-none cursor-pointer border-2 border-white/90 bg-black/55 px-3 py-2 text-sm font-bold uppercase text-white shadow-[2px_2px_0px_#000000] active:scale-95 disabled:opacity-45"
+            >
+              +Zoom
+            </button>
+            <button
+              type="button"
+              tabIndex={-1}
+              onPointerDown={(e) => {
+                e.stopPropagation();
+                e.preventDefault();
+                onTogglePolaroid();
+              }}
+              className="font-pixel ps1-hud-text min-h-[42px] touch-none cursor-pointer border-2 border-white/90 bg-black/55 px-3 py-2 text-sm font-bold uppercase text-white shadow-[2px_2px_0px_#000000] active:scale-95"
+            >
+              Fechar
+            </button>
+            <button
+              type="button"
+              tabIndex={-1}
+              onPointerDown={(e) => {
+                e.stopPropagation();
+                e.preventDefault();
+                onShootPolaroid();
+              }}
+              className="font-pixel ps1-hud-text min-h-[48px] touch-none cursor-pointer border-2 border-[#ffe885] bg-[#5c4308]/85 px-4 py-2 text-sm font-bold uppercase text-[#fff08a] shadow-[2px_2px_0px_#000000] active:scale-95"
+            >
+              Fotografar
+            </button>
+          </div>
+        ) : hud.holdingBestiary && hud.bestiaryBookPhase === 'open' ? (
+          <div className="flex flex-wrap items-center justify-end gap-2">
+            <button
+              type="button"
+              tabIndex={-1}
+              disabled={hud.bestiaryBookSpread <= 0}
+              onPointerDown={(e) => {
+                e.stopPropagation();
+                e.preventDefault();
+                onBestiaryPrevPage();
+              }}
+              className="font-pixel ps1-hud-text min-h-[42px] touch-none cursor-pointer border-2 border-white/90 bg-black/55 px-3 py-2 text-sm font-bold uppercase text-white shadow-[2px_2px_0px_#000000] active:scale-95 disabled:opacity-40"
+            >
+              &lt; Pág
+            </button>
+            <button
+              type="button"
+              tabIndex={-1}
+              disabled={hud.bestiaryBookSpread === 0}
+              onPointerDown={(e) => {
+                e.stopPropagation();
+                e.preventDefault();
+                onBestiaryIndex();
+              }}
+              className="font-pixel ps1-hud-text min-h-[42px] touch-none cursor-pointer border-2 border-white/90 bg-black/55 px-3 py-2 text-sm font-bold uppercase text-white shadow-[2px_2px_0px_#000000] active:scale-95 disabled:opacity-45"
+            >
+              Índice
+            </button>
+            <button
+              type="button"
+              tabIndex={-1}
+              disabled={hud.bestiaryBookSpread >= hud.bestiaryBookTotalSpreads - 1}
+              onPointerDown={(e) => {
+                e.stopPropagation();
+                e.preventDefault();
+                onBestiaryNextPage();
+              }}
+              className="font-pixel ps1-hud-text min-h-[42px] touch-none cursor-pointer border-2 border-white/90 bg-black/55 px-3 py-2 text-sm font-bold uppercase text-white shadow-[2px_2px_0px_#000000] active:scale-95 disabled:opacity-40"
+            >
+              Pág &gt;
+            </button>
+            <button
+              type="button"
+              tabIndex={-1}
+              onPointerDown={(e) => {
+                e.stopPropagation();
+                e.preventDefault();
+                onBestiaryCloseBook();
+              }}
+              className="font-pixel ps1-hud-text min-h-[42px] touch-none cursor-pointer border-2 border-[#ffe885] bg-[#4a3210]/80 px-3 py-2 text-sm font-bold uppercase text-[#fff08a] shadow-[2px_2px_0px_#000000] active:scale-95"
+            >
+              Fechar
+            </button>
+          </div>
+        ) : (
+        <div className="flex flex-wrap items-center justify-end gap-2">
+          {hud.hasBestiaryKit && (
+            <>
+              <button
+                type="button"
+                tabIndex={-1}
+                aria-label="Abrir câmera Polaroid"
+                onPointerDown={(e) => {
+                  e.stopPropagation();
+                  e.preventDefault();
+                  onTogglePolaroid();
+                }}
+                className="font-pixel ps1-hud-text min-h-[42px] touch-none cursor-pointer border-2 border-white/90 bg-black/50 px-3 py-2 text-sm font-bold uppercase text-white shadow-[2px_2px_0px_#000000] active:scale-95"
+              >
+                Câmera
+              </button>
+              <button
+                type="button"
+                tabIndex={-1}
+                aria-label="Bestiário"
+                onPointerDown={(e) => {
+                  e.stopPropagation();
+                  e.preventDefault();
+                  onToggleBestiary();
+                }}
+                className={`font-pixel ps1-hud-text min-h-[42px] touch-none cursor-pointer border-2 px-3 py-2 text-sm font-bold uppercase shadow-[2px_2px_0px_#000000] active:scale-95 ${
+                  hud.holdingBestiary
+                    ? 'border-[#ffe047] bg-[#5c4308]/75 text-[#fff08a]'
+                    : 'border-white/90 bg-black/50 text-white'
+                }`}
+              >
+                Bestiário
+              </button>
+            </>
+          )}
           {hud.consumables.hotTeas > 0 && (
             <button
               type="button"
@@ -228,6 +386,7 @@ export const TouchControls: React.FC<TouchControlsProps> = ({
             </button>
           )}
         </div>
+        )}
 
         <div className="flex items-end gap-2.5">
           {hud.isMounted && (

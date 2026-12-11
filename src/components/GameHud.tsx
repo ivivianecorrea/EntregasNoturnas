@@ -6,6 +6,7 @@ import {
   INGREDIENT_NAMES,
   POTION_NAMES,
 } from '../game/alchemy';
+import { getCameraZoomBounds } from '../game/bestiary';
 import { adaptControlPromptText } from '../game/inputMode';
 import type { HudSnapshot } from '../game/types';
 import { PixelBadgeIcon, PixelTrophyIcon } from './PixelBadgeIcon';
@@ -30,6 +31,14 @@ interface GameHudProps {
   onUseSprintTonic: () => void;
   onUseHotTea: () => void;
   onToggleRaincoat: () => void;
+  onTogglePolaroid: () => void;
+  onShootPolaroid: () => void;
+  onAdjustPolaroidZoom: (deltaSteps: number) => void;
+  onToggleBestiary: () => void;
+  onBestiaryPrevPage: () => void;
+  onBestiaryNextPage: () => void;
+  onBestiaryIndex: () => void;
+  onBestiaryCloseBook: () => void;
   onRequestLock: () => void;
   onSkipWakeCutscene: () => void;
 }
@@ -204,6 +213,14 @@ export const GameHud: React.FC<GameHudProps> = ({
   onUseSprintTonic,
   onUseHotTea,
   onToggleRaincoat,
+  onTogglePolaroid,
+  onShootPolaroid,
+  onAdjustPolaroidZoom,
+  onToggleBestiary,
+  onBestiaryPrevPage,
+  onBestiaryNextPage,
+  onBestiaryIndex,
+  onBestiaryCloseBook,
   onRequestLock,
   onSkipWakeCutscene,
 }) => {
@@ -462,8 +479,97 @@ export const GameHud: React.FC<GameHudProps> = ({
     );
   }
 
+  const lensDef = getCameraZoomBounds(
+    hud.upgrades.cameraLensLevel,
+    hud.upgrades.cameraWideAngleLevel
+  );
+
   return (
     <div className="pointer-events-none fixed inset-0 z-10 flex flex-col justify-between p-4 sm:p-6">
+      {hud.polaroidFlashAlpha > 0.01 && (
+        <div
+          className="pointer-events-none fixed inset-0 z-40 bg-[#fffef5]"
+          style={{ opacity: hud.polaroidFlashAlpha }}
+          aria-hidden="true"
+        />
+      )}
+      {hud.polaroidViewfinderActive && !modalOpen && (
+        <div
+          className="pointer-events-none fixed inset-0 z-20 flex flex-col items-center justify-between p-4 sm:p-8"
+          aria-label="Visor da Câmera Polaroid"
+        >
+          {/* Vintage dark aperture veil + framed Polaroid viewfinder window */}
+          <div className="pointer-events-none fixed inset-0 bg-black/30" aria-hidden="true" />
+          <div className="relative z-10 mt-14 flex flex-wrap items-center justify-center gap-3 text-xs font-bold uppercase tracking-wider text-white sm:text-sm">
+            <span className="ps1-hud-text border border-white/75 bg-black/60 px-2.5 py-1">
+              {lensDef.name}
+            </span>
+            <span className="ps1-hud-text border border-white/75 bg-black/60 px-2.5 py-1">
+              ZOOM x{hud.polaroidZoom.toFixed(1)} ({hud.polaroidMinZoom.toFixed(1)}x–{hud.polaroidMaxZoom.toFixed(1)}x)
+            </span>
+          </div>
+
+          {/* Center framing rectangle + '+' reticle */}
+          <div
+            className="pointer-events-none relative z-10 flex h-[56vh] w-[min(78vw,66vh)] items-center justify-center border-2 border-white/80 shadow-[0_0_0_200vmax_rgba(8,6,4,0.36)]"
+            aria-hidden="true"
+          >
+            {/* Corner ticks */}
+            <span className="absolute -left-1 -top-1 h-5 w-5 border-l-4 border-t-4 border-white" />
+            <span className="absolute -right-1 -top-1 h-5 w-5 border-r-4 border-t-4 border-white" />
+            <span className="absolute -bottom-1 -left-1 h-5 w-5 border-b-4 border-l-4 border-white" />
+            <span className="absolute -bottom-1 -right-1 h-5 w-5 border-b-4 border-r-4 border-white" />
+
+            {/* '+' Center Reticle */}
+            <div className="relative flex items-center justify-center">
+              <span className="h-0.5 w-6 bg-white shadow-[1px_1px_0px_#000000]" />
+              <span className="absolute h-6 w-0.5 bg-white shadow-[1px_1px_0px_#000000]" />
+            </div>
+          </div>
+
+          {/* Zoom & shutter controls bar */}
+          <div className="pointer-events-auto relative z-10 mb-20 flex flex-wrap items-center justify-center gap-2 sm:mb-16">
+            <button
+              type="button"
+              tabIndex={-1}
+              disabled={hud.polaroidZoom <= hud.polaroidMinZoom + 0.01}
+              onClick={(e) => {
+                e.currentTarget.blur();
+                onAdjustPolaroidZoom(-1);
+              }}
+              className="ps1-hud-btn cursor-pointer border-2 border-white/85 bg-black/60 px-2.5 py-1 text-sm font-bold text-white disabled:opacity-45"
+            >
+              - Zoom
+            </button>
+            <button
+              type="button"
+              tabIndex={-1}
+              disabled={hud.polaroidZoom >= hud.polaroidMaxZoom - 0.01}
+              onClick={(e) => {
+                e.currentTarget.blur();
+                onAdjustPolaroidZoom(1);
+              }}
+              className="ps1-hud-btn cursor-pointer border-2 border-white/85 bg-black/60 px-2.5 py-1 text-sm font-bold text-white disabled:opacity-45"
+            >
+              + Zoom
+            </button>
+            <button
+              type="button"
+              tabIndex={-1}
+              onClick={(e) => {
+                e.currentTarget.blur();
+                onShootPolaroid();
+              }}
+              className="ps1-hud-btn cursor-pointer border-2 border-[#ffe885] bg-black/75 px-3 py-1 text-sm font-bold text-[#ffe885]"
+            >
+              {isTouch ? 'Fotografar' : '[Clique] Fotografar'}
+            </button>
+            <span className="ps1-hud-text px-2 text-xs font-bold text-white/95 sm:text-sm">
+              {isTouch ? 'Toque em Câmera para guardar' : '[Scroll] Zoom · [X] Guardar'}
+            </span>
+          </div>
+        </div>
+      )}
       {hud.healAnimActive && <PixelHealingFlaskFpp key={hud.healAnimId} />}
       {hud.sneezeAnimActive && (
         <div
@@ -643,7 +749,10 @@ export const GameHud: React.FC<GameHudProps> = ({
             <span>{hud.barkCoins} cascas</span>
           </div>
 
-          {tutorialStep && !modalOpen && (
+          {tutorialStep &&
+            !modalOpen &&
+            !hud.polaroidViewfinderActive &&
+            !(hud.holdingBestiary && hud.bestiaryBookPhase !== 'closed') && (
             tutorialCollapsed ? (
               <button
                 type="button"
@@ -735,12 +844,24 @@ export const GameHud: React.FC<GameHudProps> = ({
             </div>
           </div>
         )}
+        {hud.bestiaryAlertText && (
+          <div
+            className="ps1-hud-text border-2 border-[#ffe885] bg-[#1a110a]/85 px-4 py-1.5 text-sm font-bold tracking-wide text-[#ffe885] shadow-[2px_2px_0px_#000000] sm:text-base"
+            role="status"
+            aria-live="polite"
+          >
+            {hud.bestiaryAlertText} ({hud.bestiaryDiscoveredCount}/{hud.bestiaryTotalCount})
+          </div>
+        )}
         {hud.toastMessage && (
           <div className="ps1-hud-text max-w-xl text-base font-bold leading-snug">
             {adaptControlPromptText(hud.toastMessage, hud.activeControlMode)}
           </div>
         )}
-        {!hud.isPointerLocked && !modalOpen && !isTouch && (
+        {!hud.isPointerLocked &&
+          !modalOpen &&
+          !isTouch &&
+          !(hud.holdingBestiary && hud.bestiaryBookPhase === 'open') && (
           <button
             type="button"
             tabIndex={-1}
@@ -756,7 +877,7 @@ export const GameHud: React.FC<GameHudProps> = ({
       </div>
 
       {/* CENTER RETICLE & INTERACTION PROMPT (Transparent, White Text + Hard Shadow) */}
-      {!hud.backpackOpen && (
+      {!hud.backpackOpen && !hud.polaroidViewfinderActive && !(hud.holdingBestiary && hud.bestiaryBookPhase === 'open') && (
         <div className="pointer-events-none fixed left-1/2 top-1/2 flex -translate-x-1/2 -translate-y-1/2 flex-col items-center">
           <div
             className={`bg-white shadow-[2px_2px_0px_#000000] transition-transform duration-150 ${
@@ -775,6 +896,69 @@ export const GameHud: React.FC<GameHudProps> = ({
               )}
             </div>
           )}
+        </div>
+      )}
+
+      {/* DIEGETIC 3D BESTIARY PAGE NAVIGATION BAR (No 2D Pop-up!) */}
+      {hud.holdingBestiary && !modalOpen && !hud.polaroidViewfinderActive && (
+        <div className="pointer-events-auto fixed bottom-24 left-1/2 z-20 flex -translate-x-1/2 flex-wrap items-center justify-center gap-2 sm:bottom-24">
+          {hud.bestiaryBookPhase === 'open' ? (
+            <>
+              <button
+                type="button"
+                tabIndex={-1}
+                disabled={hud.bestiaryBookSpread <= 0}
+                onClick={(e) => {
+                  e.currentTarget.blur();
+                  onBestiaryPrevPage();
+                }}
+                className="ps1-hud-btn cursor-pointer border border-white/80 bg-black/55 px-2.5 py-1 text-xs font-bold text-white disabled:opacity-40 sm:text-sm"
+              >
+                &lt; Pág. Ant.
+              </button>
+              <button
+                type="button"
+                tabIndex={-1}
+                disabled={hud.bestiaryBookSpread === 0}
+                onClick={(e) => {
+                  e.currentTarget.blur();
+                  onBestiaryIndex();
+                }}
+                className="ps1-hud-btn cursor-pointer border border-white/80 bg-black/55 px-2.5 py-1 text-xs font-bold text-white disabled:opacity-45 sm:text-sm"
+              >
+                Índice ({hud.bestiaryBookSpread}/{hud.bestiaryBookTotalSpreads - 1})
+              </button>
+              <button
+                type="button"
+                tabIndex={-1}
+                disabled={hud.bestiaryBookSpread >= hud.bestiaryBookTotalSpreads - 1}
+                onClick={(e) => {
+                  e.currentTarget.blur();
+                  onBestiaryNextPage();
+                }}
+                className="ps1-hud-btn cursor-pointer border border-white/80 bg-black/55 px-2.5 py-1 text-xs font-bold text-white disabled:opacity-40 sm:text-sm"
+              >
+                Próx. Pág. &gt;
+              </button>
+              <button
+                type="button"
+                tabIndex={-1}
+                onClick={(e) => {
+                  e.currentTarget.blur();
+                  onBestiaryCloseBook();
+                }}
+                className="ps1-hud-btn cursor-pointer border border-[#ffe885]/85 bg-black/55 px-2.5 py-1 text-xs font-bold text-[#ffe885] sm:text-sm"
+              >
+                Fechar Capa
+              </button>
+            </>
+          ) : hud.bestiaryBookPhase === 'closed' ? (
+            <span className="ps1-hud-text pointer-events-none text-xs font-bold text-white/95 sm:text-sm">
+              {isTouch
+                ? 'Toque no livro para abrir o Bestiário'
+                : '[Clique no Livro] Abrir Bestiário'}
+            </span>
+          ) : null}
         </div>
       )}
 
@@ -896,6 +1080,7 @@ export const GameHud: React.FC<GameHudProps> = ({
             hud.consumables.sprintTonics > 0 ||
             hud.consumables.hotTeas > 0 ||
             hud.hasWateringCan ||
+            hud.hasBestiaryKit ||
             hud.hasRaincoat ||
             hud.equippedPotionId !== null ||
             hud.equippedIngredientId !== null ||
@@ -920,6 +1105,42 @@ export const GameHud: React.FC<GameHudProps> = ({
                 <span className="ps1-hud-text text-base font-bold text-[#ffd98a]">
                   Barril de Óleo na carga ({hud.cabinOilCharges}/{hud.maxCabinOilCharges})
                 </span>
+              )}
+              {hud.hasBestiaryKit && (
+                <>
+                  <button
+                    type="button"
+                    tabIndex={-1}
+                    onClick={(e) => {
+                      e.currentTarget.blur();
+                      onTogglePolaroid();
+                    }}
+                    className={`ps1-hud-btn cursor-pointer whitespace-nowrap text-base font-bold ${
+                      hud.polaroidViewfinderActive
+                        ? 'text-[#ffe885] underline decoration-2 underline-offset-4'
+                        : ''
+                    } ${isTouch ? 'py-1' : ''}`}
+                  >
+                    {hud.polaroidViewfinderActive ? '> ' : ''}
+                    {keyTag('[X]')}Câmera
+                  </button>
+                  <button
+                    type="button"
+                    tabIndex={-1}
+                    onClick={(e) => {
+                      e.currentTarget.blur();
+                      onToggleBestiary();
+                    }}
+                    className={`ps1-hud-btn cursor-pointer whitespace-nowrap text-base font-bold ${
+                      hud.holdingBestiary
+                        ? 'text-[#ffe885] underline decoration-2 underline-offset-4'
+                        : ''
+                    } ${isTouch ? 'py-1' : ''}`}
+                  >
+                    {hud.holdingBestiary ? '> ' : ''}{keyTag('[Z]')}Bestiário ({hud.bestiaryDiscoveredCount}/
+                    {hud.bestiaryTotalCount})
+                  </button>
+                </>
               )}
               {hud.hasWateringCan && (
                 <button
@@ -1015,7 +1236,7 @@ export const GameHud: React.FC<GameHudProps> = ({
                     isTouch ? 'py-1' : ''
                   }`}
                 >
-                  {keyTag('[X]')}Corrida ({hud.consumables.sprintTonics})
+                  {keyTag('[K]')}Corrida ({hud.consumables.sprintTonics})
                 </button>
               )}
               {hud.consumables.hotTeas > 0 && (

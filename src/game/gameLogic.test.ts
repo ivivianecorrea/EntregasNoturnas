@@ -234,6 +234,37 @@ import {
   WAKE_SLEEP_DURATION,
   WAKE_STAND_POS,
 } from './wakeCutscene';
+import {
+  BESTIARY_CATEGORIES,
+  BESTIARY_ENTRIES,
+  BESTIARY_PAGE_CANVAS_HEIGHT,
+  BESTIARY_PAGE_CANVAS_WIDTH,
+  BESTIARY_PIXEL_FONT_FAMILY,
+  BESTIARY_TOTAL_ENTRIES,
+  BESTIARY_TOTAL_SPREADS,
+  buildPhotoGalleryPinEntries,
+  CAMERA_LENS_UPGRADES,
+  CAMERA_WIDE_ANGLE_UPGRADES,
+  clampBestiarySpread,
+  clampCameraZoom,
+  computePhotoGallerySlotLayouts,
+  drawCabinPhotoGalleryCanvas,
+  ensureBestiaryPixelFontLoaded,
+  evaluateCameraShotTargets,
+  getBestiaryCategoryIndexRows,
+  getBestiaryEntryForSpread,
+  getBestiarySpreadForEntry,
+  getCameraFovForZoom,
+  getCameraZoomBounds,
+  MAX_SCENIC_POLAROID_PHOTOS,
+  PHOTO_GALLERY_CANVAS_HEIGHT,
+  PHOTO_GALLERY_CANVAS_WIDTH,
+  PHOTO_GALLERY_MAX_SLOTS,
+  registerBestiaryPhotoSubjects,
+  resolveIndexCategoryClick,
+  stepCameraZoom,
+} from './bestiary';
+import { evaluateStudyPickupChoreography } from './viewmodel';
 
 test('time cycle transitions across all 4 phases (Tarde, Anoitecer, Noite, Madrugada)', () => {
   assert.equal(getTimePhase(13.5), 'Tarde');
@@ -2624,7 +2655,7 @@ test('animal-dropped ingredients craft distinct lantern oil and field survival r
   assert.equal(veloz.craftResult?.sprintTonicGain, 1);
 });
 
-test('first-delivery tutorial guides steps 1-7 from game start until first delivery completion', () => {
+test('first-delivery tutorial guides steps 1-10 from study kit pickup until first delivery completion', () => {
   const deliveries = createOrdersForDay(1, 1);
   const firstOrder = deliveries[0]; // elixir_orvalho -> flor_orvalho + cogumelo_vidro
   const baseState = {
@@ -2632,6 +2663,7 @@ test('first-delivery tutorial guides steps 1-7 from game start until first deliv
     deliveries,
     activeContractOrderId: null as string | null,
     hourFloat: 13.5,
+    hasBestiaryKit: true,
     ingredients: createEmptyIngredients(),
     craftedPotions: createEmptyPotions(),
     shelfPotions: createEmptyPotions(),
@@ -2645,63 +2677,74 @@ test('first-delivery tutorial guides steps 1-7 from game start until first deliv
     isMounted: false,
   };
 
-  // Step 1: Afternoon before sleeping
-  const s1 = getFirstDeliveryTutorialStep(baseState)!;
-  assert.equal(s1.stepNumber, 1);
-  assert.equal(s1.id, 'wait_night');
+  // Step 1: Afternoon before picking up Polaroid camera & Bestiary on study desk
+  const s1Study = getFirstDeliveryTutorialStep({
+    ...baseState,
+    hasBestiaryKit: false,
+  })!;
+  assert.equal(s1Study.stepNumber, 1);
+  assert.equal(s1Study.totalSteps, 10);
+  assert.equal(s1Study.id, 'collect_study_kit');
+  assert.ok(s1Study.instruction.includes('natureza ou de alguns... seres que podem aparecer na floresta'));
 
-  // Step 2: Nightfall without contract
-  const s2 = getFirstDeliveryTutorialStep({ ...baseState, hourFloat: 19.2 })!;
-  assert.equal(s2.stepNumber, 2);
-  assert.equal(s2.id, 'pick_order');
+  // Step 2: Afternoon after picking up study kit, before sleeping
+  const s2Wait = getFirstDeliveryTutorialStep(baseState)!;
+  assert.equal(s2Wait.stepNumber, 2);
+  assert.equal(s2Wait.totalSteps, 10);
+  assert.equal(s2Wait.id, 'wait_night');
 
-  // Step 3a: Contract chosen, missing ingredients
-  const s3Gather = getFirstDeliveryTutorialStep({
+  // Step 3: Nightfall without contract
+  const s3Order = getFirstDeliveryTutorialStep({ ...baseState, hourFloat: 19.2 })!;
+  assert.equal(s3Order.stepNumber, 3);
+  assert.equal(s3Order.id, 'pick_order');
+
+  // Step 4a: Contract chosen, missing ingredients
+  const s4Gather = getFirstDeliveryTutorialStep({
     ...baseState,
     hourFloat: 19.2,
     activeContractOrderId: firstOrder.id,
   })!;
-  assert.equal(s3Gather.stepNumber, 3);
-  assert.equal(s3Gather.id, 'gather_ingredients');
+  assert.equal(s4Gather.stepNumber, 4);
+  assert.equal(s4Gather.id, 'gather_ingredients');
 
-  // Step 3b: Both ingredients gathered, brew in cauldron
+  // Step 4b: Both ingredients gathered, brew in cauldron
   const ingBoth = {
     ...createEmptyIngredients(),
     flor_orvalho: 1,
     cogumelo_vidro: 1,
   };
-  const s3Brew = getFirstDeliveryTutorialStep({
+  const s4Brew = getFirstDeliveryTutorialStep({
     ...baseState,
     hourFloat: 19.2,
     activeContractOrderId: firstOrder.id,
     ingredients: ingBoth,
   })!;
-  assert.equal(s3Brew.stepNumber, 3);
-  assert.equal(s3Brew.id, 'brew_ingredients');
+  assert.equal(s4Brew.stepNumber, 4);
+  assert.equal(s4Brew.id, 'brew_ingredients');
 
-  // Step 4: Cauldron ready -> bottle with empty flask
-  const s4 = getFirstDeliveryTutorialStep({
+  // Step 5: Cauldron ready -> bottle with empty flask
+  const s5Bottle = getFirstDeliveryTutorialStep({
     ...baseState,
     hourFloat: 19.2,
     activeContractOrderId: firstOrder.id,
     cauldronIngredients: ['flor_orvalho', 'cogumelo_vidro'],
   })!;
-  assert.equal(s4.stepNumber, 4);
-  assert.equal(s4.id, 'bottle_potion');
+  assert.equal(s5Bottle.stepNumber, 5);
+  assert.equal(s5Bottle.id, 'bottle_potion');
 
-  // Step 5: Potion bottled -> pack and seal at packing bench
-  const s5 = getFirstDeliveryTutorialStep({
+  // Step 6: Potion bottled -> pack and seal at packing bench
+  const s6Pack = getFirstDeliveryTutorialStep({
     ...baseState,
     hourFloat: 19.2,
     activeContractOrderId: firstOrder.id,
     craftedPotions: { ...createEmptyPotions(), elixir_orvalho: 1 },
     equippedPotionId: 'elixir_orvalho',
   })!;
-  assert.equal(s5.stepNumber, 5);
-  assert.equal(s5.id, 'pack_potion');
+  assert.equal(s6Pack.stepNumber, 6);
+  assert.equal(s6Pack.id, 'pack_potion');
 
-  // Step 6: Box sealed -> mount dragonfly
-  const s6 = getFirstDeliveryTutorialStep({
+  // Step 7: Box sealed -> mount dragonfly
+  const s7Mount = getFirstDeliveryTutorialStep({
     ...baseState,
     hourFloat: 19.2,
     activeContractOrderId: firstOrder.id,
@@ -2709,11 +2752,11 @@ test('first-delivery tutorial guides steps 1-7 from game start until first deliv
     isCarryingBox: true,
     isMounted: false,
   })!;
-  assert.equal(s6.stepNumber, 6);
-  assert.equal(s6.id, 'mount_dragonfly');
+  assert.equal(s7Mount.stepNumber, 7);
+  assert.equal(s7Mount.id, 'mount_dragonfly');
 
-  // Step 7: Mounted with box -> fly and deliver
-  const s7 = getFirstDeliveryTutorialStep({
+  // Step 8: Mounted with box -> fly and deliver
+  const s8Deliver = getFirstDeliveryTutorialStep({
     ...baseState,
     hourFloat: 19.2,
     activeContractOrderId: firstOrder.id,
@@ -2721,24 +2764,24 @@ test('first-delivery tutorial guides steps 1-7 from game start until first deliv
     isCarryingBox: true,
     isMounted: true,
   })!;
-  assert.equal(s7.stepNumber, 7);
-  assert.equal(s7.id, 'deliver_order');
+  assert.equal(s8Deliver.stepNumber, 8);
+  assert.equal(s8Deliver.id, 'deliver_order');
 
-  // Step 8: Completed first delivery -> return safely to cabin
-  const s8Return = getFirstDeliveryTutorialStep({
+  // Step 9: Completed first delivery -> return safely to cabin
+  const s9Return = getFirstDeliveryTutorialStep({
     ...baseState,
     completedDeliveriesCount: 1,
     hourFloat: 20.0,
     playerX: -98,
     playerZ: 24,
   })!;
-  assert.equal(s8Return.stepNumber, 8);
-  assert.equal(s8Return.totalSteps, 9);
-  assert.equal(s8Return.id, 'return_cabin');
-  assert.equal(s8Return.instruction, 'Volte em segurança para a cabana.');
+  assert.equal(s9Return.stepNumber, 9);
+  assert.equal(s9Return.totalSteps, 10);
+  assert.equal(s9Return.id, 'return_cabin');
+  assert.equal(s9Return.instruction, 'Volte em segurança para a cabana.');
 
-  // Step 9: Back inside cabin -> sleep in bed to finish the day
-  const s9Sleep = getFirstDeliveryTutorialStep({
+  // Step 10: Back inside cabin -> sleep in bed to finish the day
+  const s10Sleep = getFirstDeliveryTutorialStep({
     ...baseState,
     completedDeliveriesCount: 1,
     hourFloat: 20.4,
@@ -2746,10 +2789,10 @@ test('first-delivery tutorial guides steps 1-7 from game start until first deliv
     playerZ: 0,
     isMounted: false,
   })!;
-  assert.equal(s9Sleep.stepNumber, 9);
-  assert.equal(s9Sleep.totalSteps, 9);
-  assert.equal(s9Sleep.id, 'sleep_finish_day');
-  assert.equal(s9Sleep.instruction, 'Durma na cama para finalizar o dia.');
+  assert.equal(s10Sleep.stepNumber, 10);
+  assert.equal(s10Sleep.totalSteps, 10);
+  assert.equal(s10Sleep.id, 'sleep_finish_day');
+  assert.equal(s10Sleep.instruction, 'Durma na cama para finalizar o dia.');
   assert.equal(TUTORIAL_COMPLETION_COIN_REWARD, 20);
 
   // After sleeping and completing tutorial -> tutorial disappears
@@ -4596,5 +4639,322 @@ test('computeRaincoatReminderMessage alerts outdoors in rain without raincoat an
   assert.equal(throttled.message, null);
   assert.equal(throttled.resetCooldown, false);
 });
+
+test('Polaroid camera lens upgrades, zoom stepping, and centered subject framing work deterministically', () => {
+  assert.equal(CAMERA_LENS_UPGRADES.length, 4);
+  const std = getCameraZoomBounds(0);
+  const astral = getCameraZoomBounds(3);
+  assert.ok(astral.maxZoom > std.maxZoom);
+  assert.equal(clampCameraZoom(99, 0), std.maxZoom);
+  assert.equal(clampCameraZoom(0.2, 0), std.minZoom);
+
+  const zUp = stepCameraZoom(1.0, 2, 0);
+  assert.equal(zUp, Number((1.0 + 2 * std.step).toFixed(2)));
+  const zDown = stepCameraZoom(zUp, -5, 0);
+  assert.equal(zDown, std.minZoom);
+
+  // Centered creature in crosshair wins over off-axis creature
+  const result = evaluateCameraShotTargets(
+    { x: 0, y: 1.7, z: 0 },
+    { x: 0, y: 0, z: -1 },
+    72,
+    1.6,
+    [
+      { id: 'rabbit', x: 3.2, y: 0.6, z: -8, radius: 0.6 },
+      { id: 'fox', x: 0.1, y: 1.5, z: -10, radius: 0.8 },
+      { id: 'deer', x: 0, y: 1.5, z: 12, radius: 1.2 }, // behind camera
+    ]
+  );
+  assert.ok(result.primaryTarget);
+  assert.equal(result.primaryTarget.id, 'fox');
+  assert.equal(result.allTargets.some((t) => t.id === 'deer'), false);
+
+  // Higher zoom detects creatures farther away cleanly
+  const farZoom1 = evaluateCameraShotTargets(
+    { x: 0, y: 1.7, z: 0 },
+    { x: 0, y: 0, z: -1 },
+    72,
+    1.0,
+    [{ id: 'owl', x: 0, y: 2.0, z: -44, radius: 0.8 }]
+  );
+  const farZoom2 = evaluateCameraShotTargets(
+    { x: 0, y: 1.7, z: 0 },
+    { x: 0, y: 0, z: -1 },
+    72,
+    2.2,
+    [{ id: 'owl', x: 0, y: 2.0, z: -44, radius: 0.8 }]
+  );
+  assert.equal(farZoom1.primaryTarget, null);
+  assert.equal(farZoom2.primaryTarget?.id, 'owl');
+});
+
+test('3D Bestiary covers all 22 forest/monster species, category index navigation, discovery registration, and headless audio', () => {
+  assert.equal(BESTIARY_CATEGORIES.length, 3);
+  assert.equal(BESTIARY_TOTAL_ENTRIES, 22);
+  assert.equal(BESTIARY_ENTRIES.length, 22);
+  assert.equal(BESTIARY_TOTAL_SPREADS, 23); // Spread 0 Index + 22 entries
+
+  assert.equal(clampBestiarySpread(-3), 0);
+  assert.equal(clampBestiarySpread(999), 22);
+  assert.equal(getBestiaryEntryForSpread(0), null);
+  const firstEntry = getBestiaryEntryForSpread(1)!;
+  assert.equal(firstEntry.category, 'hostile');
+  assert.equal(getBestiarySpreadForEntry(firstEntry.id), 1);
+
+  const reg = registerBestiaryPhotoSubjects(['fox'], ['fox', 'shadow_puller', 'bogus' as never]);
+  assert.deepEqual(reg.newlyDiscoveredIds, ['shadow_puller']);
+  assert.deepEqual(reg.updatedPhotoIds, ['fox', 'shadow_puller']);
+  assert.equal(reg.alertMessage, 'Foto adicionada ao Bestiário');
+  assert.ok(reg.nextIds.includes('fox') && reg.nextIds.includes('shadow_puller'));
+
+  const rows = getBestiaryCategoryIndexRows(reg.nextIds);
+  assert.equal(rows.length, 3);
+  assert.equal(rows[0].startSpread, 1);
+  assert.equal(rows[0].discoveredCount, 1);
+  assert.equal(rows[2].discoveredCount, 1);
+  assert.equal(resolveIndexCategoryClick(rows[1].uvYMin + 0.05, reg.nextIds), rows[1].startSpread);
+  assert.equal(resolveIndexCategoryClick(0.05, reg.nextIds), null);
+
+  // saveData preserves bestiary, telephoto cameraLensLevel, and wide-angle level within 40-key limit
+  const saved = sanitizeSerializableProgress({
+    day: 2,
+    upgrades: { ...createInitialUpgrades(), cameraLensLevel: 2, cameraWideAngleLevel: 3 },
+    bestiary: {
+      unlocked: true,
+      discoveredIds: ['fox', 'fox', 'shadow_puller', 'invalid_id' as never],
+      lastPage: 17,
+    },
+  });
+  assert.ok(saved);
+  assert.equal(saved.upgrades.cameraLensLevel, 2);
+  assert.equal(saved.upgrades.cameraWideAngleLevel, 3);
+  assert.equal(saved.bestiary?.unlocked, true);
+  assert.deepEqual(saved.bestiary?.discoveredIds, ['fox', 'shadow_puller']);
+  assert.equal(saved.bestiary?.lastPage, 17);
+  assert.ok(Object.keys(saved).length <= 40);
+
+  // Legacy saves without cameraWideAngleLevel default cleanly to 0
+  const legacySaved = sanitizeSerializableProgress({
+    day: 1,
+    upgrades: { ...createInitialUpgrades(), cameraLensLevel: 1 },
+  });
+  assert.ok(legacySaved);
+  assert.equal(legacySaved.upgrades.cameraWideAngleLevel, 0);
+
+  // Headless audio calls for study kit, Polaroid shutter/develop, and book pages
+  const audio = new GameAudio();
+  assert.doesNotThrow(() => {
+    audio.playStudyPickupClothAndStrap();
+    audio.playPolaroidShutter();
+    audio.playPolaroidDevelop();
+    audio.playBestiaryBookToggle(true);
+    audio.playBestiaryPageFlip();
+    audio.playBestiaryBookToggle(false);
+  });
+  audio.dispose();
+});
+
+test('town vendor sells telephoto and wide-angle camera lens upgrades up to level 3, expanding zoom & FOV limits', () => {
+  assert.equal(CAMERA_WIDE_ANGLE_UPGRADES.length, 4);
+  let coins = 300;
+  let upgrades = createInitialUpgrades();
+  const consumables = createInitialConsumables();
+
+  assert.equal(upgrades.cameraLensLevel, 0);
+  assert.equal(upgrades.cameraWideAngleLevel, 0);
+  const initialBounds = getCameraZoomBounds(upgrades.cameraLensLevel, upgrades.cameraWideAngleLevel);
+  assert.equal(initialBounds.minZoom, 1.0);
+  assert.equal(initialBounds.maxZoom, 2.2);
+
+  // Insufficient coins check for telephoto (cost 32) and wide-angle (cost 28)
+  const failTele = purchaseShopOffer('map_stall', 'camera_telephoto', 10, upgrades, consumables);
+  assert.equal(failTele.ok, false);
+  const failWide = purchaseShopOffer('map_stall', 'camera_wide_angle', 10, upgrades, consumables);
+  assert.equal(failWide.ok, false);
+
+  // Upgrade Telephoto 1..3 -> maxZoom reaches 5.5x, then rejects level 4 at MÁXIMO
+  for (let lvl = 1; lvl <= 3; lvl++) {
+    const res = purchaseShopOffer('map_stall', 'camera_telephoto', coins, upgrades, consumables);
+    assert.equal(res.ok, true);
+    coins = res.barkCoins;
+    upgrades = res.upgrades;
+    assert.equal(upgrades.cameraLensLevel, lvl);
+  }
+  const teleMax = purchaseShopOffer('map_stall', 'camera_telephoto', coins, upgrades, consumables);
+  assert.equal(teleMax.ok, false);
+  assert.equal(
+    SHOP_CATALOG.map_stall.offers.find((o) => o.id === 'camera_telephoto')!.statusLabel(upgrades, consumables),
+    'MÁXIMO'
+  );
+
+  // Upgrade Wide-Angle 1..3 -> minZoom drops to 0.7x, then rejects level 4 at MÁXIMO
+  for (let lvl = 1; lvl <= 3; lvl++) {
+    const res = purchaseShopOffer('map_stall', 'camera_wide_angle', coins, upgrades, consumables);
+    assert.equal(res.ok, true);
+    coins = res.barkCoins;
+    upgrades = res.upgrades;
+    assert.equal(upgrades.cameraWideAngleLevel, lvl);
+  }
+  const wideMax = purchaseShopOffer('map_stall', 'camera_wide_angle', coins, upgrades, consumables);
+  assert.equal(wideMax.ok, false);
+  assert.equal(
+    SHOP_CATALOG.map_stall.offers.find((o) => o.id === 'camera_wide_angle')!.statusLabel(upgrades, consumables),
+    'MÁXIMO'
+  );
+
+  const combined = getCameraZoomBounds(upgrades.cameraLensLevel, upgrades.cameraWideAngleLevel);
+  assert.equal(combined.minZoom, 0.7);
+  assert.equal(combined.maxZoom, 5.5);
+
+  // Stepping across 1.0x boundary navigates cleanly between 0.7x wide-angle and 5.5x telephoto
+  let z = 1.0;
+  z = stepCameraZoom(z, -3, upgrades.cameraLensLevel, upgrades.cameraWideAngleLevel);
+  assert.equal(z, 0.7);
+  assert.equal(getCameraFovForZoom(z), 100);
+
+  z = stepCameraZoom(z, 3, upgrades.cameraLensLevel, upgrades.cameraWideAngleLevel);
+  assert.equal(z, 1.0);
+  assert.equal(getCameraFovForZoom(z), 70);
+
+  z = stepCameraZoom(z, 1, upgrades.cameraLensLevel, upgrades.cameraWideAngleLevel);
+  assert.equal(z, 1.5);
+  assert.ok(getCameraFovForZoom(z) < 50);
+
+  // Wide-angle 0.7x captures wide off-axis subjects (~44 deg) that 1.0x misses
+  const wideSubject = [{ id: 'deer' as const, x: 9.8, y: 1.7, z: -10, radius: 0.7 }];
+  const shotAt1x = evaluateCameraShotTargets(
+    { x: 0, y: 1.7, z: 0 },
+    { x: 0, y: 0, z: -1 },
+    70,
+    1.0,
+    wideSubject
+  );
+  const shotAtWide = evaluateCameraShotTargets(
+    { x: 0, y: 1.7, z: 0 },
+    { x: 0, y: 0, z: -1 },
+    70,
+    0.7,
+    wideSubject
+  );
+  assert.equal(shotAt1x.primaryTarget, null);
+  assert.equal(shotAtWide.primaryTarget?.id, 'deer');
+});
+
+test('3D Bestiary uses >=1024x1280 crisp page resolution, [Z] Bestiary shortcut, and 4-stage 1.6s Polaroid neck-strap pickup', () => {
+  assert.ok(BESTIARY_PAGE_CANVAS_WIDTH >= 1024);
+  assert.ok(BESTIARY_PAGE_CANVAS_HEIGHT >= 1280);
+
+  // Touch prompt adaptation maps [X] -> Câmera and [Z] -> Bestiário cleanly
+  assert.equal(
+    adaptControlPromptText(
+      'Depois, use [X] para sacar a câmera e [Z] para abrir o Bestiário.',
+      'touch'
+    ),
+    'Depois, toque em Câmera para fotografar e em Bestiário para ler.'
+  );
+
+  // 4 stages across 1.6s:
+  // Stage 1 (0.0-0.4s): lifts from desk toward center FPP with overhead strap arch
+  const s1Start = evaluateStudyPickupChoreography(0.01);
+  const s1End = evaluateStudyPickupChoreography(0.38 / 1.6);
+  assert.equal(s1Start.stage, 1);
+  assert.equal(s1End.stage, 1);
+  assert.ok(s1End.camPos[1] > s1Start.camPos[1]);
+  assert.equal(s1Start.bookVisible, true);
+
+  // Stage 2 (0.4-1.0s): rises over top of head/camera with widened open strap arch
+  const s2Mid = evaluateStudyPickupChoreography(0.75 / 1.6);
+  assert.equal(s2Mid.stage, 2);
+  assert.ok(s2Mid.camPos[1] > 0.12);
+  assert.ok(s2Mid.camPos[2] > -0.35);
+  assert.ok(s2Mid.strapScale[0] > s1End.strapScale[0]);
+
+  // Stage 3 (1.0-1.5s): descends smoothly toward chest with gentle pendulum swing
+  const s3Mid = evaluateStudyPickupChoreography(1.22 / 1.6);
+  const s3Late = evaluateStudyPickupChoreography(1.46 / 1.6);
+  assert.equal(s3Mid.stage, 3);
+  assert.equal(s3Late.stage, 3);
+  assert.ok(s3Late.camPos[1] < -0.4);
+  assert.ok(Math.abs(s3Mid.camRot[2]) > 0.01);
+  assert.equal(s3Late.bookVisible, false);
+
+  // Stage 4 (1.5-1.6s): settles gently onto chest below FOV
+  const s4End = evaluateStudyPickupChoreography(0.99);
+  assert.equal(s4End.stage, 4);
+  assert.ok(s4End.camPos[1] <= -0.6);
+});
+
+test('3D Bestiary uses HUD Google Font (Silkscreen), awaits document.fonts safely, and keeps right-page copy concise', async () => {
+  assert.ok(BESTIARY_PIXEL_FONT_FAMILY.includes('Silkscreen'));
+  assert.ok(BESTIARY_PIXEL_FONT_FAMILY.includes('Press Start 2P'));
+  const loaded = await ensureBestiaryPixelFontLoaded();
+  assert.equal(typeof loaded, 'boolean');
+
+  for (const entry of BESTIARY_ENTRIES) {
+    assert.ok(entry.lore.length <= 120, `lore too long for ${entry.id}: ${entry.lore.length}`);
+    assert.ok(
+      entry.survivalTip.length <= 135,
+      `survivalTip too long for ${entry.id}: ${entry.survivalTip.length}`
+    );
+  }
+});
+
+test('cabin photo gallery board pins all discovered creature & scenic Polaroids inside crisp non-overlapping grid slots', () => {
+  assert.equal(PHOTO_GALLERY_MAX_SLOTS, 24);
+  const slots = computePhotoGallerySlotLayouts(
+    PHOTO_GALLERY_CANVAS_WIDTH,
+    PHOTO_GALLERY_CANVAS_HEIGHT
+  );
+  assert.equal(slots.length, PHOTO_GALLERY_MAX_SLOTS);
+  for (const slot of slots) {
+    assert.ok(slot.centerX - slot.cardW / 2 > 0);
+    assert.ok(slot.centerX + slot.cardW / 2 < PHOTO_GALLERY_CANVAS_WIDTH);
+    assert.ok(slot.centerY - slot.cardH / 2 > 75);
+    assert.ok(slot.centerY + slot.cardH / 2 < PHOTO_GALLERY_CANVAS_HEIGHT);
+  }
+
+  const fakeCanvas = {
+    width: PHOTO_GALLERY_CANVAS_WIDTH,
+    height: PHOTO_GALLERY_CANVAS_HEIGHT,
+    getContext: () => null,
+  } as unknown as HTMLCanvasElement;
+
+  const emptyStats = drawCabinPhotoGalleryCanvas(fakeCanvas, [], {}, []);
+  assert.deepEqual(emptyStats, { totalPinned: 0, creatureCount: 0, scenicCount: 0 });
+
+  const scenic = Array.from({ length: MAX_SCENIC_POLAROID_PHOTOS }, (_, idx) => ({
+    id: `scenic_${idx}`,
+    label: `Floresta · Dia ${idx + 1}`,
+    day: idx + 1,
+    dataUrl: 'data:image/png;base64,AAA',
+  }));
+  const pins = buildPhotoGalleryPinEntries(['shadow_puller', 'fox', 'owl'], {}, scenic);
+  assert.equal(pins.length, 3 + MAX_SCENIC_POLAROID_PHOTOS);
+  assert.equal(pins[0].id, 'shadow_puller');
+  assert.equal(pins[0].kind, 'bestiary');
+  assert.equal(pins[3].kind, 'scenic');
+
+  const populatedStats = drawCabinPhotoGalleryCanvas(
+    fakeCanvas,
+    ['shadow_puller', 'fox', 'owl'],
+    {},
+    scenic
+  );
+  assert.deepEqual(populatedStats, {
+    totalPinned: 3 + MAX_SCENIC_POLAROID_PHOTOS,
+    creatureCount: 3,
+    scenicCount: MAX_SCENIC_POLAROID_PHOTOS,
+  });
+
+  // Full 22-entry Bestiary plus scenic caps cleanly at 24 corkboard slots without overflow
+  const allCreatureIds = BESTIARY_ENTRIES.map((e) => e.id);
+  const fullStats = drawCabinPhotoGalleryCanvas(fakeCanvas, allCreatureIds, {}, scenic);
+  assert.equal(fullStats.totalPinned, PHOTO_GALLERY_MAX_SLOTS);
+  assert.equal(fullStats.creatureCount, BESTIARY_TOTAL_ENTRIES);
+  assert.equal(fullStats.scenicCount, PHOTO_GALLERY_MAX_SLOTS - BESTIARY_TOTAL_ENTRIES);
+});
+
+
+
 
 

@@ -109,9 +109,15 @@ const TOUCH_REPLACEMENTS: Array<[RegExp, string]> = [
   [/\[3\]/gi, ''],
   [/\[4\]/gi, ''],
   [/\[5\]/gi, ''],
+  [/use \[X\] para sacar a câmera e \[Z\] para abrir o Bestiário/gi, 'toque em Câmera para fotografar e em Bestiário para ler'],
+  [/Use \[X\] para sacar a câmera e \[Z\] para abrir o Bestiário/g, 'Toque em Câmera para fotografar e em Bestiário para ler'],
+  [/use \[X\] para sacar a câmera/gi, 'toque em Câmera para fotografar'],
+  [/Use \[X\] para sacar a câmera/g, 'Toque em Câmera para fotografar'],
+  [/\[X\]/gi, 'Câmera'],
+  [/\[Z\]/gi, 'Bestiário'],
+  [/\[K\]/gi, ''],
   [/\[G\]/gi, ''],
   [/\[T\]/gi, ''],
-  [/\[X\]/gi, ''],
 ];
 
 export function adaptControlPromptText(text: string, mode: ActiveControlMode): string {

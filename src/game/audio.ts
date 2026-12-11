@@ -3313,6 +3313,217 @@ export class GameAudio {
     }
   }
 
+  public playStudyPickupClothAndStrap() {
+    const ctx = this.ensureContext();
+    if (!ctx || this.muted) return;
+    const now = ctx.currentTime;
+
+    // Stage 1 (0.0s..0.4s): Soft linen & backpack fabric rustle
+    const clothSrc = ctx.createBufferSource();
+    clothSrc.buffer = this.createPinkNoiseBuffer(ctx, 0.55);
+    const clothBp = ctx.createBiquadFilter();
+    clothBp.type = 'bandpass';
+    clothBp.frequency.setValueAtTime(680, now);
+    clothBp.frequency.exponentialRampToValueAtTime(1180, now + 0.25);
+    clothBp.frequency.exponentialRampToValueAtTime(520, now + 0.5);
+    clothBp.Q.value = 1.15;
+    const clothGain = ctx.createGain();
+    clothGain.gain.setValueAtTime(0.0008, now);
+    clothGain.gain.linearRampToValueAtTime(0.055, now + 0.08);
+    clothGain.gain.linearRampToValueAtTime(0.032, now + 0.28);
+    clothGain.gain.exponentialRampToValueAtTime(0.0006, now + 0.52);
+    clothSrc.connect(clothBp);
+    clothBp.connect(clothGain);
+    clothGain.connect(this.getBus(ctx, 'sfx'));
+    clothSrc.start(now);
+    clothSrc.stop(now + 0.54);
+    this.scheduleDisconnect(clothGain, 620);
+
+    // Stage 2 (0.4s..1.0s): Camera leather strap lifting over the head
+    const strapT = now + 0.4;
+    const strapSrc = ctx.createBufferSource();
+    strapSrc.buffer = this.createPinkNoiseBuffer(ctx, 0.52);
+    const strapBp = ctx.createBiquadFilter();
+    strapBp.type = 'bandpass';
+    strapBp.frequency.setValueAtTime(480, strapT);
+    strapBp.frequency.exponentialRampToValueAtTime(980, strapT + 0.28);
+    strapBp.frequency.exponentialRampToValueAtTime(620, strapT + 0.48);
+    strapBp.Q.value = 1.5;
+    const strapGain = ctx.createGain();
+    strapGain.gain.setValueAtTime(0.0008, strapT);
+    strapGain.gain.linearRampToValueAtTime(0.052, strapT + 0.09);
+    strapGain.gain.exponentialRampToValueAtTime(0.0006, strapT + 0.5);
+    strapSrc.connect(strapBp);
+    strapBp.connect(strapGain);
+    strapGain.connect(this.getBus(ctx, 'sfx'));
+    strapSrc.start(strapT);
+    strapSrc.stop(strapT + 0.52);
+    this.scheduleDisconnect(strapGain, 980);
+
+    // Stage 3-4 (~1.25s): Soft cloth settle as camera rests onto chest
+    const settleT = now + 1.22;
+    const settleSrc = ctx.createBufferSource();
+    settleSrc.buffer = this.createPinkNoiseBuffer(ctx, 0.26);
+    const settleBp = ctx.createBiquadFilter();
+    settleBp.type = 'bandpass';
+    settleBp.frequency.setValueAtTime(420, settleT);
+    settleBp.frequency.exponentialRampToValueAtTime(260, settleT + 0.22);
+    settleBp.Q.value = 1.4;
+    const settleGain = ctx.createGain();
+    settleGain.gain.setValueAtTime(0.0008, settleT);
+    settleGain.gain.linearRampToValueAtTime(0.038, settleT + 0.05);
+    settleGain.gain.exponentialRampToValueAtTime(0.0006, settleT + 0.24);
+    settleSrc.connect(settleBp);
+    settleBp.connect(settleGain);
+    settleGain.connect(this.getBus(ctx, 'sfx'));
+    settleSrc.start(settleT);
+    settleSrc.stop(settleT + 0.25);
+    this.scheduleDisconnect(settleGain, 1520);
+
+    this.playTone(440, 0.09, 'triangle', 0.032, 'sfx');
+    setTimeout(() => this.playTone(587.33, 0.14, 'sine', 0.035, 'sfx'), 420);
+  }
+
+  public playPolaroidShutter() {
+    const ctx = this.ensureContext();
+    if (!ctx || this.muted) return;
+    const now = ctx.currentTime;
+
+    // 1. Crisp mechanical double-leaf shutter snap
+    const snapSrc = ctx.createBufferSource();
+    snapSrc.buffer = this.createPinkNoiseBuffer(ctx, 0.11);
+    const snapHp = ctx.createBiquadFilter();
+    snapHp.type = 'highpass';
+    snapHp.frequency.value = 1650;
+    const snapGain = ctx.createGain();
+    snapGain.gain.setValueAtTime(0.001, now);
+    snapGain.gain.linearRampToValueAtTime(0.11, now + 0.004);
+    snapGain.gain.exponentialRampToValueAtTime(0.0008, now + 0.075);
+    snapSrc.connect(snapHp);
+    snapHp.connect(snapGain);
+    snapGain.connect(this.getBus(ctx, 'sfx'));
+    snapSrc.start(now);
+    snapSrc.stop(now + 0.085);
+    this.scheduleDisconnect(snapGain, 150);
+
+    // 2. Shutter spring click + subtle flash capacitor chirp
+    const clickOsc = ctx.createOscillator();
+    clickOsc.type = 'square';
+    clickOsc.frequency.setValueAtTime(980, now);
+    clickOsc.frequency.exponentialRampToValueAtTime(220, now + 0.032);
+    const clickGain = ctx.createGain();
+    clickGain.gain.setValueAtTime(0.055, now);
+    clickGain.gain.exponentialRampToValueAtTime(0.0006, now + 0.036);
+    clickOsc.connect(clickGain);
+    clickGain.connect(this.getBus(ctx, 'sfx'));
+    clickOsc.start(now);
+    clickOsc.stop(now + 0.042);
+
+    const flashOsc = ctx.createOscillator();
+    flashOsc.type = 'sine';
+    flashOsc.frequency.setValueAtTime(1620, now + 0.025);
+    flashOsc.frequency.exponentialRampToValueAtTime(2480, now + 0.16);
+    const flashGain = ctx.createGain();
+    flashGain.gain.setValueAtTime(0.0006, now + 0.025);
+    flashGain.gain.linearRampToValueAtTime(0.024, now + 0.045);
+    flashGain.gain.exponentialRampToValueAtTime(0.0005, now + 0.18);
+    flashOsc.connect(flashGain);
+    flashGain.connect(this.getBus(ctx, 'sfx'));
+    flashOsc.start(now + 0.025);
+    flashOsc.stop(now + 0.19);
+  }
+
+  public playPolaroidDevelop() {
+    const ctx = this.ensureContext();
+    if (!ctx || this.muted) return;
+    const now = ctx.currentTime;
+
+    // 1. Classic Polaroid film motor ejection whir (0.0 -> 0.42s)
+    const whirOsc = ctx.createOscillator();
+    whirOsc.type = 'sawtooth';
+    whirOsc.frequency.setValueAtTime(142, now);
+    whirOsc.frequency.linearRampToValueAtTime(178, now + 0.16);
+    whirOsc.frequency.linearRampToValueAtTime(128, now + 0.4);
+    const whirBp = ctx.createBiquadFilter();
+    whirBp.type = 'bandpass';
+    whirBp.frequency.value = 520;
+    whirBp.Q.value = 1.9;
+    const whirGain = ctx.createGain();
+    whirGain.gain.setValueAtTime(0.0008, now);
+    whirGain.gain.linearRampToValueAtTime(0.055, now + 0.04);
+    whirGain.gain.setValueAtTime(0.048, now + 0.3);
+    whirGain.gain.exponentialRampToValueAtTime(0.0008, now + 0.43);
+    whirOsc.connect(whirBp);
+    whirBp.connect(whirGain);
+    whirGain.connect(this.getBus(ctx, 'sfx'));
+    whirOsc.start(now);
+    whirOsc.stop(now + 0.45);
+
+    // 2. Crisp paper-roller slide & gentle developing shimmer
+    const slideSrc = ctx.createBufferSource();
+    slideSrc.buffer = this.createPinkNoiseBuffer(ctx, 0.55);
+    const slideBp = ctx.createBiquadFilter();
+    slideBp.type = 'bandpass';
+    slideBp.frequency.setValueAtTime(1450, now);
+    slideBp.frequency.exponentialRampToValueAtTime(2200, now + 0.38);
+    slideBp.Q.value = 1.4;
+    const slideGain = ctx.createGain();
+    slideGain.gain.setValueAtTime(0.0006, now);
+    slideGain.gain.linearRampToValueAtTime(0.036, now + 0.06);
+    slideGain.gain.exponentialRampToValueAtTime(0.0006, now + 0.44);
+    slideSrc.connect(slideBp);
+    slideBp.connect(slideGain);
+    slideGain.connect(this.getBus(ctx, 'sfx'));
+    slideSrc.start(now);
+    slideSrc.stop(now + 0.46);
+    this.scheduleDisconnect(slideGain, 550);
+  }
+
+  public playBestiaryBookToggle(opening: boolean) {
+    const ctx = this.ensureContext();
+    if (!ctx || this.muted) return;
+    const now = ctx.currentTime;
+
+    // Soft leather thump + brass clasp
+    const thumpOsc = ctx.createOscillator();
+    thumpOsc.type = 'triangle';
+    thumpOsc.frequency.setValueAtTime(opening ? 135 : 175, now);
+    thumpOsc.frequency.exponentialRampToValueAtTime(opening ? 210 : 88, now + 0.08);
+    const thumpGain = ctx.createGain();
+    thumpGain.gain.setValueAtTime(0.001, now);
+    thumpGain.gain.linearRampToValueAtTime(0.055, now + 0.008);
+    thumpGain.gain.exponentialRampToValueAtTime(0.0006, now + 0.095);
+    thumpOsc.connect(thumpGain);
+    thumpGain.connect(this.getBus(ctx, 'sfx'));
+    thumpOsc.start(now);
+    thumpOsc.stop(now + 0.1);
+
+    this.playTone(opening ? 620 : 410, 0.05, 'sine', 0.025, 'sfx');
+  }
+
+  public playBestiaryPageFlip() {
+    const ctx = this.ensureContext();
+    if (!ctx || this.muted) return;
+    const now = ctx.currentTime;
+    const src = ctx.createBufferSource();
+    src.buffer = this.createPinkNoiseBuffer(ctx, 0.2);
+    const bp = ctx.createBiquadFilter();
+    bp.type = 'bandpass';
+    bp.frequency.setValueAtTime(980, now);
+    bp.frequency.exponentialRampToValueAtTime(2150, now + 0.14);
+    bp.Q.value = 1.3;
+    const gain = ctx.createGain();
+    gain.gain.setValueAtTime(0.0006, now);
+    gain.gain.linearRampToValueAtTime(0.046, now + 0.03);
+    gain.gain.exponentialRampToValueAtTime(0.0006, now + 0.16);
+    src.connect(bp);
+    bp.connect(gain);
+    gain.connect(this.getBus(ctx, 'sfx'));
+    src.start(now);
+    src.stop(now + 0.17);
+    this.scheduleDisconnect(gain, 240);
+  }
+
   public isJumpscareAudioPlaying(): boolean {
     return this.jumpscareActive;
   }

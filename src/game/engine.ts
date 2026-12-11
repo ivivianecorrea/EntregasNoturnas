@@ -25,6 +25,28 @@ import {
   TUTORIAL_COMPLETION_COIN_REWARD,
 } from './alchemy';
 import { detectFootstepSurface, GameAudio } from './audio';
+import {
+  BESTIARY_ENTRY_BY_ID,
+  BESTIARY_TOTAL_ENTRIES,
+  BESTIARY_TOTAL_SPREADS,
+  buildFallbackBestiaryPortraitDataUrl,
+  clampBestiarySpread,
+  clampCameraZoom,
+  ensureBestiaryPixelFontLoaded,
+  evaluateCameraShotTargets,
+  getCameraFovForZoom,
+  getCameraZoomBounds,
+  loadBestiaryPhotosCache,
+  loadScenicPolaroidsCache,
+  MAX_SCENIC_POLAROID_PHOTOS,
+  registerBestiaryPhotoSubjects,
+  saveBestiaryPhotosCache,
+  saveScenicPolaroidsCache,
+  stepCameraZoom,
+  type BestiaryEntryId,
+  type CameraSubjectCandidate,
+  type ScenicPolaroidPhoto,
+} from './bestiary';
 import { scareFaunaOnSneeze, updateForestFaunaAnimations } from './faunaBuilder';
 import {
   advanceGardenBedNight,
@@ -210,6 +232,11 @@ const WATERING_ANIM_DURATION = 0.95;
 const SNEEZE_ANIM_DURATION = 0.58;
 const BACKPACK_OPEN_DURATION = 0.40;
 const BACKPACK_CLOSE_DURATION = 0.36;
+const STUDY_PICKUP_ANIM_DURATION = 1.6;
+const POLAROID_DEVELOP_ANIM_DURATION = 2.4;
+const BESTIARY_COVER_OPEN_DURATION = 0.34;
+const BESTIARY_COVER_CLOSE_DURATION = 0.28;
+const BESTIARY_PAGE_FLIP_DURATION = 0.24;
 
 export function computeRaincoatReminderMessage(input: {
   rainIntensity: number;
@@ -381,6 +408,28 @@ export class VesperaEngine {
   private dragonflyBankAngle = 0;
   private dragonflyParkBaseY = this.world.dragonflyRestPos.y;
   private hasWateringCan = false;
+  private hasBestiaryKit = false;
+  private bestiaryDiscoveredIds: BestiaryEntryId[] = [];
+  private bestiaryLastSpread = 0;
+  private bestiaryBookPhase: 'closed' | 'opening' | 'open' | 'closing' = 'closed';
+  private bestiaryBookOpenProgress = 0;
+  private bestiaryPendingCloseUnequip = false;
+  private bestiaryFlipProgress = 0;
+  private bestiaryFlipDirection = 1;
+  private polaroidViewfinderActive = false;
+  private polaroidZoom = 1.0;
+  private polaroidFlashAlpha = 0;
+  private polaroidDevelopTimer = 0;
+  private pendingGalleryPinSync = false;
+  private studyPickupAnimTimer = 0;
+  private bestiaryAlertText: string | null = null;
+  private bestiaryAlertTimer = 0;
+  private bestiaryPhotos: Partial<Record<BestiaryEntryId, string>> = {};
+  private bestiaryPhotoImages: Partial<Record<BestiaryEntryId, HTMLCanvasElement | HTMLImageElement>> =
+    {};
+  private scenicPolaroidPhotos: ScenicPolaroidPhoto[] = [];
+  private photoCaptureRT: THREE.WebGLRenderTarget;
+  private photoCapturePixels = new Uint8Array(112 * 96 * 4);
   private hasRaincoat = false;
   private wearingRaincoat = false;
   private soakedIntensity = 0;
@@ -427,6 +476,9 @@ export class VesperaEngine {
     oilFlasks: number;
     potionsCarried: number;
     hasWateringCan: boolean;
+    hasBestiaryKit?: boolean;
+    bestiaryDiscoveredIds?: BestiaryEntryId[];
+    bestiaryLastSpread?: number;
     hasRaincoat?: boolean;
     wearingRaincoat?: boolean;
     coldState?: ColdExposureState;
@@ -643,6 +695,18 @@ export class VesperaEngine {
     });
     this.ps1PostPass.setInputTexture(this.ps1RenderTarget.texture);
 
+    this.photoCaptureRT = new THREE.WebGLRenderTarget(112, 96, {
+      minFilter: THREE.NearestFilter,
+      magFilter: THREE.NearestFilter,
+      generateMipmaps: false,
+      depthBuffer: true,
+      type: THREE.UnsignedByteType,
+    });
+    this.bestiaryPhotos = loadBestiaryPhotosCache();
+    this.scenicPolaroidPhotos = loadScenicPolaroidsCache();
+    this.hydrateBestiaryPhotoImages();
+    this.syncPhotoGalleryBoard();
+
     this.scene = new THREE.Scene();
     this.fog = new THREE.Fog(0x735b46, 15, 62);
     this.scene.fog = this.fog;
@@ -754,6 +818,7 @@ export class VesperaEngine {
     }
     this.world.wateringCanProp.visible = !this.hasWateringCan;
     this.world.syncRaincoatRack(!this.hasRaincoat);
+    this.world.syncStudyDeskKit(!this.hasBestiaryKit);
   }
 
   private setMode(next: GameMode) {
@@ -767,6 +832,7 @@ export class VesperaEngine {
       this.activeBedId = null;
       this.activeDialogue = null;
       this.activeOverlay = 'none';
+      this.closePolaroidViewfinder(false);
       this.snapCloseBackpack3D();
       this.keysHeld.clear();
       this.resetTouchInputs();
@@ -801,6 +867,25 @@ export class VesperaEngine {
     this.cabinOilCharges = MAX_CABIN_OIL_CHARGES;
     this.carryingPurchasedOilBarrel = false;
     this.hasWateringCan = false;
+    this.hasBestiaryKit = false;
+    this.bestiaryDiscoveredIds = [];
+    this.bestiaryLastSpread = 0;
+    this.bestiaryBookPhase = 'closed';
+    this.bestiaryBookOpenProgress = 0;
+    this.bestiaryPendingCloseUnequip = false;
+    this.bestiaryFlipProgress = 0;
+    this.polaroidViewfinderActive = false;
+    this.polaroidZoom = 1.0;
+    this.polaroidFlashAlpha = 0;
+    this.polaroidDevelopTimer = 0;
+    this.pendingGalleryPinSync = false;
+    this.scenicPolaroidPhotos = [];
+    saveScenicPolaroidsCache(this.scenicPolaroidPhotos);
+    this.studyPickupAnimTimer = 0;
+    this.bestiaryAlertText = null;
+    this.bestiaryAlertTimer = 0;
+    this.camera.fov = 70;
+    this.camera.updateProjectionMatrix();
     this.hasRaincoat = false;
     this.wearingRaincoat = false;
     this.soakedIntensity = 0;
@@ -895,6 +980,12 @@ export class VesperaEngine {
     this.oilFlasks = snap.oilFlasks;
     this.potionsCarried = snap.potionsCarried;
     this.hasWateringCan = snap.hasWateringCan;
+    this.hasBestiaryKit = Boolean(snap.hasBestiaryKit);
+    this.bestiaryDiscoveredIds = snap.bestiaryDiscoveredIds
+      ? [...snap.bestiaryDiscoveredIds]
+      : [];
+    this.bestiaryLastSpread = clampBestiarySpread(snap.bestiaryLastSpread ?? 0);
+    this.hydrateBestiaryPhotoImages();
     this.hasRaincoat = Boolean(snap.hasRaincoat);
     this.wearingRaincoat = Boolean(snap.wearingRaincoat) && this.hasRaincoat;
     this.soakedIntensity = 0;
@@ -964,6 +1055,9 @@ export class VesperaEngine {
       oilFlasks: this.oilFlasks,
       potionsCarried: this.potionsCarried,
       hasWateringCan: this.hasWateringCan,
+      hasBestiaryKit: this.hasBestiaryKit,
+      bestiaryDiscoveredIds: [...this.bestiaryDiscoveredIds],
+      bestiaryLastSpread: this.bestiaryLastSpread,
       hasRaincoat: this.hasRaincoat,
       wearingRaincoat: this.wearingRaincoat,
       coldState: { ...this.coldState },
@@ -1022,9 +1116,22 @@ export class VesperaEngine {
     this.equippedPotionId = null;
     this.equippedIngredientId = null;
     this.emptyFlasks = 0;
+    this.polaroidViewfinderActive = false;
+    this.polaroidZoom = 1.0;
+    this.polaroidFlashAlpha = 0;
+    this.polaroidDevelopTimer = 0;
+    this.studyPickupAnimTimer = 0;
+    this.bestiaryBookPhase = 'closed';
+    this.bestiaryBookOpenProgress = 0;
+    this.bestiaryPendingCloseUnequip = false;
+    this.bestiaryFlipProgress = 0;
+    this.camera.fov = 70;
+    this.camera.updateProjectionMatrix();
     this.packingSealedFlashTimer = 0;
     this.syncCauldronVisuals();
     this.syncRecipePoster();
+    this.refreshBestiaryView();
+    this.syncPhotoGalleryBoard();
     this.world.syncPackingCrate(this.packingBenchPotionId, false);
     this.world.oilLevelMesh.scale.y = Math.max(0.06, this.cabinOilCharges / MAX_CABIN_OIL_CHARGES);
     this.world.dragonflyOilBarrelGroup.visible = this.carryingPurchasedOilBarrel;
@@ -1278,6 +1385,7 @@ export class VesperaEngine {
       emptyFlasks: this.emptyFlasks,
       ingredients: this.ingredients,
       hasWateringCan: this.hasWateringCan,
+      hasBestiaryKit: this.hasBestiaryKit,
     });
     this.backpackEmpty = entries.length === 0;
   }
@@ -1395,7 +1503,12 @@ export class VesperaEngine {
         this.equippedPotionId = null;
         this.equippedIngredientId = null;
         this.wateringAnimTimer = 0;
+        this.resetBestiaryBookState();
         this.audio.playTone(390, 0.07, 'triangle', 0.055);
+      }
+    } else if (entry.kind === 'bestiary') {
+      if (this.hasBestiaryKit) {
+        this.equipBestiaryInHand();
       }
     }
     this.closeBackpack3D();
@@ -1425,6 +1538,11 @@ export class VesperaEngine {
 
     this.barkCoins = res.barkCoins;
     this.upgrades = res.upgrades;
+    this.polaroidZoom = clampCameraZoom(
+      this.polaroidZoom,
+      this.upgrades.cameraLensLevel,
+      this.upgrades.cameraWideAngleLevel
+    );
     this.consumables = res.consumables;
     this.maxHealth = getMaxHealthForUpgrade(this.upgrades);
     if (res.healthGain > 0) {
@@ -1578,6 +1696,13 @@ export class VesperaEngine {
       }
       this.equippedPotionId = null;
       this.equippedIngredientId = null;
+    } else if (this.leftHandItem === 'bestiary') {
+      if (!this.hasBestiaryKit) {
+        this.leftHandItem = 'none';
+        this.resetBestiaryBookState();
+      }
+      this.equippedPotionId = null;
+      this.equippedIngredientId = null;
     } else {
       this.equippedPotionId = null;
       this.equippedIngredientId = null;
@@ -1594,6 +1719,7 @@ export class VesperaEngine {
     this.equippedPotionId = potionId;
     this.equippedIngredientId = null;
     this.wateringAnimTimer = 0;
+    this.resetBestiaryBookState();
     this.activeOverlay = 'none';
     this.keysHeld.clear();
     this.audio.playTone(420, 0.07, 'triangle', 0.06);
@@ -1610,6 +1736,7 @@ export class VesperaEngine {
     this.equippedIngredientId = ingredientId;
     this.equippedPotionId = null;
     this.wateringAnimTimer = 0;
+    this.resetBestiaryBookState();
     this.activeOverlay = 'none';
     this.keysHeld.clear();
     this.audio.playTone(460, 0.07, 'triangle', 0.055);
@@ -1622,6 +1749,7 @@ export class VesperaEngine {
     this.equippedPotionId = null;
     this.equippedIngredientId = null;
     this.wateringAnimTimer = 0;
+    this.resetBestiaryBookState();
     this.audio.playItemCollect('tool');
     this.emitHud();
   }
@@ -1631,6 +1759,7 @@ export class VesperaEngine {
     this.equippedPotionId = null;
     this.equippedIngredientId = null;
     this.wateringAnimTimer = 0;
+    this.resetBestiaryBookState();
     this.audio.playTone(280, 0.05, 'triangle', 0.04);
     this.emitHud();
   }
@@ -2473,6 +2602,11 @@ export class VesperaEngine {
       cabinOilCharges: this.cabinOilCharges,
       carryingPurchasedOilBarrel: this.carryingPurchasedOilBarrel,
       settings: { ...this.settings },
+      bestiary: {
+        unlocked: this.hasBestiaryKit,
+        discoveredIds: [...this.bestiaryDiscoveredIds],
+        lastPage: this.bestiaryLastSpread,
+      },
     };
   }
 
@@ -2498,6 +2632,10 @@ export class VesperaEngine {
     this.oilFlasks = snap.oilFlasks;
     this.potionsCarried = snap.potionsCarried;
     this.hasWateringCan = snap.hasWateringCan;
+    this.hasBestiaryKit = Boolean(snap.bestiary?.unlocked);
+    this.bestiaryDiscoveredIds = snap.bestiary ? [...snap.bestiary.discoveredIds] : [];
+    this.bestiaryLastSpread = snap.bestiary ? clampBestiarySpread(snap.bestiary.lastPage) : 0;
+    this.hydrateBestiaryPhotoImages();
     this.hasRaincoat = snap.hasRaincoat;
     this.wearingRaincoat = snap.hasRaincoat && snap.wearingRaincoat;
     this.soakedIntensity = 0;
@@ -2837,9 +2975,14 @@ export class VesperaEngine {
         this.equippedPotionId = null;
         this.equippedIngredientId = null;
         this.wateringAnimTimer = 0;
+        this.resetBestiaryBookState();
         this.audio.playTone(390, 0.07, 'triangle', 0.055);
       }
       this.emitHud();
+      return;
+    }
+    if (item === 'bestiary') {
+      this.toggleBestiaryInHand();
       return;
     }
     const packedIds = this.getPackedTownIds();
@@ -2867,10 +3010,522 @@ export class VesperaEngine {
       this.equippedPotionId = null;
       this.equippedIngredientId = null;
       this.wateringAnimTimer = 0;
+      this.resetBestiaryBookState();
       this.syncActiveParcelVisual();
     }
     this.audio.playTone(320, 0.06, 'triangle', 0.05);
     this.emitHud();
+  }
+
+  private resetBestiaryBookState() {
+    this.bestiaryBookPhase = 'closed';
+    this.bestiaryBookOpenProgress = 0;
+    this.bestiaryPendingCloseUnequip = false;
+    this.bestiaryFlipProgress = 0;
+  }
+
+  private hydrateBestiaryPhotoImages() {
+    for (const id of Object.keys(this.bestiaryPhotos) as BestiaryEntryId[]) {
+      const dataUrl = this.bestiaryPhotos[id];
+      if (!dataUrl || this.bestiaryPhotoImages[id]) continue;
+      const img = new Image();
+      img.onload = () => {
+        this.bestiaryPhotoImages[id] = img;
+        this.refreshBestiaryView();
+        this.syncPhotoGalleryBoard();
+      };
+      img.src = dataUrl;
+    }
+    for (const id of this.bestiaryDiscoveredIds) {
+      if (this.bestiaryPhotoImages[id] || this.bestiaryPhotos[id]) continue;
+      const entry = BESTIARY_ENTRY_BY_ID[id];
+      if (!entry) continue;
+      const fallbackUrl = buildFallbackBestiaryPortraitDataUrl(entry);
+      if (!fallbackUrl) continue;
+      const img = new Image();
+      img.onload = () => {
+        if (!this.bestiaryPhotoImages[id]) {
+          this.bestiaryPhotoImages[id] = img;
+          this.refreshBestiaryView();
+          this.syncPhotoGalleryBoard();
+        }
+      };
+      img.src = fallbackUrl;
+    }
+    for (const scenic of this.scenicPolaroidPhotos) {
+      if (scenic.image || !scenic.dataUrl) continue;
+      const img = new Image();
+      img.onload = () => {
+        scenic.image = img;
+        this.syncPhotoGalleryBoard();
+      };
+      img.src = scenic.dataUrl;
+    }
+  }
+
+  private refreshBestiaryView() {
+    this.viewmodel.refreshBestiarySpread(
+      this.bestiaryLastSpread,
+      this.bestiaryDiscoveredIds,
+      this.bestiaryPhotoImages
+    );
+  }
+
+  private syncPhotoGalleryBoard() {
+    this.pendingGalleryPinSync = false;
+    this.world.syncPhotoGalleryBoard(
+      this.bestiaryDiscoveredIds,
+      this.bestiaryPhotoImages,
+      this.scenicPolaroidPhotos
+    );
+  }
+
+  private inspectPhotoGalleryBoard() {
+    const creatures = this.bestiaryDiscoveredIds.length;
+    const scenic = this.scenicPolaroidPhotos.length;
+    this.audio.playTone(480, 0.045, 'triangle', 0.04);
+    if (creatures === 0 && scenic === 0) {
+      this.showToast(
+        'Mural de Fotos: nenhuma Polaroid revelada ainda. Use a Câmera [X] na floresta!'
+      );
+      return;
+    }
+    const scenicPart = scenic > 0 ? ` e ${scenic} foto(s) da floresta` : '';
+    this.showToast(
+      `Mural de Fotos: ${creatures}/${BESTIARY_TOTAL_ENTRIES} seres${scenicPart} fixados na parede!`
+    );
+  }
+
+  public equipBestiaryInHand() {
+    if (!this.hasBestiaryKit) {
+      this.audio.playHurt();
+      this.showToast('Colete a Câmera e o Bestiário na escrivaninha da cabana.');
+      return;
+    }
+    if (this.polaroidViewfinderActive) {
+      this.closePolaroidViewfinder(false);
+    }
+    this.leftHandItem = 'bestiary';
+    this.equippedPotionId = null;
+    this.equippedIngredientId = null;
+    this.wateringAnimTimer = 0;
+    this.bestiaryBookPhase = 'closed';
+    this.bestiaryBookOpenProgress = 0;
+    this.bestiaryPendingCloseUnequip = false;
+    this.bestiaryFlipProgress = 0;
+    this.refreshBestiaryView();
+    this.activeOverlay = 'none';
+    this.keysHeld.clear();
+    this.audio.playTone(360, 0.06, 'triangle', 0.05);
+    this.emitHud();
+  }
+
+  public toggleBestiaryInHand(directOpen = true) {
+    if (this.mode !== 'playing' || this.wakeCutscene.active) return;
+    if (!this.hasBestiaryKit) {
+      this.audio.playHurt();
+      this.showToast('Colete a Câmera e o Bestiário na escrivaninha da cabana.');
+      return;
+    }
+    if (this.leftHandItem !== 'bestiary') {
+      this.equipBestiaryInHand();
+      if (directOpen) {
+        this.openBestiaryBook();
+      }
+      return;
+    }
+    if (this.bestiaryBookPhase === 'open' || this.bestiaryBookPhase === 'opening') {
+      this.closeBestiaryBook(true);
+    } else if (this.bestiaryBookPhase === 'closing') {
+      this.bestiaryPendingCloseUnequip = !this.bestiaryPendingCloseUnequip;
+      this.emitHud();
+    } else if (directOpen) {
+      this.openBestiaryBook();
+    } else {
+      this.leftHandItem = 'none';
+      this.audio.playTone(280, 0.05, 'triangle', 0.04);
+      this.emitHud();
+    }
+  }
+
+  public openBestiaryBook() {
+    if (!this.hasBestiaryKit || this.leftHandItem !== 'bestiary') return;
+    if (this.bestiaryBookPhase === 'open' || this.bestiaryBookPhase === 'opening') return;
+    if (this.polaroidViewfinderActive) {
+      this.closePolaroidViewfinder(false);
+    }
+    this.bestiaryPendingCloseUnequip = false;
+    this.bestiaryBookPhase = 'opening';
+    this.refreshBestiaryView();
+    void ensureBestiaryPixelFontLoaded().then(() => {
+      if (!this.disposed) {
+        this.refreshBestiaryView();
+      }
+    });
+    this.isDraggingLook = false;
+    if (document.pointerLockElement === this.renderer.domElement) {
+      document.exitPointerLock?.();
+    }
+    this.audio.playBestiaryBookToggle(true);
+    this.emitHud();
+  }
+
+  public closeBestiaryBook(unequipAfterClose = false) {
+    if (this.leftHandItem !== 'bestiary') return;
+    if (this.bestiaryBookPhase === 'closed') {
+      if (unequipAfterClose) {
+        this.leftHandItem = 'none';
+        this.emitHud();
+      }
+      return;
+    }
+    this.bestiaryPendingCloseUnequip = unequipAfterClose;
+    if (this.bestiaryBookPhase !== 'closing') {
+      this.bestiaryBookPhase = 'closing';
+      this.audio.playBestiaryBookToggle(false);
+      this.emitHud();
+    }
+  }
+
+  public stepBestiaryPage(delta: 1 | -1) {
+    if (this.leftHandItem !== 'bestiary' || this.bestiaryBookPhase !== 'open') return;
+    const next = clampBestiarySpread(this.bestiaryLastSpread + delta);
+    if (next === this.bestiaryLastSpread) {
+      if (delta < 0 && this.bestiaryLastSpread === 0) {
+        this.closeBestiaryBook(false);
+      }
+      return;
+    }
+    this.bestiaryLastSpread = next;
+    this.bestiaryFlipDirection = delta;
+    this.bestiaryFlipProgress = 0.01;
+    this.refreshBestiaryView();
+    this.audio.playBestiaryPageFlip();
+    this.notifyProgressChanged(false);
+    this.emitHud();
+  }
+
+  public jumpBestiaryToSpread(spread: number) {
+    if (this.leftHandItem !== 'bestiary' || this.bestiaryBookPhase !== 'open') return;
+    const target = clampBestiarySpread(spread);
+    if (target === this.bestiaryLastSpread) return;
+    this.bestiaryFlipDirection = target > this.bestiaryLastSpread ? 1 : -1;
+    this.bestiaryLastSpread = target;
+    this.bestiaryFlipProgress = 0.01;
+    this.refreshBestiaryView();
+    this.audio.playBestiaryPageFlip();
+    this.notifyProgressChanged(false);
+    this.emitHud();
+  }
+
+  public togglePolaroidViewfinder() {
+    if (
+      this.mode !== 'playing' ||
+      this.wakeCutscene.active ||
+      this.jumpscareTimer > 0 ||
+      this.activeStation !== 'none' ||
+      this.activeDialogue !== null ||
+      this.activeOverlay !== 'none' ||
+      this.backpackPhase !== 'closed'
+    ) {
+      return;
+    }
+    if (!this.hasBestiaryKit) {
+      this.audio.playHurt();
+      this.showToast('Colete a Câmera Polaroid e o Bestiário na escrivaninha da cabana.');
+      return;
+    }
+    if (this.polaroidDevelopTimer > 0.25) {
+      this.audio.playHurt();
+      this.showToast('Aguarde a foto terminar de revelar na câmera!');
+      return;
+    }
+    if (this.polaroidViewfinderActive) {
+      this.closePolaroidViewfinder(true);
+      return;
+    }
+    if (this.leftHandItem === 'bestiary' && this.bestiaryBookPhase !== 'closed') {
+      this.resetBestiaryBookState();
+    }
+    this.polaroidZoom = clampCameraZoom(
+      this.polaroidZoom,
+      this.upgrades.cameraLensLevel,
+      this.upgrades.cameraWideAngleLevel
+    );
+    this.polaroidViewfinderActive = true;
+    this.camera.fov = getCameraFovForZoom(this.polaroidZoom);
+    this.camera.updateProjectionMatrix();
+    this.audio.playTone(540, 0.045, 'triangle', 0.05);
+    this.emitHud();
+  }
+
+  public closePolaroidViewfinder(playSound = false) {
+    if (!this.polaroidViewfinderActive && this.camera.fov === 70) return;
+    this.polaroidViewfinderActive = false;
+    this.camera.fov = 70;
+    this.camera.updateProjectionMatrix();
+    if (playSound) {
+      this.audio.playTone(340, 0.045, 'triangle', 0.045);
+    }
+    this.emitHud();
+  }
+
+  public adjustPolaroidZoom(deltaSteps: number) {
+    if (!this.polaroidViewfinderActive) return;
+    const nextZoom = stepCameraZoom(
+      this.polaroidZoom,
+      deltaSteps,
+      this.upgrades.cameraLensLevel,
+      this.upgrades.cameraWideAngleLevel
+    );
+    if (nextZoom === this.polaroidZoom) return;
+    this.polaroidZoom = nextZoom;
+    this.camera.fov = getCameraFovForZoom(this.polaroidZoom);
+    this.camera.updateProjectionMatrix();
+    this.audio.playTone(nextZoom > 1 ? 660 : nextZoom < 1 ? 440 : 520, 0.025, 'sine', 0.03);
+    this.emitHud();
+  }
+
+  public capturePolaroidPhoto() {
+    if (
+      this.mode !== 'playing' ||
+      !this.hasBestiaryKit ||
+      !this.polaroidViewfinderActive ||
+      this.polaroidDevelopTimer > 0.25
+    ) {
+      return;
+    }
+
+    // Gather visible creatures (monsters + wildlife critters) framed by camera
+    this.camera.updateMatrixWorld(true);
+    this.camera.getWorldDirection(this._forward);
+    const candidates: CameraSubjectCandidate[] = [];
+
+    for (const m of this.world.monsters) {
+      if (!m.group.visible) continue;
+      candidates.push({
+        id: m.sim.archetype,
+        x: m.group.position.x,
+        y: m.group.position.y + (m.sim.archetype === 'vine_hanged' ? 1.15 : 1.1),
+        z: m.group.position.z,
+        radius: 1.2,
+        priorityWeight: 1.45,
+      });
+    }
+
+    for (const c of this.world.critters) {
+      if (!c.group.visible || c.captured) continue;
+      c.group.getWorldPosition(this._v1);
+      candidates.push({
+        id: c.kind,
+        x: this._v1.x,
+        y: this._v1.y + 0.42,
+        z: this._v1.z,
+        radius: 0.72,
+        priorityWeight: 1.0,
+      });
+    }
+
+    const shotEval = evaluateCameraShotTargets(
+      this.camera.position,
+      this._forward,
+      70,
+      this.polaroidZoom,
+      candidates
+    );
+
+    // Offscreen 112x96 snapshot with subtle flash lift so night silhouettes stay legible
+    const prevAspect = this.camera.aspect;
+    const prevFov = this.camera.fov;
+    const prevTarget = this.renderer.getRenderTarget();
+    const prevLanternIntensity = this.playerLanternLight.intensity;
+    const prevLanternDist = this.playerLanternLight.distance;
+
+    this.playerLanternLight.intensity = Math.max(prevLanternIntensity, 4.2);
+    this.playerLanternLight.distance = Math.max(
+      prevLanternDist,
+      28 * Math.max(1, this.polaroidZoom)
+    );
+    this.syncPs1LightUniforms();
+
+    this.camera.aspect = 112 / 96;
+    this.camera.fov = getCameraFovForZoom(this.polaroidZoom);
+    this.camera.updateProjectionMatrix();
+
+    this.renderer.setRenderTarget(this.photoCaptureRT);
+    this.renderer.clear();
+    this.renderer.render(this.scene, this.camera);
+    this.renderer.readRenderTargetPixels(
+      this.photoCaptureRT,
+      0,
+      0,
+      112,
+      96,
+      this.photoCapturePixels
+    );
+
+    this.renderer.setRenderTarget(prevTarget);
+    this.camera.aspect = prevAspect;
+    this.camera.fov = prevFov;
+    this.camera.updateProjectionMatrix();
+    this.playerLanternLight.intensity = prevLanternIntensity;
+    this.playerLanternLight.distance = prevLanternDist;
+    this.syncPs1LightUniforms();
+
+    const snapCanvas = document.createElement('canvas');
+    snapCanvas.width = 112;
+    snapCanvas.height = 96;
+    const snapCtx = snapCanvas.getContext('2d');
+    let dataUrl = '';
+    if (snapCtx) {
+      const imgData = snapCtx.createImageData(112, 96);
+      const dst = imgData.data;
+      const src = this.photoCapturePixels;
+      for (let y = 0; y < 96; y++) {
+        const srcRow = (95 - y) * 112 * 4;
+        const dstRow = y * 112 * 4;
+        for (let x = 0; x < 112; x++) {
+          const si = srcRow + x * 4;
+          const di = dstRow + x * 4;
+          // Linear -> sRGB gamma + slight warm Polaroid exposure boost + 15-bit PS1 snap
+          const r = Math.min(255, Math.round(Math.pow(src[si] / 255, 1 / 2.2) * 265) & 0xf8);
+          const g = Math.min(255, Math.round(Math.pow(src[si + 1] / 255, 1 / 2.2) * 262) & 0xf8);
+          const b = Math.min(255, Math.round(Math.pow(src[si + 2] / 255, 1 / 2.2) * 255) & 0xf8);
+          dst[di] = r;
+          dst[di + 1] = g;
+          dst[di + 2] = b;
+          dst[di + 3] = 255;
+        }
+      }
+      snapCtx.putImageData(imgData, 0, 0);
+      try {
+        dataUrl = snapCanvas.toDataURL('image/png');
+      } catch {
+        dataUrl = '';
+      }
+    }
+
+    this.viewmodel.setPolaroidCapturedImage(snapCanvas);
+
+    if (shotEval.allTargets.length > 0) {
+      const capturedIds = Array.from(new Set(shotEval.allTargets.map((t) => t.id)));
+      const reg = registerBestiaryPhotoSubjects(this.bestiaryDiscoveredIds, capturedIds);
+      this.bestiaryDiscoveredIds = reg.nextIds;
+      for (const id of reg.updatedPhotoIds) {
+        this.bestiaryPhotoImages[id] = snapCanvas;
+        if (dataUrl) {
+          this.bestiaryPhotos[id] = dataUrl;
+        }
+      }
+      saveBestiaryPhotosCache(this.bestiaryPhotos);
+      this.refreshBestiaryView();
+      this.bestiaryAlertText = reg.alertMessage ?? 'Foto adicionada ao Bestiário';
+      this.bestiaryAlertTimer = 3.2;
+      this.notifyProgressChanged(false);
+    } else {
+      const locLabel = this.isCameraInsideCabin()
+        ? `Cabana · Dia ${this.day}`
+        : `Floresta · Dia ${this.day}`;
+      this.scenicPolaroidPhotos = [
+        ...this.scenicPolaroidPhotos,
+        {
+          id: `scenic_${this.day}_${Date.now()}`,
+          label: locLabel,
+          day: this.day,
+          dataUrl,
+          image: snapCanvas,
+        },
+      ].slice(-MAX_SCENIC_POLAROID_PHOTOS);
+      saveScenicPolaroidsCache(this.scenicPolaroidPhotos);
+    }
+
+    this.polaroidViewfinderActive = false;
+    this.camera.fov = 70;
+    this.camera.updateProjectionMatrix();
+    this.polaroidFlashAlpha = 1.0;
+    this.polaroidDevelopTimer = POLAROID_DEVELOP_ANIM_DURATION;
+    this.pendingGalleryPinSync = true;
+    this.audio.playPolaroidShutter();
+    window.setTimeout(() => {
+      if (!this.disposed) {
+        this.audio.playPolaroidDevelop();
+      }
+    }, 150);
+    this.emitHud();
+  }
+
+  private collectStudyKit() {
+    if (this.hasBestiaryKit) return;
+    this.hasBestiaryKit = true;
+    this.world.syncStudyDeskKit(false);
+    this.studyPickupAnimTimer = STUDY_PICKUP_ANIM_DURATION;
+    this.syncBackpackContents();
+    this.audio.playStudyPickupClothAndStrap();
+    this.showToast('Câmera Polaroid [X] e Bestiário [Z] coletados!');
+    this.notifyProgressChanged(true);
+    this.emitHud();
+  }
+
+  private handleBestiaryBookClick(clientX: number, clientY: number): boolean {
+    if (this.leftHandItem !== 'bestiary') return false;
+    let ndcX = 0;
+    let ndcY = 0;
+    if (!this.isPointerLocked) {
+      const rect = this.renderer.domElement.getBoundingClientRect();
+      if (rect.width > 0 && rect.height > 0) {
+        ndcX = ((clientX - rect.left) / rect.width) * 2 - 1;
+        ndcY = -((clientY - rect.top) / rect.height) * 2 + 1;
+      }
+    }
+    if (this.bestiaryBookPhase === 'closed') {
+      if (!this.isPointerLocked) {
+        const hitCover = this.viewmodel.raycastBestiaryClick(
+          ndcX,
+          ndcY,
+          this.bestiaryLastSpread,
+          this.bestiaryDiscoveredIds,
+          false
+        );
+        if (!hitCover) {
+          return false;
+        }
+      }
+      this.openBestiaryBook();
+      return true;
+    }
+    if (this.bestiaryBookPhase !== 'open' || this.bestiaryFlipProgress > 0) {
+      return true;
+    }
+    const hit = this.viewmodel.raycastBestiaryClick(
+      ndcX,
+      ndcY,
+      this.bestiaryLastSpread,
+      this.bestiaryDiscoveredIds,
+      true
+    );
+    if (!hit) {
+      // Fallback: left half navigates back, right half turns page forward
+      if (ndcX < -0.05) {
+        this.stepBestiaryPage(-1);
+      } else {
+        this.stepBestiaryPage(1);
+      }
+      return true;
+    }
+    if (hit.kind === 'index_row' && hit.spread !== undefined) {
+      this.jumpBestiaryToSpread(hit.spread);
+      return true;
+    }
+    if (hit.kind === 'left_page') {
+      this.stepBestiaryPage(-1);
+      return true;
+    }
+    if (hit.kind === 'right_page') {
+      this.stepBestiaryPage(1);
+      return true;
+    }
+    this.openBestiaryBook();
+    return true;
   }
 
   public requestPointerLock() {
@@ -2880,7 +3535,8 @@ export class VesperaEngine {
       this.activeStation !== 'none' ||
       this.activeDialogue !== null ||
       this.activeOverlay !== 'none' ||
-      this.backpackPhase !== 'closed'
+      this.backpackPhase !== 'closed' ||
+      (this.leftHandItem === 'bestiary' && this.bestiaryBookPhase === 'open')
     )
       return;
     const canvas = this.renderer.domElement;
@@ -2913,6 +3569,7 @@ export class VesperaEngine {
 
     const canvas = this.renderer.domElement;
     canvas.addEventListener('mousedown', this.handleMouseDown);
+    canvas.addEventListener('wheel', this.handleWheel, { passive: false });
     canvas.addEventListener('contextmenu', this.handleContextMenu);
     canvas.addEventListener('touchstart', this.handleCanvasTouchStart, { passive: false });
     canvas.addEventListener('touchmove', this.handleCanvasTouchMove, { passive: false });
@@ -3003,6 +3660,10 @@ export class VesperaEngine {
         e.preventDefault();
         this.snapCloseBackpack3D();
         this.toggleOverlay('map');
+      } else if (code === 'KeyZ' && !e.repeat) {
+        e.preventDefault();
+        this.snapCloseBackpack3D();
+        this.toggleBestiaryInHand(true);
       }
       return;
     }
@@ -3037,8 +3698,27 @@ export class VesperaEngine {
           e.preventDefault();
           this.toggleOverlay('map');
         }
+      } else if (code === 'KeyZ') {
+        if (!e.repeat) {
+          e.preventDefault();
+          this.closeOverlay();
+          this.toggleBestiaryInHand(true);
+        }
       }
       return;
+    }
+
+    if (code === 'Escape' && !this.isPointerLocked) {
+      if (this.polaroidViewfinderActive) {
+        e.preventDefault();
+        this.closePolaroidViewfinder(true);
+        return;
+      }
+      if (this.leftHandItem === 'bestiary' && this.bestiaryBookPhase === 'open') {
+        e.preventDefault();
+        this.closeBestiaryBook(false);
+        return;
+      }
     }
 
     if (code === 'KeyP' || (code === 'Escape' && !this.isPointerLocked)) {
@@ -3072,7 +3752,11 @@ export class VesperaEngine {
       if (code === 'Digit1') this.toggleBackpack3D();
       if (code === 'KeyG') this.useSoundFlaskJustPressed = true;
       if (code === 'KeyT') this.useSweetJustPressed = true;
-      if (code === 'KeyX') this.useSprintTonicJustPressed = true;
+      if (code === 'KeyK') this.useSprintTonicJustPressed = true;
+      if (code === 'KeyZ') this.toggleBestiaryInHand(true);
+      if (code === 'KeyX') this.togglePolaroidViewfinder();
+      if (code === 'Equal' || code === 'NumpadAdd') this.adjustPolaroidZoom(1);
+      if (code === 'Minus' || code === 'NumpadSubtract') this.adjustPolaroidZoom(-1);
       if (code === 'KeyH') this.useHotTeaJustPressed = true;
       if (code === 'KeyV') this.toggleRaincoat();
       if (code === 'Digit2') this.toggleOverlay('list');
@@ -3210,11 +3894,47 @@ export class VesperaEngine {
           !this.lookTouchMoved &&
           !this.wakeCutscene.active
         ) {
-          this.tryDirectTapOnCabinProp(t.clientX, t.clientY);
+          if (this.polaroidViewfinderActive) {
+            this.capturePolaroidPhoto();
+          } else if (
+            this.leftHandItem === 'bestiary' &&
+            (this.bestiaryBookPhase === 'open' || this.bestiaryBookPhase === 'closed') &&
+            this.handleBestiaryBookClick(t.clientX, t.clientY)
+          ) {
+            // handled bestiary 3D touch click
+          } else {
+            this.tryDirectTapOnCabinProp(t.clientX, t.clientY);
+          }
         }
         this.activeLookTouchId = null;
         break;
       }
+    }
+  };
+
+  private handleWheel = (e: WheelEvent) => {
+    if (
+      this.mode !== 'playing' ||
+      this.wakeCutscene.active ||
+      this.activeStation !== 'none' ||
+      this.activeDialogue !== null ||
+      this.activeOverlay !== 'none' ||
+      this.backpackPhase !== 'closed'
+    ) {
+      return;
+    }
+    if (this.polaroidViewfinderActive) {
+      e.preventDefault();
+      this.adjustPolaroidZoom(e.deltaY < 0 ? 1 : -1);
+      return;
+    }
+    if (
+      this.leftHandItem === 'bestiary' &&
+      this.bestiaryBookPhase === 'open' &&
+      this.bestiaryFlipProgress <= 0
+    ) {
+      e.preventDefault();
+      this.stepBestiaryPage(e.deltaY > 0 ? 1 : -1);
     }
   };
 
@@ -3244,8 +3964,29 @@ export class VesperaEngine {
       }
       return;
     }
+    if (this.polaroidViewfinderActive) {
+      if (e.button === 0) {
+        e.preventDefault();
+        this.capturePolaroidPhoto();
+      } else if (e.button === 2) {
+        e.preventDefault();
+        this.closePolaroidViewfinder(true);
+      }
+      return;
+    }
     if (e.button === 2) {
       e.preventDefault();
+      if (
+        this.leftHandItem === 'bestiary' &&
+        (this.bestiaryBookPhase === 'open' || this.bestiaryBookPhase === 'opening')
+      ) {
+        if (this.bestiaryLastSpread > 0 && this.bestiaryBookPhase === 'open') {
+          this.jumpBestiaryToSpread(0);
+        } else {
+          this.closeBestiaryBook(false);
+        }
+        return;
+      }
       this.toggleLanternMode();
       return;
     }
@@ -3257,6 +3998,15 @@ export class VesperaEngine {
     ) {
       this.handleInteract();
       return;
+    }
+    if (
+      e.button === 0 &&
+      this.leftHandItem === 'bestiary' &&
+      (this.bestiaryBookPhase === 'closed' || this.bestiaryBookPhase === 'open')
+    ) {
+      if (this.handleBestiaryBookClick(e.clientX, e.clientY)) {
+        return;
+      }
     }
     this.isDraggingLook = true;
     if (this.getActiveControlMode() === 'pc') {
@@ -3391,22 +4141,37 @@ export class VesperaEngine {
     this.updateAtmosphere(dt);
     this.syncPs1LightUniforms();
 
+    const readingOpenBestiary =
+      this.mode === 'playing' &&
+      !this.wakeCutscene.active &&
+      this.backpackPhase === 'closed' &&
+      !this.polaroidViewfinderActive &&
+      this.leftHandItem === 'bestiary' &&
+      (this.bestiaryBookPhase !== 'closed' || this.bestiaryBookOpenProgress > 0.02);
+
+    const hasViewmodelInPass1 =
+      this.mode === 'playing' &&
+      !this.wakeCutscene.active &&
+      this.backpackPhase !== 'opening' &&
+      this.backpackPhase !== 'open' &&
+      !readingOpenBestiary &&
+      !this.polaroidViewfinderActive &&
+      (this.studyPickupAnimTimer > 0 ||
+        this.polaroidDevelopTimer > 0 ||
+        this.wearingRaincoat ||
+        (!this.body.isMounted &&
+          (this.isCarryingBox() ||
+            this.isHoldingPotion() ||
+            this.isHoldingEmptyFlask() ||
+            this.isHoldingIngredient() ||
+            this.isHoldingWateringCan() ||
+            this.leftHandItem === 'bestiary')));
+
     // Pass 1: Render low-res PS1 3D world + carried item viewmodel
     this.renderer.setRenderTarget(this.ps1RenderTarget);
     this.renderer.clear();
     this.renderer.render(this.scene, this.camera);
-    if (
-      this.mode === 'playing' &&
-      !this.wakeCutscene.active &&
-      !this.body.isMounted &&
-      this.backpackPhase !== 'opening' &&
-      this.backpackPhase !== 'open' &&
-      (this.isCarryingBox() ||
-        this.isHoldingPotion() ||
-        this.isHoldingEmptyFlask() ||
-        this.isHoldingIngredient() ||
-        this.isHoldingWateringCan())
-    ) {
+    if (hasViewmodelInPass1) {
       this.renderer.clearDepth();
       this.renderer.render(this.viewmodel.scene, this.viewmodel.camera);
     }
@@ -3415,6 +4180,12 @@ export class VesperaEngine {
     this.renderer.setRenderTarget(null);
     this.renderer.clear();
     this.renderer.render(this.ps1PostPass.scene, this.ps1PostPass.camera);
+
+    // Pass 3: Render opened 3D Bestiary book directly at viewport sharpness so bitmap text & Polaroids remain readable
+    if (readingOpenBestiary) {
+      this.renderer.clearDepth();
+      this.renderer.render(this.viewmodel.scene, this.viewmodel.camera);
+    }
 
     if (this.isSoftwareGl) {
       this.scheduleAfterDraw();
@@ -4074,6 +4845,60 @@ export class VesperaEngine {
       }
     }
 
+    if (this.polaroidFlashAlpha > 0) {
+      this.polaroidFlashAlpha = Math.max(0, this.polaroidFlashAlpha - dt * 3.8);
+    }
+    if (this.polaroidDevelopTimer > 0) {
+      this.polaroidDevelopTimer = Math.max(0, this.polaroidDevelopTimer - dt);
+      if (this.polaroidDevelopTimer <= 0 && this.pendingGalleryPinSync) {
+        this.syncPhotoGalleryBoard();
+      }
+    }
+    if (this.studyPickupAnimTimer > 0) {
+      this.studyPickupAnimTimer = Math.max(0, this.studyPickupAnimTimer - dt);
+    }
+    if (this.bestiaryAlertTimer > 0) {
+      this.bestiaryAlertTimer = Math.max(0, this.bestiaryAlertTimer - dt);
+      if (this.bestiaryAlertTimer <= 0) {
+        this.bestiaryAlertText = null;
+      }
+    }
+
+    if (this.leftHandItem === 'bestiary' && !this.polaroidViewfinderActive) {
+      if (this.bestiaryBookPhase === 'opening') {
+        this.bestiaryBookOpenProgress = Math.min(
+          1,
+          this.bestiaryBookOpenProgress + dt / BESTIARY_COVER_OPEN_DURATION
+        );
+        if (this.bestiaryBookOpenProgress >= 1) {
+          this.bestiaryBookPhase = 'open';
+          this.emitHud();
+        }
+      } else if (this.bestiaryBookPhase === 'closing') {
+        this.bestiaryBookOpenProgress = Math.max(
+          0,
+          this.bestiaryBookOpenProgress - dt / BESTIARY_COVER_CLOSE_DURATION
+        );
+        if (this.bestiaryBookOpenProgress <= 0) {
+          this.bestiaryBookPhase = 'closed';
+          if (this.bestiaryPendingCloseUnequip) {
+            this.bestiaryPendingCloseUnequip = false;
+            this.leftHandItem = 'none';
+          }
+          this.emitHud();
+        }
+      }
+      if (this.bestiaryFlipProgress > 0) {
+        this.bestiaryFlipProgress = Math.min(
+          1,
+          this.bestiaryFlipProgress + dt / BESTIARY_PAGE_FLIP_DURATION
+        );
+        if (this.bestiaryFlipProgress >= 1) {
+          this.bestiaryFlipProgress = 0;
+        }
+      }
+    }
+
     if (this.recentBadgeTimer > 0) {
       this.recentBadgeTimer -= dt;
       if (this.recentBadgeTimer <= 0) {
@@ -4542,6 +5367,15 @@ export class VesperaEngine {
       this.wateringAnimTimer > 0
         ? Math.min(1, Math.max(0, 1 - this.wateringAnimTimer / WATERING_ANIM_DURATION))
         : 0;
+    const polaroidDevelopProgress =
+      this.polaroidDevelopTimer > 0
+        ? Math.min(0.998, Math.max(0.002, 1 - this.polaroidDevelopTimer / POLAROID_DEVELOP_ANIM_DURATION))
+        : 0;
+    const studyPickupProgress =
+      this.studyPickupAnimTimer > 0
+        ? Math.min(0.998, Math.max(0.002, 1 - this.studyPickupAnimTimer / STUDY_PICKUP_ANIM_DURATION))
+        : 0;
+
     this.viewmodel.uniforms.uLanternColor.value.copy(this.playerLanternLight.color);
     this.viewmodel.uniforms.uLanternIntensity.value =
       activeProfile.effectiveState === 'off'
@@ -4562,7 +5396,13 @@ export class VesperaEngine {
       this.settings.ps1JitterEnabled,
       this.wearingRaincoat,
       strafe,
-      sneezeProgress
+      sneezeProgress,
+      this.leftHandItem === 'bestiary' && !this.polaroidViewfinderActive,
+      this.bestiaryBookOpenProgress,
+      this.bestiaryFlipProgress,
+      this.bestiaryFlipDirection,
+      polaroidDevelopProgress,
+      studyPickupProgress
     );
 
     this.world.oilLevelMesh.scale.y = Math.max(0.06, this.cabinOilCharges / MAX_CABIN_OIL_CHARGES);
@@ -5723,6 +6563,21 @@ export class VesperaEngine {
         };
         return;
       }
+      if (best.kind === 'photo_gallery') {
+        const totalPinned = Math.min(
+          24,
+          this.bestiaryDiscoveredIds.length + this.scenicPolaroidPhotos.length
+        );
+        this.activePrompt = {
+          label: best.label,
+          hint:
+            totalPinned > 0
+              ? `${totalPinned} Polaroid(s) fixada(s) · [E] Ver Resumo`
+              : '[E] Ver Mural (fotografe com [X])',
+          available: true,
+        };
+        return;
+      }
       if (best.kind === 'order_board') {
         const isNight = isNightPeriod(this.hourFloat);
         this.activePrompt = {
@@ -6002,6 +6857,7 @@ export class VesperaEngine {
     }
     if (item.kind === 'dragonfly' && this.body.isMounted) return true;
     if (item.kind === 'cabin_door' && this.body.isMounted) return true;
+    if (item.kind === 'study_desk' && this.hasBestiaryKit) return true;
     if (item.kind === 'dropped_parcel' && !this.droppedBoxTownId) return true;
     return false;
   }
@@ -6050,12 +6906,20 @@ export class VesperaEngine {
         return;
       }
       if (!insideCabin) break;
+      if (id === 'cabin_study_desk' && !this.hasBestiaryKit && hit.distance <= 3.1) {
+        this.collectStudyKit();
+        return;
+      }
       if (id === 'cabin_lamp_cord' && hit.distance <= 2.35) {
         this.toggleCabinCentralLamp();
         return;
       }
       if (id.startsWith('window_curtain_') && hit.distance <= 3.1) {
         this.toggleCabinCurtain(id);
+        return;
+      }
+      if (id === 'photo_gallery_board' && hit.distance <= 3.1) {
+        this.inspectPhotoGalleryBoard();
         return;
       }
       break;
@@ -6198,6 +7062,14 @@ export class VesperaEngine {
     switch (item.kind) {
       case 'watering_can': {
         this.toggleWateringCanAtSpot();
+        break;
+      }
+      case 'study_desk': {
+        this.collectStudyKit();
+        break;
+      }
+      case 'photo_gallery': {
+        this.inspectPhotoGalleryBoard();
         break;
       }
       case 'coat_rack': {
@@ -6589,6 +7461,7 @@ export class VesperaEngine {
       packedBoxes: { ...this.packedBoxes },
       activeParcelTownId: this.activeParcelTownId,
       hasWateringCan: this.hasWateringCan,
+      hasBestiaryKit: this.hasBestiaryKit,
       hasRaincoat: this.hasRaincoat,
       wearingRaincoat: this.wearingRaincoat,
       hasCold: this.coldState.hasCold,
@@ -6602,6 +7475,25 @@ export class VesperaEngine {
       equippedIngredientId: this.isHoldingIngredient() ? this.equippedIngredientId : null,
       holdingEmptyFlask: this.isHoldingEmptyFlask(),
       holdingWateringCan: this.isHoldingWateringCan(),
+      holdingBestiary: this.hasBestiaryKit && this.leftHandItem === 'bestiary',
+      polaroidViewfinderActive: this.polaroidViewfinderActive,
+      polaroidZoom: Number(this.polaroidZoom.toFixed(2)),
+      polaroidMinZoom: getCameraZoomBounds(
+        this.upgrades.cameraLensLevel,
+        this.upgrades.cameraWideAngleLevel
+      ).minZoom,
+      polaroidMaxZoom: getCameraZoomBounds(
+        this.upgrades.cameraLensLevel,
+        this.upgrades.cameraWideAngleLevel
+      ).maxZoom,
+      polaroidFlashAlpha: Number(this.polaroidFlashAlpha.toFixed(3)),
+      polaroidDeveloping: this.polaroidDevelopTimer > 0,
+      bestiaryBookPhase: this.bestiaryBookPhase,
+      bestiaryBookSpread: this.bestiaryLastSpread,
+      bestiaryBookTotalSpreads: BESTIARY_TOTAL_SPREADS,
+      bestiaryDiscoveredCount: this.bestiaryDiscoveredIds.length,
+      bestiaryTotalCount: BESTIARY_TOTAL_ENTRIES,
+      bestiaryAlertText: this.bestiaryAlertText,
       backpackOpen: this.backpackPhase === 'opening' || this.backpackPhase === 'open',
       backpackEmpty: this.backpackEmpty,
       backpackHoveredItem,
@@ -6687,6 +7579,7 @@ export class VesperaEngine {
 
     const canvas = this.renderer.domElement;
     canvas.removeEventListener('mousedown', this.handleMouseDown);
+    canvas.removeEventListener('wheel', this.handleWheel);
     canvas.removeEventListener('contextmenu', this.handleContextMenu);
     canvas.removeEventListener('touchstart', this.handleCanvasTouchStart);
     canvas.removeEventListener('touchmove', this.handleCanvasTouchMove);
@@ -6706,6 +7599,7 @@ export class VesperaEngine {
     this.rainMat.dispose();
     this.boltGeo.dispose();
     this.boltMat.dispose();
+    this.photoCaptureRT.dispose();
     this.ps1RenderTarget.dispose();
     this.ps1PostPass.dispose();
     this.world.dispose();

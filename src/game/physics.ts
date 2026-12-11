@@ -169,6 +169,10 @@ export function createStaticColliders(): AabbCollider[] {
     { minX: -3.1, maxX: -1.7, minZ: 1.18, maxZ: 3.2, maxY: 0.8 },
     // Interior packing station workbench (right-front corner)
     { minX: 1.75, maxX: 3.15, minZ: 0.4, maxZ: 2.2, maxY: 1.25 },
+    // Interior study desk & chair (east window nook)
+    { minX: 2.26, maxX: 3.18, minZ: -1.28, maxZ: -0.02, maxY: 1.18 },
+    // Relocated low bookcase (west wall gap between potion shelf and bed)
+    { minX: -3.25, maxX: -2.74, minZ: 0.08, maxZ: 1.12, maxY: 1.2 },
     // Interior coat & hat rack beside the front doorway (right side)
     { minX: 1.54, maxX: 2.04, minZ: 2.76, maxZ: 3.22, maxY: 1.85 },
   ];
