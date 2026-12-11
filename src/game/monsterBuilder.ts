@@ -19,6 +19,7 @@ export interface NightMonsterVisual {
   rightArm?: THREE.Group;
   legsGroup?: THREE.Group;
   disguiseGroup?: THREE.Group;
+  carriedParcelGroup?: THREE.Group;
   extraParts?: THREE.Object3D[];
   wingMeshes: THREE.Mesh[];
   phase: number;
@@ -43,7 +44,15 @@ function makeMonsterPixelTex(
   trackTex: <T extends THREE.Texture>(t: T) => T,
   transparent = false,
   repeat = false
-): THREE.CanvasTexture {
+): THREE.Texture {
+  if (typeof document === 'undefined') {
+    const tex = new THREE.DataTexture(new Uint8Array([255, 255, 255, 255]), 1, 1);
+    tex.minFilter = THREE.NearestFilter;
+    tex.magFilter = THREE.NearestFilter;
+    tex.generateMipmaps = false;
+    tex.needsUpdate = true;
+    return trackTex(tex);
+  }
   const canvas = document.createElement('canvas');
   canvas.width = size;
   canvas.height = size;
@@ -696,6 +705,8 @@ export function buildNightMonsters(deps: MonsterBuilderDeps): NightMonsterVisual
     alphaTest: 0.5,
     side: THREE.DoubleSide,
   });
+  const stolenCrateMat = makePs1Mat({ color: 0x9c6e44 });
+  const stolenWaxMat = makePs1Mat({ color: 0xb0282c, emissive: 0x260808, emissiveIntensity: 0.25 });
 
   // Shared low-poly helper geometries
   const shadowDiscGeo = trackGeo(new THREE.CircleGeometry(0.95, 10));
@@ -714,6 +725,8 @@ export function buildNightMonsters(deps: MonsterBuilderDeps): NightMonsterVisual
     'spore_crawler',
     'drowned_reflection',
     'vine_hanged',
+    'parcel_thief',
+    'jumpscare_stalker',
   ];
 
   const monsters: NightMonsterVisual[] = [];
@@ -734,6 +747,7 @@ export function buildNightMonsters(deps: MonsterBuilderDeps): NightMonsterVisual
     let rightArm: THREE.Group | undefined;
     let legsGroup: THREE.Group | undefined;
     let disguiseGroup: THREE.Group | undefined;
+    let carriedParcelGroup: THREE.Group | undefined;
     let eyeOffsetY = 2.0;
 
     if (archetype === 'distant_silhouette') {
@@ -1772,7 +1786,7 @@ export function buildNightMonsters(deps: MonsterBuilderDeps): NightMonsterVisual
       headGroup.add(bloatedHead, hairDrape, jawGroup, eyeTrackGroup);
       torsoGroup.add(bloatedTorso, algaeShroud, leftArm, rightArm, headGroup);
       g.add(poolRing, torsoGroup);
-    } else {
+    } else if (archetype === 'vine_hanged') {
       // vine_hanged: knotted hangman's vine-noose effigy with snapped crooked neck & amber slit-eyes
       eyeOffsetY = 2.08;
       coreMat = makePs1Mat({
@@ -1860,6 +1874,250 @@ export function buildNightMonsters(deps: MonsterBuilderDeps): NightMonsterVisual
       headGroup.add(hangedHead, rootHair, eyeTrackGroup);
       torsoGroup.add(rootTorso, shroud, leftArm, rightArm, headGroup);
       g.add(rope, nooseKnot, torsoGroup);
+    } else if (archetype === 'parcel_thief') {
+      // Nimble nocturnal forest bandit-goblin that snatches player's parcel box and flees visibly holding it
+      eyeOffsetY = 1.48;
+      coreMat = makePs1Mat({
+        color: 0xffffff,
+        map: amberEyeTex,
+        emissive: 0xffb830,
+        emissiveMap: amberEyeTex,
+        emissiveIntensity: 1.65,
+      });
+
+      legsGroup = new THREE.Group();
+      const thiefLegGeo = jaggedGeo(
+        trackGeo(new THREE.CylinderGeometry(0.085, 0.055, 0.72, 5)),
+        0.02,
+        0.02,
+        0.02,
+        201
+      );
+      const tLegL = new THREE.Mesh(thiefLegGeo, goblinSkinMat);
+      tLegL.position.set(-0.2, 0.36, 0);
+      const tLegR = new THREE.Mesh(thiefLegGeo, goblinSkinMat);
+      tLegR.position.set(0.2, 0.36, 0);
+      legsGroup.add(tLegL, tLegR);
+      extraParts.push(tLegL, tLegR);
+
+      torsoGroup = new THREE.Group();
+      torsoGroup.position.set(0, 0.72, 0);
+
+      const thiefBody = new THREE.Mesh(
+        jaggedGeo(trackGeo(new THREE.BoxGeometry(0.56, 0.74, 0.4)), 0.04, 0.04, 0.04, 203),
+        tatteredCoatMat
+      );
+      thiefBody.position.y = 0.36;
+      thiefBody.rotation.x = 0.24;
+
+      const thiefSatchel = new THREE.Mesh(
+        trackGeo(new THREE.BoxGeometry(0.22, 0.28, 0.32)),
+        stolenCrateMat
+      );
+      thiefSatchel.position.set(-0.32, 0.28, -0.06);
+      thiefSatchel.rotation.z = 0.2;
+
+      const thiefArmGeo = jaggedGeo(
+        trackGeo(new THREE.CylinderGeometry(0.06, 0.04, 0.68, 5)),
+        0.015,
+        0.02,
+        0.015,
+        205
+      );
+      leftArm = new THREE.Group();
+      leftArm.position.set(-0.34, 0.62, 0.14);
+      const thArmL = new THREE.Mesh(thiefArmGeo, goblinSkinMat);
+      thArmL.position.set(0, -0.26, 0.14);
+      thArmL.rotation.x = -0.58;
+      const thHandL = buildClawHand(3, 0.16, 0.1, goblinSkinMat, trackGeo, 206);
+      thHandL.position.set(0, -0.54, 0.3);
+      leftArm.add(thArmL, thHandL);
+
+      rightArm = new THREE.Group();
+      rightArm.position.set(0.34, 0.62, 0.14);
+      const thArmR = new THREE.Mesh(thiefArmGeo, goblinSkinMat);
+      thArmR.position.set(0, -0.26, 0.14);
+      thArmR.rotation.x = -0.58;
+      const thHandR = buildClawHand(3, 0.16, 0.1, goblinSkinMat, trackGeo, 207);
+      thHandR.position.set(0, -0.54, 0.3);
+      rightArm.add(thArmR, thHandR);
+
+      // Visible stolen parcel box clutched in arms while fleeing
+      carriedParcelGroup = new THREE.Group();
+      carriedParcelGroup.position.set(0, 0.44, 0.52);
+      const stolenCrate = new THREE.Mesh(
+        trackGeo(new THREE.BoxGeometry(0.46, 0.38, 0.46)),
+        stolenCrateMat
+      );
+      const stolenRibbon = new THREE.Mesh(
+        trackGeo(new THREE.BoxGeometry(0.48, 0.08, 0.48)),
+        stolenWaxMat
+      );
+      const stolenWax = new THREE.Mesh(
+        trackGeo(new THREE.CylinderGeometry(0.09, 0.09, 0.05, 6)),
+        stolenWaxMat
+      );
+      stolenWax.position.set(0, 0.21, 0);
+      carriedParcelGroup.add(stolenCrate, stolenRibbon, stolenWax);
+      carriedParcelGroup.visible = false;
+
+      headGroup = new THREE.Group();
+      headGroup.position.set(0, 0.84, 0.24);
+      const thiefHead = new THREE.Mesh(
+        jaggedGeo(trackGeo(new THREE.DodecahedronGeometry(0.28, 0)), 0.03, 0.03, 0.03, 209),
+        goblinSkinMat
+      );
+      const thiefHood = new THREE.Mesh(
+        jaggedGeo(trackGeo(new THREE.ConeGeometry(0.36, 0.58, 6)), 0.03, 0.03, 0.03, 211),
+        tatteredCoatMat
+      );
+      thiefHood.position.set(0, 0.18, -0.05);
+      thiefHood.rotation.x = -0.25;
+
+      jawGroup = new THREE.Group();
+      jawGroup.position.set(0, -0.14, 0.12);
+      const thiefGrin = new THREE.Mesh(
+        trackGeo(new THREE.BoxGeometry(0.24, 0.09, 0.18)),
+        yellowTeethMat
+      );
+      jawGroup.add(thiefGrin);
+
+      eyeTrackGroup = new THREE.Group();
+      eyeTrackGroup.position.set(0, 0.04, 0.25);
+      const thEyeGeo = trackGeo(new THREE.PlaneGeometry(0.13, 0.09));
+      coreMesh = new THREE.Mesh(thEyeGeo, coreMat);
+      coreMesh.position.set(-0.1, 0.01, 0);
+      const thEyeR = new THREE.Mesh(thEyeGeo, coreMat);
+      thEyeR.position.set(0.1, 0.01, 0);
+      eyeTrackGroup.add(coreMesh, thEyeR);
+
+      headGroup.add(thiefHead, thiefHood, jawGroup, eyeTrackGroup);
+      torsoGroup.add(thiefBody, thiefSatchel, leftArm, rightArm, carriedParcelGroup, headGroup);
+
+      const shadowDisc = new THREE.Mesh(shadowDiscGeo, mats.shadowDiscMat);
+      shadowDisc.position.y = 0.03;
+      g.add(legsGroup, torsoGroup, shadowDisc);
+    } else {
+      // jumpscare_stalker: gaunt weeping pale-masked stalker for advanced nights
+      eyeOffsetY = 2.28;
+      coreMat = makePs1Mat({
+        color: 0xff2844,
+        emissive: 0xe60e2c,
+        emissiveIntensity: 2.8,
+      });
+      haloMat = new THREE.MeshBasicMaterial({
+        color: 0xff112e,
+        transparent: true,
+        opacity: 0.72,
+        depthWrite: false,
+      });
+
+      legsGroup = new THREE.Group();
+      const sLegGeo = jaggedGeo(
+        trackGeo(new THREE.CylinderGeometry(0.08, 0.045, 1.15, 5)),
+        0.025,
+        0.02,
+        0.025,
+        221
+      );
+      const sLegL = new THREE.Mesh(sLegGeo, voidShadowMat);
+      sLegL.position.set(-0.22, 0.56, 0);
+      const sLegR = new THREE.Mesh(sLegGeo, voidShadowMat);
+      sLegR.position.set(0.22, 0.56, 0);
+      legsGroup.add(sLegL, sLegR);
+      extraParts.push(sLegL, sLegR);
+
+      torsoGroup = new THREE.Group();
+      torsoGroup.position.set(0, 1.12, 0);
+
+      const stalkerTorso = new THREE.Mesh(
+        jaggedGeo(trackGeo(new THREE.CylinderGeometry(0.32, 0.18, 1.18, 6)), 0.05, 0.04, 0.05, 223),
+        voidShadowMat
+      );
+      stalkerTorso.position.y = 0.56;
+      const stalkerShroud = new THREE.Mesh(
+        trackGeo(new THREE.ConeGeometry(0.56, 1.38, 7, 1, true)),
+        voidRagMat
+      );
+      stalkerShroud.position.y = 0.16;
+
+      const sArmGeo = jaggedGeo(
+        trackGeo(new THREE.CylinderGeometry(0.055, 0.03, 1.35, 5)),
+        0.02,
+        0.02,
+        0.02,
+        225
+      );
+      leftArm = new THREE.Group();
+      leftArm.position.set(-0.36, 1.02, 0.12);
+      const stArmL = new THREE.Mesh(sArmGeo, voidShadowMat);
+      stArmL.position.set(0, -0.45, 0.34);
+      stArmL.rotation.x = -0.78;
+      const stHandL = buildClawHand(4, 0.3, 0.16, waxFleshMat, trackGeo, 226);
+      stHandL.position.set(0, -0.96, 0.72);
+      stHandL.rotation.x = -0.65;
+      leftArm.add(stArmL, stHandL);
+
+      rightArm = new THREE.Group();
+      rightArm.position.set(0.36, 1.02, 0.12);
+      const stArmR = new THREE.Mesh(sArmGeo, voidShadowMat);
+      stArmR.position.set(0, -0.45, 0.34);
+      stArmR.rotation.x = -0.78;
+      const stHandR = buildClawHand(4, 0.3, 0.16, waxFleshMat, trackGeo, 227);
+      stHandR.position.set(0, -0.96, 0.72);
+      stHandR.rotation.x = -0.65;
+      rightArm.add(stArmR, stHandR);
+
+      headGroup = new THREE.Group();
+      headGroup.position.set(0, 1.24, 0.18);
+
+      const paleMask = new THREE.Mesh(
+        jaggedGeo(trackGeo(new THREE.DodecahedronGeometry(0.34, 0)), 0.035, 0.05, 0.035, 229),
+        waxFleshMat
+      );
+      paleMask.scale.set(0.9, 1.24, 0.88);
+
+      // Black tear streaks streaming down pale weeping face
+      const tearGeo = trackGeo(new THREE.BoxGeometry(0.06, 0.24, 0.04));
+      const tearL = new THREE.Mesh(tearGeo, voidShadowMat);
+      tearL.position.set(-0.11, -0.07, 0.27);
+      const tearR = new THREE.Mesh(tearGeo, voidShadowMat);
+      tearR.position.set(0.11, -0.07, 0.27);
+
+      jawGroup = new THREE.Group();
+      jawGroup.position.set(0, -0.2, 0.14);
+      const gapingMouth = new THREE.Mesh(
+        trackGeo(new THREE.BoxGeometry(0.24, 0.22, 0.16)),
+        voidShadowMat
+      );
+      jawGroup.add(gapingMouth);
+
+      eyeTrackGroup = new THREE.Group();
+      eyeTrackGroup.position.set(0, 0.07, 0.28);
+      const hollowGeo = trackGeo(new THREE.PlaneGeometry(0.15, 0.14));
+      const hollowL = new THREE.Mesh(hollowGeo, voidShadowMat);
+      hollowL.position.set(-0.11, 0, 0);
+      const hollowR = new THREE.Mesh(hollowGeo, voidShadowMat);
+      hollowR.position.set(0.11, 0, 0);
+
+      const pupilGeo = trackGeo(new THREE.PlaneGeometry(0.075, 0.075));
+      coreMesh = new THREE.Mesh(pupilGeo, coreMat);
+      coreMesh.position.set(-0.11, 0, 0.012);
+      const sEyeR = new THREE.Mesh(pupilGeo, coreMat);
+      sEyeR.position.set(0.11, 0, 0.012);
+
+      const haloPlaneGeo = trackGeo(new THREE.PlaneGeometry(0.22, 0.22));
+      haloMesh = new THREE.Mesh(haloPlaneGeo, haloMat);
+      haloMesh.position.set(-0.11, 0, 0.006);
+
+      eyeTrackGroup.add(hollowL, hollowR, coreMesh, sEyeR, haloMesh);
+      headGroup.add(paleMask, tearL, tearR, jawGroup, eyeTrackGroup);
+      torsoGroup.add(stalkerTorso, stalkerShroud, leftArm, rightArm, headGroup);
+
+      const shadowDisc = new THREE.Mesh(shadowDiscGeo, mats.shadowDiscMat);
+      shadowDisc.position.y = 0.03;
+      shadowDisc.scale.setScalar(1.15);
+      g.add(legsGroup, torsoGroup, shadowDisc);
     }
 
     const gy = groundHeightAt(0, -40);
@@ -1881,6 +2139,7 @@ export function buildNightMonsters(deps: MonsterBuilderDeps): NightMonsterVisual
       rightArm,
       legsGroup,
       disguiseGroup,
+      carriedParcelGroup,
       extraParts,
       wingMeshes,
       phase: idx * 0.9,
@@ -2185,6 +2444,72 @@ export function animateNightMonsterVisual(
       m.headGroup.rotation.z = state === 'descending' ? 0.28 + Math.sin(p * 6.5) * 0.15 : 0.44;
     }
     m.coreMat.emissiveIntensity = state === 'pulling' ? 2.9 : 1.45;
+  } else if (arch === 'parcel_thief') {
+    const isFleeing = state === 'fleeing' || state === 'scared';
+    const isStalking = state === 'stalking';
+    if (m.carriedParcelGroup) {
+      m.carriedParcelGroup.visible = state === 'fleeing';
+    }
+    if (isFleeing || isStalking) {
+      const rate = isFleeing ? 16 : 13;
+      hoverY = Math.abs(Math.sin(p * rate)) * 0.14;
+      m.extraParts?.forEach((leg, i) => {
+        if (i < 2) leg.rotation.x = Math.sin(p * rate + (i === 0 ? 0 : Math.PI)) * 0.72;
+      });
+      if (m.torsoGroup) {
+        m.torsoGroup.rotation.x = state === 'fleeing' ? 0.28 : 0.18;
+        m.torsoGroup.rotation.z = Math.sin(p * rate) * 0.1;
+      }
+      if (m.leftArm && m.rightArm) {
+        if (state === 'fleeing') {
+          m.leftArm.rotation.set(-0.35, 0, -0.22);
+          m.rightArm.rotation.set(-0.35, 0, 0.22);
+        } else {
+          m.leftArm.rotation.x = -0.3 + Math.sin(p * 14) * 0.4;
+          m.rightArm.rotation.x = -0.3 - Math.sin(p * 14) * 0.4;
+        }
+      }
+    } else {
+      if (m.torsoGroup) {
+        m.torsoGroup.rotation.x = 0.08 + Math.sin(p * 2.4) * 0.04;
+        m.torsoGroup.rotation.z = Math.sin(p * 1.9) * 0.04;
+      }
+      if (m.leftArm && m.rightArm) {
+        m.leftArm.rotation.set(0, 0, 0);
+        m.rightArm.rotation.set(0, 0, 0);
+      }
+    }
+    if (m.headGroup) {
+      m.headGroup.rotation.y = state === 'fleeing' ? Math.sin(p * 8.5) * 0.35 : Math.sin(p * 3.1) * 0.15;
+    }
+    m.coreMat.emissiveIntensity = state === 'fleeing' ? 2.4 : 1.65;
+  } else if (arch === 'jumpscare_stalker') {
+    const isStalking = state === 'stalking';
+    const rate = isStalking ? 12.5 : 3.2;
+    hoverY = isStalking ? Math.abs(Math.sin(p * rate)) * 0.09 : 0;
+    m.extraParts?.forEach((leg, i) => {
+      if (i < 2) leg.rotation.x = isStalking ? Math.sin(p * rate + (i === 0 ? 0 : Math.PI)) * 0.55 : 0;
+    });
+    if (m.torsoGroup) {
+      m.torsoGroup.rotation.x = isStalking ? 0.22 + Math.sin(p * 9) * 0.06 : 0.06;
+      m.torsoGroup.rotation.z = Math.sin(p * 4.5) * 0.08;
+    }
+    if (m.headGroup) {
+      const twitch = Math.sin(p * 17) > 0.88 ? 0.28 : 0;
+      m.headGroup.rotation.z = Math.sin(p * 5.2) * 0.18 + twitch;
+    }
+    if (m.jawGroup) {
+      m.jawGroup.rotation.x = 0.25 + Math.abs(Math.sin(p * 15)) * 0.35;
+    }
+    if (m.leftArm && m.rightArm) {
+      m.leftArm.rotation.x = isStalking ? -0.25 + Math.sin(p * 10) * 0.25 : 0;
+      m.rightArm.rotation.x = isStalking ? -0.25 - Math.sin(p * 10) * 0.25 : 0;
+    }
+    const flare = 0.9 + Math.sin(elapsed * 20) * 0.25;
+    m.coreMat.emissiveIntensity = (isStalking ? 3.4 : 2.1) * flare;
+    if (m.haloMat) {
+      m.haloMat.opacity = isStalking ? 0.88 : 0.45;
+    }
   }
 
   if (state === 'dissolving') {

@@ -41,6 +41,18 @@ import {
 export const GUEST_SAVE_KEY = 'vespera_guest_save_v1';
 export const ACCOUNT_CACHE_KEY_PREFIX = 'vespera_account_save_cache_v1_';
 
+export const DEFAULT_AUDIO_VOLUME_SETTINGS = {
+  masterVolume: 1,
+  sfxVolume: 1,
+  ambienceVolume: 1,
+  voicesVolume: 1,
+} as const;
+
+function clampVolumeUnit(val: unknown, fallback = 1): number {
+  if (typeof val !== 'number' || !Number.isFinite(val)) return fallback;
+  return Math.max(0, Math.min(1, Math.round(val * 100) / 100));
+}
+
 export interface SerializableGameProgress {
   day: number;
   hourFloat: number;
@@ -219,6 +231,19 @@ export function sanitizeSerializableProgress(
     headBobEnabled: rawSettings.headBobEnabled !== false,
     ps1JitterEnabled: rawSettings.ps1JitterEnabled !== false,
     muted: Boolean(rawSettings.muted),
+    masterVolume: clampVolumeUnit(
+      rawSettings.masterVolume,
+      DEFAULT_AUDIO_VOLUME_SETTINGS.masterVolume
+    ),
+    sfxVolume: clampVolumeUnit(rawSettings.sfxVolume, DEFAULT_AUDIO_VOLUME_SETTINGS.sfxVolume),
+    ambienceVolume: clampVolumeUnit(
+      rawSettings.ambienceVolume,
+      DEFAULT_AUDIO_VOLUME_SETTINGS.ambienceVolume
+    ),
+    voicesVolume: clampVolumeUnit(
+      rawSettings.voicesVolume,
+      DEFAULT_AUDIO_VOLUME_SETTINGS.voicesVolume
+    ),
     difficulty: isValidDifficultyId(rawSettings.difficulty) ? rawSettings.difficulty : 'normal',
     inputModePreference:
       rawSettings.inputModePreference &&

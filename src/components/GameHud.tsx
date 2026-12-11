@@ -364,6 +364,104 @@ export const GameHud: React.FC<GameHudProps> = ({
     );
   }
 
+  if (hud.jumpscare.active) {
+    const phraseSlots = [
+      'left-[8%] top-[12%] -rotate-6 text-2xl sm:text-3xl text-white',
+      'right-[9%] top-[15%] rotate-6 text-2xl sm:text-4xl text-[#ffd0d6]',
+      'left-[12%] bottom-[16%] rotate-3 text-3xl sm:text-4xl text-white',
+      'right-[10%] bottom-[14%] -rotate-3 text-2xl sm:text-3xl text-[#ff8f9b]',
+      'left-[24%] top-[7%] rotate-2 text-xl sm:text-2xl text-white',
+      'right-[22%] bottom-[9%] -rotate-6 text-2xl sm:text-3xl text-[#ffd0d6]',
+      'left-[4%] top-[44%] -rotate-12 text-2xl sm:text-3xl text-[#ff8f9b]',
+      'right-[4%] top-[48%] rotate-12 text-2xl sm:text-3xl text-white',
+      'left-[18%] top-[28%] rotate-3 text-xl sm:text-2xl text-[#ffd0d6]',
+      'right-[17%] top-[30%] -rotate-6 text-xl sm:text-2xl text-white',
+      'left-[16%] bottom-[32%] -rotate-3 text-2xl sm:text-3xl text-white',
+      'right-[18%] bottom-[30%] rotate-6 text-2xl sm:text-3xl text-[#ff8f9b]',
+      'left-[36%] top-[6%] -rotate-2 text-2xl sm:text-3xl text-white',
+      'left-[34%] bottom-[7%] rotate-3 text-2xl sm:text-4xl text-[#ffd0d6]',
+      'left-[5%] top-[23%] rotate-6 text-lg sm:text-2xl text-white',
+      'right-[6%] top-[67%] -rotate-6 text-xl sm:text-3xl text-[#ff8f9b]',
+      'left-[6%] bottom-[26%] rotate-12 text-lg sm:text-2xl text-[#ffd0d6]',
+      'right-[6%] top-[26%] -rotate-12 text-lg sm:text-2xl text-white',
+      'left-[29%] top-[19%] rotate-1 text-xl sm:text-3xl text-[#ff8f9b]',
+      'right-[28%] top-[21%] -rotate-2 text-xl sm:text-3xl text-white',
+      'left-[28%] bottom-[22%] -rotate-3 text-xl sm:text-2xl text-[#ffd0d6]',
+      'right-[28%] bottom-[21%] rotate-2 text-xl sm:text-3xl text-white',
+      'left-[44%] top-[14%] rotate-3 text-2xl sm:text-3xl text-[#ff8f9b]',
+      'left-[40%] bottom-[16%] -rotate-3 text-2xl sm:text-3xl text-white',
+      'left-[12%] top-[58%] -rotate-6 text-xl sm:text-2xl text-[#ffd0d6]',
+      'right-[14%] top-[58%] rotate-6 text-xl sm:text-2xl text-white',
+      'left-[39%] top-[80%] rotate-2 text-2xl sm:text-4xl text-[#ff8f9b]',
+      'left-[38%] top-[3%] -rotate-3 text-2xl sm:text-4xl text-white',
+    ];
+    const visiblePhrases = phraseSlots.slice(0, Math.max(1, hud.jumpscare.phraseCount));
+
+    return (
+      <div
+        className="ps1-jumpscare-backdrop pointer-events-auto fixed inset-0 z-50 flex items-center justify-center overflow-hidden select-none"
+        role="alert"
+        aria-live="assertive"
+      >
+        <div className="ps1-jumpscare-face relative z-10 h-64 w-64 sm:h-88 sm:w-88">
+          <svg
+            viewBox="0 0 32 32"
+            shapeRendering="crispEdges"
+            className="block h-full w-full drop-shadow-[0_0_24px_rgba(255,20,38,0.6)]"
+            aria-hidden="true"
+          >
+            {/* Pale cracked skull/mask */}
+            <rect x="6" y="2" width="20" height="28" fill="#170b10" />
+            <rect x="4" y="5" width="24" height="22" fill="#170b10" />
+            <rect x="7" y="3" width="18" height="25" fill="#d6cdc4" />
+            <rect x="5" y="6" width="22" height="19" fill="#c7bdb3" />
+            <rect x="9" y="5" width="14" height="8" fill="#e6ddd4" />
+
+            {/* Fracture lines */}
+            <rect x="15" y="3" width="1" height="5" fill="#3a232b" />
+            <rect x="16" y="7" width="2" height="1" fill="#3a232b" />
+            <rect x="8" y="8" width="3" height="1" fill="#4f323b" />
+            <rect x="21" y="9" width="3" height="1" fill="#4f323b" />
+
+            {/* Deep hollow eye sockets & glowing crimson pinprick pupils */}
+            <rect x="7" y="10" width="7" height="6" fill="#090306" />
+            <rect x="18" y="10" width="7" height="6" fill="#090306" />
+            <rect x="10" y="12" width="2" height="2" fill="#ff1e2d" />
+            <rect x="20" y="12" width="2" height="2" fill="#ff1e2d" />
+            <rect x="10" y="12" width="1" height="1" fill="#ffffff" />
+            <rect x="20" y="12" width="1" height="1" fill="#ffffff" />
+
+            {/* Dark weeping tear streaks */}
+            <rect x="9" y="16" width="2" height="10" fill="#1b070e" />
+            <rect x="11" y="16" width="1" height="7" fill="#3b0c1b" />
+            <rect x="21" y="16" width="2" height="10" fill="#1b070e" />
+            <rect x="20" y="16" width="1" height="7" fill="#3b0c1b" />
+
+            {/* Gaping howling jaw with jagged bone teeth */}
+            <rect x="10" y="19" width="12" height="9" fill="#070204" />
+            <rect x="11" y="19" width="2" height="2" fill="#e8dfd6" />
+            <rect x="15" y="19" width="2" height="2" fill="#e8dfd6" />
+            <rect x="19" y="19" width="2" height="2" fill="#e8dfd6" />
+            <rect x="12" y="26" width="2" height="2" fill="#d6cdc4" />
+            <rect x="16" y="26" width="2" height="2" fill="#d6cdc4" />
+            <rect x="20" y="26" width="1" height="2" fill="#d6cdc4" />
+          </svg>
+        </div>
+
+        {visiblePhrases.map((slotClass, idx) => (
+          <span
+            key={idx}
+            className={`pointer-events-none fixed z-20 font-['Silkscreen',monospace] font-bold tracking-tight ${
+              idx % 2 === 0 ? 'ps1-jumpscare-phrase-a' : 'ps1-jumpscare-phrase-b'
+            } ${slotClass}`}
+          >
+            fica comigo :(
+          </span>
+        ))}
+      </div>
+    );
+  }
+
   return (
     <div className="pointer-events-none fixed inset-0 z-10 flex flex-col justify-between p-4 sm:p-6">
       {hud.healAnimActive && <PixelHealingFlaskFpp key={hud.healAnimId} />}

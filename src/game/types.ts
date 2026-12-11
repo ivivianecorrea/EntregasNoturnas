@@ -28,7 +28,9 @@ export type MonsterArchetype =
   | 'magpie_fairy'
   | 'spore_crawler'
   | 'drowned_reflection'
-  | 'vine_hanged';
+  | 'vine_hanged'
+  | 'parcel_thief'
+  | 'jumpscare_stalker';
 
 export type TownId = 'mushroom_skylight' | 'mirror_bridge' | 'willow_root';
 
@@ -193,7 +195,14 @@ export type DifficultyId = 'easy' | 'normal' | 'hard';
 export type InputModePreference = 'auto' | 'pc' | 'touch';
 export type ActiveControlMode = 'pc' | 'touch';
 
-export interface GameSettings {
+export interface AudioVolumeSettings {
+  masterVolume: number;
+  sfxVolume: number;
+  ambienceVolume: number;
+  voicesVolume: number;
+}
+
+export interface GameSettings extends AudioVolumeSettings {
   headBobEnabled: boolean;
   ps1JitterEnabled: boolean;
   muted: boolean;
@@ -329,4 +338,10 @@ export interface HudSnapshot {
     unlockSeq: number;
   } | null;
   wakeCutscene: WakeCutsceneHudState;
+  jumpscare: {
+    active: boolean;
+    seq: number;
+    progress: number;
+    phraseCount: number;
+  };
 }

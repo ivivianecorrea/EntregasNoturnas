@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { animateNightMonsterVisual, type NightMonsterVisual } from './monsterBuilder';
+import { animateNightMonsterVisual, buildNightMonsters, type NightMonsterVisual } from './monsterBuilder';
 import {
   abandonActiveOrder,
   canStartHealPotion,
@@ -76,6 +76,7 @@ import {
 } from './cabinDecorBuilder';
 import {
   checkForcedLandingZone,
+  computeForwardMonsterSpawn,
   computeNightEscalation,
   computeSignLanternRevealTarget,
   createMonsterSimState,
@@ -118,6 +119,7 @@ import {
   resolveHorizontalCollision,
   SAFE_DISMOUNT_ALTITUDE,
   sanitizeMountedTakeoffState,
+  SPRINT_SPEED,
   STAMINA_RECOVERY_THRESHOLD,
   stepPlayerMovement,
   syncCabinDoorCollider,
@@ -146,17 +148,28 @@ import {
   type FaunaSpecies,
 } from './faunaBuilder';
 import {
+  CABIN_HEARTH_POS,
+  computeAudioBusGains,
+  computeCabinHearthAudioProfile,
+  computeDayNatureAudioProfile,
   computeDragonflyFlightAudioParams,
   computeDragonflyWingBeatParams,
   computeNightAmbienceProfile,
+  computeRainAudioProfile,
+  computeScatteredNaturePosition,
   computeThunder3DAudioParams,
+  DAY_NATURE_SOUND_VARIANTS,
   detectFootstepSurface,
   GameAudio,
   getRetroDragonflyBurstSequence,
   getRetroItemCollectSequence,
   getRetroPotionConsumeSequence,
   getRetroSneezeSequence,
+  MASTER_HEADROOM_BOOST,
+  NIGHT_FOREST_SOUND_VARIANTS,
+  selectNextAmbientVariant,
 } from './audio';
+import { computeRaincoatReminderMessage } from './engine';
 import * as THREE from 'three';
 import {
   BACKPACK_BASE_BACK_EXTENT,
@@ -3511,6 +3524,7 @@ test('raincoat rack supports pickup, hanging back from inventory or while worn, 
 
 import {
   buildFirestoreSavePayload,
+  DEFAULT_AUDIO_VOLUME_SETTINGS,
   loadLocalProgressBackup,
   sanitizeSerializableProgress,
   saveLocalProgressBackup,
@@ -3555,6 +3569,7 @@ test('saveData sanitizes progress, enforces raincoat & cold invariants, builds F
       headBobEnabled: true,
       ps1JitterEnabled: true,
       muted: false,
+      ...DEFAULT_AUDIO_VOLUME_SETTINGS,
       difficulty: 'normal',
       inputModePreference: 'auto',
     },
@@ -4010,4 +4025,576 @@ test('cabin door animation swings smoothly and excites dragonfly+mushroom keycha
   }
   assert.ok(phys.openProgress < 0.01, `Expected door to close cleanly, got ${phys.openProgress}`);
 });
+
+test('parcel_thief steals box on contact, flees slower than player sprint, and restores intact on [E] or touch', () => {
+  const thief = createMonsterSimState('thief-1', 'parcel_thief', 0, 1.5);
+  const startEv = stepMonsterAI(
+    thief,
+    {
+      x: 0,
+      z: 0,
+      forwardX: 0,
+      forwardZ: 1,
+      speed: 3,
+      lookDelta: 0,
+      lanternState: 'low',
+      isMounted: false,
+      inCabin: false,
+      speedMult: 1.5,
+      hasParcelBox: true,
+      playerAltitude: 0,
+    },
+    0.1
+  );
+  assert.equal(startEv.stoleParcelBox, true);
+  assert.equal(thief.state, 'fleeing');
+
+  // Step thief fleeing and verify speed < SPRINT_SPEED (8.6 m/s) even with high speedMult
+  const prevX = thief.x;
+  const prevZ = thief.z;
+  const dt = 0.25;
+  stepMonsterAI(
+    thief,
+    {
+      x: 0,
+      z: 0,
+      forwardX: 0,
+      forwardZ: 1,
+      speed: SPRINT_SPEED,
+      lookDelta: 0,
+      lanternState: 'strong',
+      isMounted: false,
+      inCabin: false,
+      speedMult: 1.5,
+      hasParcelBox: false,
+      playerAltitude: 0,
+    },
+    dt
+  );
+  const fleeSpeed = Math.hypot(thief.x - prevX, thief.z - prevZ) / dt;
+  assert.ok(
+    fleeSpeed > 1 && fleeSpeed < SPRINT_SPEED,
+    `Expected parcel_thief flee speed < SPRINT_SPEED (${SPRINT_SPEED}), got ${fleeSpeed.toFixed(2)}`
+  );
+
+  // Catch up within 3.85m and press [E] -> recovers parcel intact
+  const recEv = stepMonsterAI(
+    thief,
+    {
+      x: thief.x,
+      z: thief.z - 2.4,
+      forwardX: 0,
+      forwardZ: 1,
+      speed: SPRINT_SPEED,
+      lookDelta: 0,
+      lanternState: 'strong',
+      isMounted: false,
+      inCabin: false,
+      speedMult: 1,
+      hasParcelBox: false,
+      recoverParcelInput: true,
+      playerAltitude: 0,
+    },
+    0.1
+  );
+  assert.equal(recEv.recoveredParcelBox, true);
+  assert.equal(thief.state, 'scared');
+  for (let i = 0; i < 30; i++) {
+    stepMonsterAI(
+      thief,
+      {
+        x: 0,
+        z: 0,
+        forwardX: 0,
+        forwardZ: 1,
+        speed: 0,
+        lookDelta: 0,
+        lanternState: 'low',
+        isMounted: false,
+        inCabin: false,
+        speedMult: 1,
+        hasParcelBox: true,
+        playerAltitude: 0,
+      },
+      0.1
+    );
+  }
+  assert.equal(thief.state, 'passing');
+});
+
+test('computeForwardMonsterSpawn never places monsters behind the player travel direction', () => {
+  const dirs = [
+    { x: 0, z: 1 },
+    { x: 1, z: 0 },
+    { x: -Math.SQRT1_2, z: -Math.SQRT1_2 },
+    { x: 0.6, z: -0.8 },
+  ];
+  for (const dir of dirs) {
+    // Even if routePointAhead is accidentally behind player, spawn stays in front cone
+    const sp = computeForwardMonsterSpawn({
+      playerX: 10,
+      playerZ: -15,
+      moveDirX: dir.x,
+      moveDirZ: dir.z,
+      forwardDist: 16,
+      lateralOffset: 4,
+      routePointAhead: { x: 10 - dir.x * 20, z: -15 - dir.z * 20, tx: dir.x, tz: dir.z },
+    });
+    const dx = sp.x - 10;
+    const dz = sp.z - -15;
+    const dist = Math.hypot(dx, dz);
+    const dot = (dx * dir.x + dz * dir.z) / dist;
+    assert.ok(dist >= 10, `Expected minimum forward spawn distance, got ${dist.toFixed(2)}`);
+    assert.ok(dot >= 0.65, `Expected spawn strictly inside front cone (dot >= 0.65), got ${dot.toFixed(3)}`);
+  }
+});
+
+test('day progression escalates threat pools across days 1, 2, and 3+ and resets up to 3 chances outbound/inbound', () => {
+  let seed = 4242;
+  const rng = () => {
+    seed = (seed * 1664525 + 1013904223) >>> 0;
+    return seed / 4294967296;
+  };
+
+  // Day 1: early threats only (distant_silhouette / magpie_fairy / parcel_thief), no jumpscare_stalker
+  const day1Seen = new Set<string>();
+  for (let i = 0; i < 60; i++) {
+    const dir = i % 2 === 0 ? 'outbound' : 'inbound';
+    const plan = generateRouteEncounterPlan(4, rng, 1, { day: 1, direction: dir });
+    for (const tid of ['mushroom_skylight', 'mirror_bridge', 'willow_root'] as const) {
+      assert.ok(plan[tid].length >= 0 && plan[tid].length <= 3);
+      for (const slot of plan[tid]) {
+        day1Seen.add(slot.archetype);
+        assert.notEqual(slot.archetype, 'jumpscare_stalker');
+      }
+    }
+  }
+  assert.ok(day1Seen.has('parcel_thief'));
+
+  // Day 3+: intense threats including jumpscare_stalker on both outbound and inbound
+  const day3Outbound = new Set<string>();
+  const day3Inbound = new Set<string>();
+  for (let i = 0; i < 100; i++) {
+    const outPlan = generateRouteEncounterPlan(4, rng, 1, { day: 3, direction: 'outbound' });
+    const inPlan = generateRouteEncounterPlan(4, rng, 1, { day: 3, direction: 'inbound' });
+    for (const tid of ['mushroom_skylight', 'mirror_bridge', 'willow_root'] as const) {
+      assert.ok(outPlan[tid].length <= 3);
+      assert.ok(inPlan[tid].length <= 3);
+      outPlan[tid].forEach((s) => day3Outbound.add(s.archetype));
+      inPlan[tid].forEach((s) => day3Inbound.add(s.archetype));
+    }
+  }
+  assert.ok(day3Outbound.has('jumpscare_stalker'), 'Day 3 outbound should include jumpscare_stalker');
+  assert.ok(day3Inbound.has('jumpscare_stalker'), 'Day 3 inbound should include jumpscare_stalker');
+});
+
+test('jumpscare_stalker catches player and GameAudio scream/cry runs continuously until stopped', () => {
+  const stalker = createMonsterSimState('stalker-1', 'jumpscare_stalker', 0, 1.5);
+  const ev = stepMonsterAI(
+    stalker,
+    {
+      x: 0,
+      z: 0,
+      forwardX: 0,
+      forwardZ: 1,
+      speed: 2,
+      lookDelta: 0,
+      lanternState: 'off',
+      isMounted: false,
+      inCabin: false,
+      speedMult: 1,
+      playerAltitude: 0,
+    },
+    0.1
+  );
+  assert.equal(ev.triggeredJumpscare, true);
+
+  const audio = new GameAudio();
+  assert.equal(audio.isJumpscareAudioPlaying(), false);
+  audio.startJumpscareScreamCry();
+  assert.equal(audio.isJumpscareAudioPlaying(), true);
+  audio.stopJumpscareScreamCry();
+  assert.equal(audio.isJumpscareAudioPlaying(), false);
+
+  audio.startJumpscareScreamCry();
+  audio.setMuted(true);
+  assert.equal(audio.isJumpscareAudioPlaying(), false);
+  audio.dispose();
+});
+
+test('outdoor rain audio profile stays warm, lowpass-muffled, and free of sharp high-frequency hiss', () => {
+  const dry = computeRainAudioProfile(0, true);
+  assert.equal(dry.lightGain, 0);
+  assert.equal(dry.heavyGain, 0);
+
+  const lightOut = computeRainAudioProfile(0.35, true);
+  const stormOut = computeRainAudioProfile(1.0, true);
+  const stormIn = computeRainAudioProfile(1.0, false);
+
+  assert.ok(lightOut.lightFilterHz <= 550, `Expected muffled outdoor light cutoff <= 550Hz, got ${lightOut.lightFilterHz}`);
+  assert.ok(stormOut.lightFilterHz <= 550, `Expected muffled outdoor storm cutoff <= 550Hz, got ${stormOut.lightFilterHz}`);
+  assert.ok(stormOut.heavyFilterHz <= 320, `Expected warm low outdoor heavy cutoff <= 320Hz, got ${stormOut.heavyFilterHz}`);
+  assert.ok(stormIn.lightGain < stormOut.lightGain);
+  assert.ok(stormIn.lightFilterHz < stormOut.lightFilterHz);
+});
+
+test('buildNightMonsters includes parcel_thief (with carried box visual while fleeing) and jumpscare_stalker', () => {
+  const monsters = buildNightMonsters({
+    mats: {
+      makeMat: (params: THREE.MeshLambertMaterialParameters) => new THREE.MeshLambertMaterial(params),
+    } as never,
+    trackGeo: (g) => g,
+    trackMat: (m) => m,
+    trackTex: (t) => t,
+  });
+  const thief = monsters.find((m) => m.sim.archetype === 'parcel_thief');
+  const stalker = monsters.find((m) => m.sim.archetype === 'jumpscare_stalker');
+  assert.ok(thief, 'parcel_thief visual should be built');
+  assert.ok(stalker, 'jumpscare_stalker visual should be built');
+  assert.ok(thief!.carriedParcelGroup, 'parcel_thief should include carriedParcelGroup');
+
+  thief!.sim.state = 'idle';
+  animateNightMonsterVisual(thief!, 0, 0, 1.7, 5, 0.5);
+  assert.equal(thief!.carriedParcelGroup!.visible, false);
+
+  thief!.sim.state = 'fleeing';
+  animateNightMonsterVisual(thief!, 0, 0, 1.7, 5, 1.0);
+  assert.equal(thief!.carriedParcelGroup!.visible, true);
+
+  animateNightMonsterVisual(stalker!, 0, 0, 1.7, 5, 1.2);
+  assert.ok(Number.isFinite(stalker!.group.position.y));
+});
+
+test('mounted dragonfly keeps full 1.0 scale while lowering sightline obstruction for clear forward view', () => {
+  assert.equal(DRAGONFLY_MOUNT_SCALE, 1.0);
+  const body: PlayerBodyState = {
+    x: 0,
+    y: 3.0,
+    z: 0,
+    vx: 0,
+    vy: 0,
+    vz: -8,
+    yaw: 0,
+    pitch: 0,
+    grounded: false,
+    coyoteTimer: 0,
+    jumpBufferTimer: 0,
+    walkDistance: 0,
+    isMounted: true,
+  };
+  const pose = computeMountedDragonflyPose(body, 0.5, 0);
+  const camY = body.y + PLAYER_MOUNT_EYE_HEIGHT;
+  const relForward = -(pose.z - body.z);
+  const relY = pose.y - camY;
+  const headSlope = (relY + 0.6 * pose.scale) / (relForward + 0.85 * pose.scale);
+  assert.ok(
+    headSlope <= -0.58,
+    `Expected dragonfly head crown low near bottom rim (slope <= -0.58) to clear forest view, got ${headSlope.toFixed(3)}`
+  );
+});
+
+test('jumpscare_stalker is strictly blocked on deliveries 1 and 2 even on day 3+, unlocking from delivery 3 onward', () => {
+  let seed = 9191;
+  const rng = () => {
+    seed = (seed * 1664525 + 1013904223) >>> 0;
+    return seed / 4294967296;
+  };
+
+  for (const earlyDelivery of [1, 2]) {
+    for (let day = 1; day <= 5; day++) {
+      for (let i = 0; i < 40; i++) {
+        const plan = generateRouteEncounterPlan(earlyDelivery, rng, 1, {
+          day,
+          direction: i % 2 === 0 ? 'outbound' : 'inbound',
+        });
+        for (const tid of ['mushroom_skylight', 'mirror_bridge', 'willow_root'] as const) {
+          for (const slot of plan[tid]) {
+            assert.notEqual(
+              slot.archetype,
+              'jumpscare_stalker',
+              `jumpscare_stalker must never appear on delivery ${earlyDelivery} (day ${day})`
+            );
+          }
+        }
+      }
+    }
+  }
+
+  // From 3rd delivery onward (delivery 3+), jumpscare_stalker unlocks as days progress
+  let stalkerAppeared = false;
+  for (let i = 0; i < 100; i++) {
+    const plan = generateRouteEncounterPlan(3, rng, 1, {
+      day: 3,
+      direction: i % 2 === 0 ? 'outbound' : 'inbound',
+    });
+    for (const tid of ['mushroom_skylight', 'mirror_bridge', 'willow_root'] as const) {
+      if (plan[tid].some((s) => s.archetype === 'jumpscare_stalker')) {
+        stalkerAppeared = true;
+      }
+    }
+  }
+  assert.equal(stalkerAppeared, true, 'Expected jumpscare_stalker to be eligible from delivery 3 onward');
+});
+
+test('cabin cauldron hearth audio scales smoothly by 3D proximity, pans spatially, and quiets outside cabin', () => {
+  const outside = computeCabinHearthAudioProfile({
+    listenerX: CABIN_HEARTH_POS.x,
+    listenerY: 1.68,
+    listenerZ: CABIN_HEARTH_POS.z,
+    inCabin: false,
+  });
+  assert.equal(outside.bedGain, 0);
+  assert.equal(outside.crackleGainScale, 0);
+  assert.equal(outside.spatialAttenuation, 0);
+
+  const nearCauldron = computeCabinHearthAudioProfile({
+    listenerX: CABIN_HEARTH_POS.x + 0.85,
+    listenerY: 1.68,
+    listenerZ: CABIN_HEARTH_POS.z + 0.75,
+    listenerFwdX: 0,
+    listenerFwdZ: -1,
+    inCabin: true,
+    cauldronActive: false,
+    nightFactor: 0.5,
+  });
+  const acrossCabin = computeCabinHearthAudioProfile({
+    listenerX: 1.8,
+    listenerY: 1.68,
+    listenerZ: 2.2,
+    listenerFwdX: 0,
+    listenerFwdZ: -1,
+    inCabin: true,
+    cauldronActive: false,
+    nightFactor: 0.5,
+  });
+  const brewingNear = computeCabinHearthAudioProfile({
+    listenerX: CABIN_HEARTH_POS.x + 0.85,
+    listenerY: 1.68,
+    listenerZ: CABIN_HEARTH_POS.z + 0.75,
+    listenerFwdX: 0,
+    listenerFwdZ: -1,
+    inCabin: true,
+    cauldronActive: true,
+    nightFactor: 0.5,
+  });
+
+  assert.ok(nearCauldron.proximity > acrossCabin.proximity);
+  assert.ok(nearCauldron.spatialAttenuation > acrossCabin.spatialAttenuation * 2.5);
+  assert.ok(nearCauldron.bedFilterHz > acrossCabin.bedFilterHz);
+  assert.ok(nearCauldron.crackleGainScale > acrossCabin.crackleGainScale);
+  assert.ok(nearCauldron.stereoPan < -0.5, 'Facing -Z from doorway, cauldron hearth on cabin left should pan left');
+  assert.ok(brewingNear.bedGain > nearCauldron.bedGain);
+  assert.ok(nearCauldron.bedGain <= 0.08, 'Hearth fire volume should remain calm and cozy');
+});
+
+test('audio bus gain calculation applies boosted headroom, clamps volumes, and mutes cleanly', () => {
+  assert.equal(MASTER_HEADROOM_BOOST, 1.85);
+  const full = computeAudioBusGains({
+    muted: false,
+    masterVolume: 1,
+    sfxVolume: 0.8,
+    ambienceVolume: 0.65,
+    voicesVolume: 0.9,
+  });
+  assert.equal(full.masterGain, MASTER_HEADROOM_BOOST);
+  assert.equal(full.sfxGain, 0.8);
+  assert.equal(full.ambienceGain, 0.65);
+  assert.equal(full.voicesGain, 0.9);
+
+  const muted = computeAudioBusGains({
+    muted: true,
+    masterVolume: 1,
+    sfxVolume: 1,
+    ambienceVolume: 1,
+    voicesVolume: 1,
+  });
+  assert.equal(muted.masterGain, 0);
+
+  const clamped = computeAudioBusGains({
+    muted: false,
+    masterVolume: 4.5,
+    sfxVolume: -0.4,
+    ambienceVolume: Number.NaN,
+    voicesVolume: 1.5,
+  });
+  assert.equal(clamped.masterGain, MASTER_HEADROOM_BOOST);
+  assert.equal(clamped.sfxGain, 0);
+  assert.equal(clamped.ambienceGain, 1);
+  assert.equal(clamped.voicesGain, 1);
+
+  const audio = new GameAudio();
+  audio.setVolumeSettings({
+    masterVolume: 0.75,
+    sfxVolume: 0.85,
+    ambienceVolume: 0.6,
+    voicesVolume: 0.95,
+  });
+  audio.playVolumePreview('sfx');
+  audio.playVolumePreview('ambience');
+  audio.playVolumePreview('voices');
+  audio.dispose();
+});
+
+test('saveData defaults missing volume settings to 1 and clamps out-of-range volume inputs', () => {
+  const legacySanitized = sanitizeSerializableProgress({
+    day: 1,
+    settings: {
+      headBobEnabled: false,
+      ps1JitterEnabled: false,
+      muted: true,
+      difficulty: 'normal',
+      inputModePreference: 'pc',
+    },
+  });
+  assert.ok(legacySanitized !== null);
+  assert.equal(legacySanitized.settings.masterVolume, 1);
+  assert.equal(legacySanitized.settings.sfxVolume, 1);
+  assert.equal(legacySanitized.settings.ambienceVolume, 1);
+  assert.equal(legacySanitized.settings.voicesVolume, 1);
+  assert.equal(legacySanitized.settings.muted, true);
+
+  const clampedSanitized = sanitizeSerializableProgress({
+    day: 2,
+    settings: {
+      headBobEnabled: true,
+      ps1JitterEnabled: true,
+      muted: false,
+      masterVolume: 2.8,
+      sfxVolume: -0.5,
+      ambienceVolume: 0.42,
+      voicesVolume: Number.NaN,
+      difficulty: 'normal',
+      inputModePreference: 'auto',
+    },
+  });
+  assert.ok(clampedSanitized !== null);
+  assert.equal(clampedSanitized.settings.masterVolume, 1);
+  assert.equal(clampedSanitized.settings.sfxVolume, 0);
+  assert.equal(clampedSanitized.settings.ambienceVolume, 0.42);
+  assert.equal(clampedSanitized.settings.voicesVolume, 1);
+});
+
+test('night forest whispers and daytime scattered nature sounds rotate without repetition and stay warm/spaced', () => {
+  assert.ok(NIGHT_FOREST_SOUND_VARIANTS.includes('whisper_distant'));
+  assert.ok(NIGHT_FOREST_SOUND_VARIANTS.includes('ghostly_sigh'));
+  assert.ok(DAY_NATURE_SOUND_VARIANTS.includes('day_bird_soft'));
+  assert.ok(DAY_NATURE_SOUND_VARIANTS.includes('day_cricket'));
+  assert.ok(DAY_NATURE_SOUND_VARIANTS.includes('day_cicada'));
+
+  let prevNight: (typeof NIGHT_FOREST_SOUND_VARIANTS)[number] | null = null;
+  for (let i = 0; i < 40; i++) {
+    const next: (typeof NIGHT_FOREST_SOUND_VARIANTS)[number] = selectNextAmbientVariant(
+      NIGHT_FOREST_SOUND_VARIANTS,
+      prevNight,
+      (i * 0.27) % 1
+    );
+    assert.notEqual(next, prevNight, 'Night ambient variants should not repeat consecutively');
+    prevNight = next;
+  }
+
+  let prevDay: (typeof DAY_NATURE_SOUND_VARIANTS)[number] | null = null;
+  for (let i = 0; i < 40; i++) {
+    const next: (typeof DAY_NATURE_SOUND_VARIANTS)[number] = selectNextAmbientVariant(
+      DAY_NATURE_SOUND_VARIANTS,
+      prevDay,
+      (i * 0.31) % 1
+    );
+    assert.notEqual(next, prevDay, 'Day nature variants should not repeat consecutively');
+    prevDay = next;
+  }
+
+  const pos = computeScatteredNaturePosition(10, 2, -5, 11, 24, Math.PI * 0.25, 2.5, 0.5, 0, -1);
+  assert.ok(pos.distance >= 11 && pos.distance <= 24);
+  assert.ok(pos.stereoPan >= -1 && pos.stereoPan <= 1);
+  assert.equal(pos.y, 4.5);
+
+  const dayOutdoors = computeDayNatureAudioProfile(0.1, true);
+  assert.equal(dayOutdoors.active, true);
+  assert.ok(dayOutdoors.intervalMinSec >= 3.0);
+  assert.ok(dayOutdoors.intervalMaxSec <= 7.0);
+  assert.ok(dayOutdoors.maxFilterHz <= 2500, 'Daytime nature filter cutoff must avoid harsh highs');
+
+  const dayIndoors = computeDayNatureAudioProfile(0.1, false);
+  assert.equal(dayIndoors.active, false);
+
+  const nightOutdoors = computeDayNatureAudioProfile(0.85, true);
+  assert.equal(nightOutdoors.active, false);
+});
+
+test('computeRaincoatReminderMessage alerts outdoors in rain without raincoat and resets cleanly when sheltered or dry', () => {
+  const dry = computeRaincoatReminderMessage({
+    rainIntensity: 0.05,
+    inCabin: false,
+    wearingRaincoat: false,
+    hasRaincoat: true,
+    isTouchControl: false,
+    cooldownRemaining: 0,
+  });
+  assert.equal(dry.message, null);
+  assert.equal(dry.resetCooldown, true);
+
+  const indoors = computeRaincoatReminderMessage({
+    rainIntensity: 0.8,
+    inCabin: true,
+    wearingRaincoat: false,
+    hasRaincoat: true,
+    isTouchControl: false,
+    cooldownRemaining: 5,
+  });
+  assert.equal(indoors.message, null);
+  assert.equal(indoors.resetCooldown, true);
+
+  const wearing = computeRaincoatReminderMessage({
+    rainIntensity: 0.8,
+    inCabin: false,
+    wearingRaincoat: true,
+    hasRaincoat: true,
+    isTouchControl: false,
+    cooldownRemaining: 5,
+  });
+  assert.equal(wearing.message, null);
+  assert.equal(wearing.resetCooldown, true);
+
+  const pcWarn = computeRaincoatReminderMessage({
+    rainIntensity: 0.5,
+    inCabin: false,
+    wearingRaincoat: false,
+    hasRaincoat: true,
+    isTouchControl: false,
+    cooldownRemaining: 0,
+  });
+  assert.ok(pcWarn.message && pcWarn.message.includes('[V]'));
+
+  const touchWarn = computeRaincoatReminderMessage({
+    rainIntensity: 0.5,
+    inCabin: false,
+    wearingRaincoat: false,
+    hasRaincoat: true,
+    isTouchControl: true,
+    cooldownRemaining: 0,
+  });
+  assert.ok(touchWarn.message && touchWarn.message.includes('Capa Amarela'));
+
+  const rackWarn = computeRaincoatReminderMessage({
+    rainIntensity: 0.5,
+    inCabin: false,
+    wearingRaincoat: false,
+    hasRaincoat: false,
+    isTouchControl: false,
+    cooldownRemaining: 0,
+  });
+  assert.ok(rackWarn.message && rackWarn.message.includes('cabideiro'));
+
+  const throttled = computeRaincoatReminderMessage({
+    rainIntensity: 0.5,
+    inCabin: false,
+    wearingRaincoat: false,
+    hasRaincoat: true,
+    isTouchControl: false,
+    cooldownRemaining: 12,
+  });
+  assert.equal(throttled.message, null);
+  assert.equal(throttled.resetCooldown, false);
+});
+
 

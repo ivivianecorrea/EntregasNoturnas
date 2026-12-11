@@ -23,9 +23,9 @@ export const JUMP_BUFFER_TIME = 0.12;
 export const SAFE_DISMOUNT_ALTITUDE = 4.2;
 export const DRAGONFLY_MAX_FLY_HEIGHT = 6.0;
 export const CAMERA_NEAR_PLANE = 0.05;
-export const PLAYER_MOUNT_EYE_HEIGHT = 1.26;
-export const DRAGONFLY_MOUNT_FORWARD_OFFSET = 0.28;
-export const DRAGONFLY_MOUNT_Y_OFFSET = 0.16;
+export const PLAYER_MOUNT_EYE_HEIGHT = 1.42;
+export const DRAGONFLY_MOUNT_FORWARD_OFFSET = 0.24;
+export const DRAGONFLY_MOUNT_Y_OFFSET = 0.08;
 export const DRAGONFLY_MOUNT_SCALE = 1.0;
 
 export interface MountedDragonflyPose {

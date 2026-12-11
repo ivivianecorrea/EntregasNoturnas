@@ -208,7 +208,39 @@ export const COMMON_HOSTILE_ARCHETYPES: MonsterArchetype[] = [
   'dew_tracker',
   'magpie_fairy',
   'thorn_runner',
+  'parcel_thief',
 ];
+
+export const EARLY_NIGHT_ARCHETYPES: MonsterArchetype[] = [
+  'distant_silhouette',
+  'peeking_gnome',
+  'tall_big_eyes',
+  'smooth_watcher',
+  'magpie_fairy',
+  'parcel_thief',
+];
+
+export const MID_NIGHT_ARCHETYPES: MonsterArchetype[] = [
+  'parcel_thief',
+  'dew_tracker',
+  'magpie_fairy',
+  'thorn_runner',
+  'moss_statue',
+  'shadow_puller',
+];
+
+export const LATE_NIGHT_ARCHETYPES: MonsterArchetype[] = [
+  'jumpscare_stalker',
+  'shadow_puller',
+  'thorn_runner',
+  'moss_statue',
+  'parcel_thief',
+  'dew_tracker',
+];
+
+export const NON_STALKER_LATE_ARCHETYPES: MonsterArchetype[] = LATE_NIGHT_ARCHETYPES.filter(
+  (a) => a !== 'jumpscare_stalker'
+);
 
 export const ROUTE_EXCLUSIVE_MONSTER: Record<TownId, MonsterArchetype> = {
   mushroom_skylight: 'spore_crawler',
@@ -245,17 +277,62 @@ export interface RouteEncounterSlot {
 
 export type RouteEncounterPlan = Record<TownId, RouteEncounterSlot[]>;
 
+export interface RouteEncounterOptions {
+  day?: number;
+  direction?: 'outbound' | 'inbound';
+}
+
 /**
  * Rolls between 0 and 3 creature encounters for a single route trip (never > 3, not always 3).
- * Escalates frequency from Entrega 3 onward toward the cap of 3.
+ * Escalates frequency from Entrega 3 onward (and across advancing days) toward the cap of 3.
  */
 export function rollSingleTripEncounterCount(
   deliveryNumber = 3,
   rng: () => number = Math.random,
-  aggroScale = 1
+  aggroScale = 1,
+  options?: RouteEncounterOptions
 ): 0 | 1 | 2 | 3 {
-  const stage = getDeliveryStage(deliveryNumber);
   const r = rng();
+
+  if (options?.day !== undefined) {
+    const day = Math.max(1, options.day);
+    let pZero: number;
+    let pOne: number;
+    let pTwo: number;
+    if (day === 1) {
+      pZero = 0.14;
+      pOne = 0.42;
+      pTwo = 0.86;
+    } else if (day === 2) {
+      pZero = 0.08;
+      pOne = 0.28;
+      pTwo = 0.74;
+    } else {
+      const lateRamp = Math.min(0.06, (day - 3) * 0.02);
+      pZero = Math.max(0.02, 0.04 - lateRamp);
+      pOne = Math.max(0.14, 0.2 - lateRamp);
+      pTwo = Math.max(0.5, 0.62 - lateRamp * 2);
+    }
+
+    if (aggroScale < 1) {
+      const calm = 1 - aggroScale;
+      pZero = Math.min(0.4, pZero + calm * 0.26);
+      pOne = Math.min(0.45, pOne + calm * 0.14);
+      pTwo = Math.min(0.92, pTwo + calm * 0.22);
+    } else if (aggroScale > 1) {
+      const fierce = aggroScale - 1;
+      pZero = Math.max(0, pZero - fierce * 0.15);
+      pOne = Math.max(0.06, pOne - fierce * 0.2);
+      pTwo = Math.max(0.38, pTwo - fierce * 0.3);
+    }
+
+    if (r < pZero) return 0;
+    if (r < pZero + pOne) return 1;
+    if (r < pTwo) return 2;
+    return 3;
+  }
+
+  const stage = getDeliveryStage(deliveryNumber);
 
   if (stage === 'tutorial') {
     // Entrega 1: 0 hostile monsters; optional distant fog silhouette only (~50% chance)
@@ -298,13 +375,14 @@ export function rollSingleTripEncounterCount(
 }
 
 /**
- * Generates an unpredictable 0-3 encounter schedule per town route based on current delivery number
- * and town-specific monster exclusivity, preserving quiet suspenseful stretches.
+ * Generates an unpredictable 0-3 encounter schedule per town route based on current delivery number,
+ * advancing day severity, traversal direction (outbound/inbound), and town-specific monster exclusivity.
  */
 export function generateRouteEncounterPlan(
   deliveryNumber = 3,
   rng: () => number = Math.random,
-  aggroScale = 1
+  aggroScale = 1,
+  options?: RouteEncounterOptions
 ): RouteEncounterPlan {
   const plan: RouteEncounterPlan = {
     mushroom_skylight: [],
@@ -314,9 +392,11 @@ export function generateRouteEncounterPlan(
 
   const stage = getDeliveryStage(deliveryNumber);
   const townIds: TownId[] = ['mushroom_skylight', 'mirror_bridge', 'willow_root'];
+  const day = options?.day;
+  const dirTag = options?.direction ?? 'trip';
 
   for (const townId of townIds) {
-    const count = rollSingleTripEncounterCount(deliveryNumber, rng, aggroScale);
+    const count = rollSingleTripEncounterCount(deliveryNumber, rng, aggroScale, options);
     if (count === 0) continue;
 
     // Candidate windows leaving silent stretches at start, middle, and town entrance
@@ -340,14 +420,58 @@ export function generateRouteEncounterPlan(
     picked.sort((a, b) => a - b);
 
     const exclusive = ROUTE_EXCLUSIVE_MONSTER[townId];
+    const allowJumpscareStalker = deliveryNumber >= 3;
     plan[townId] = picked.map((triggerProgress, i) => {
       let archetype: MonsterArchetype;
-      if (stage === 'tutorial') {
+
+      if (day !== undefined) {
+        if (day <= 1) {
+          // Early night: simpler eerie sightings, magpie thieves & parcel thieves (zero jumpscare stalker)
+          const roll = rng();
+          if (roll < 0.36) {
+            archetype = 'parcel_thief';
+          } else if (roll < 0.56) {
+            archetype = 'magpie_fairy';
+          } else if (roll < 0.72) {
+            archetype = 'distant_silhouette';
+          } else {
+            archetype = UNCANNY_ARCHETYPES[Math.floor(rng() * UNCANNY_ARCHETYPES.length)];
+          }
+        } else if (day === 2) {
+          // Mid night: parcel thieves + standard hostiles + route exclusives; stalker only if >= 3rd delivery
+          const roll = rng();
+          if (allowJumpscareStalker && roll < 0.14) {
+            archetype = 'jumpscare_stalker';
+          } else if (roll < 0.32) {
+            archetype = exclusive;
+          } else if (roll < 0.56) {
+            archetype = 'parcel_thief';
+          } else {
+            archetype = MID_NIGHT_ARCHETYPES[Math.floor(rng() * MID_NIGHT_ARCHETYPES.length)];
+          }
+        } else {
+          // Day 3+: aggressive & terrifying creatures; jumpscare_stalker only from 3rd delivery onward
+          const stalkerChance = allowJumpscareStalker
+            ? Math.min(0.42, 0.24 + (day - 3) * 0.06)
+            : 0;
+          const roll = rng();
+          if (allowJumpscareStalker && roll < stalkerChance) {
+            archetype = 'jumpscare_stalker';
+          } else if ((i === picked.length - 1 && rng() < 0.55) || rng() < 0.32) {
+            archetype = exclusive;
+          } else {
+            const latePool = allowJumpscareStalker
+              ? LATE_NIGHT_ARCHETYPES
+              : NON_STALKER_LATE_ARCHETYPES;
+            archetype = latePool[Math.floor(rng() * latePool.length)];
+          }
+        }
+      } else if (stage === 'tutorial') {
         archetype = 'distant_silhouette';
       } else if (stage === 'uncanny') {
         archetype = UNCANNY_ARCHETYPES[Math.floor(rng() * UNCANNY_ARCHETYPES.length)];
       } else {
-        // Entrega 3+: guaranteed strong presence of route-exclusive monster + shared hostiles (+ rare uncanny spice)
+        // Entrega 3+: guaranteed strong presence of route-exclusive monster + shared hostiles
         if (i === picked.length - 1 && rng() < 0.65) {
           archetype = exclusive;
         } else if (rng() < 0.38) {
@@ -358,7 +482,7 @@ export function generateRouteEncounterPlan(
       }
 
       return {
-        id: `${townId}-enc-${i + 1}`,
+        id: `${townId}-${dirTag}-enc-${i + 1}`,
         townId,
         triggerProgress,
         archetype,
@@ -369,6 +493,172 @@ export function generateRouteEncounterPlan(
   }
 
   return plan;
+}
+
+export interface ForwardSpawnInput {
+  playerX: number;
+  playerZ: number;
+  moveDirX?: number;
+  moveDirZ?: number;
+  forwardX?: number;
+  forwardZ?: number;
+  velocityX?: number;
+  velocityZ?: number;
+  forwardDist?: number;
+  lateralOffset?: number;
+  archetype?: MonsterArchetype;
+  routePointAhead?: { x: number; z: number; tx: number; tz: number };
+  roadSampleAhead?: { x: number; z: number; tx: number; tz: number };
+  roadSampleBehind?: { x: number; z: number; tx: number; tz: number };
+  mirrorPuddles?: ReadonlyArray<{ x: number; z: number }>;
+  sideSign?: 1 | -1;
+  rng?: () => number;
+}
+
+/**
+ * Always spawns an approaching monster strictly inside the player's forward directional cone
+ * (never behind the player's back, whether traveling outbound or inbound).
+ */
+export function computeForwardMonsterSpawn(input: ForwardSpawnInput): {
+  x: number;
+  z: number;
+  forwardDot: number;
+} {
+  const rng = input.rng ?? Math.random;
+  const sideSign = input.sideSign ?? (rng() > 0.5 ? 1 : -1);
+
+  const rawFx = input.moveDirX ?? input.forwardX ?? 0;
+  const rawFz = input.moveDirZ ?? input.forwardZ ?? 1;
+  const fLen = Math.hypot(rawFx, rawFz) || 1;
+  let dirX = rawFx / fLen;
+  let dirZ = rawFz / fLen;
+
+  const vx = input.velocityX ?? 0;
+  const vz = input.velocityZ ?? 0;
+  const speed = Math.hypot(vx, vz);
+  if (speed > 0.75) {
+    const vnx = vx / speed;
+    const vnz = vz / speed;
+    if (vnx * dirX + vnz * dirZ > 0.2) {
+      const bx = dirX * 0.7 + vnx * 0.3;
+      const bz = dirZ * 0.7 + vnz * 0.3;
+      const bLen = Math.hypot(bx, bz) || 1;
+      dirX = bx / bLen;
+      dirZ = bz / bLen;
+    }
+  }
+
+  const scorePoint = (px: number, pz: number) => {
+    const dx = px - input.playerX;
+    const dz = pz - input.playerZ;
+    const dist = Math.hypot(dx, dz);
+    if (dist < 0.001) return { dist: 0, dot: 0 };
+    return { dist, dot: (dx * dirX + dz * dirZ) / dist };
+  };
+
+  const candidates = [
+    input.routePointAhead,
+    input.roadSampleAhead,
+    input.roadSampleBehind,
+  ].filter((pt): pt is { x: number; z: number; tx: number; tz: number } => Boolean(pt));
+
+  let chosenSample: { x: number; z: number; tx: number; tz: number } | undefined;
+  let bestScore = -Infinity;
+  for (const pt of candidates) {
+    const ev = scorePoint(pt.x, pt.z);
+    if (ev.dist >= 10 && ev.dot >= 0.65 && ev.dot > bestScore) {
+      bestScore = ev.dot;
+      chosenSample = pt;
+    }
+  }
+
+  const defaultDist =
+    input.forwardDist ??
+    (input.archetype === 'distant_silhouette'
+      ? 24
+      : input.archetype === 'tall_big_eyes'
+      ? 20
+      : 16);
+
+  const perpDefaultX = -dirZ;
+  const perpDefaultZ = dirX;
+  const lat = input.lateralOffset ?? 2.4 * sideSign;
+
+  let spawnX: number;
+  let spawnZ: number;
+
+  if (chosenSample) {
+    const perpX = -chosenSample.tz;
+    const perpZ = chosenSample.tx;
+    if (input.lateralOffset !== undefined) {
+      spawnX = chosenSample.x + perpX * input.lateralOffset;
+      spawnZ = chosenSample.z + perpZ * input.lateralOffset;
+    } else if (input.archetype === 'distant_silhouette') {
+      spawnX = chosenSample.x + perpX * 4.2 * sideSign;
+      spawnZ = chosenSample.z + perpZ * 4.2 * sideSign;
+    } else if (input.archetype === 'peeking_gnome') {
+      spawnX = chosenSample.x + perpX * 4.4 * sideSign;
+      spawnZ = chosenSample.z + perpZ * 4.4 * sideSign;
+    } else if (input.archetype === 'tall_big_eyes') {
+      spawnX = chosenSample.x + perpX * 10.5 * sideSign;
+      spawnZ = chosenSample.z + perpZ * 10.5 * sideSign;
+    } else if (input.archetype === 'smooth_watcher') {
+      spawnX = chosenSample.x + perpX * 3.8 * sideSign;
+      spawnZ = chosenSample.z + perpZ * 3.8 * sideSign;
+    } else if (input.archetype === 'spore_crawler') {
+      spawnX = chosenSample.x + perpX * 2.1 * sideSign;
+      spawnZ = chosenSample.z + perpZ * 2.1 * sideSign;
+    } else if (input.archetype === 'drowned_reflection') {
+      const frontPuddle = input.mirrorPuddles?.find((p) => {
+        const ev = scorePoint(p.x, p.z);
+        return ev.dist >= 10 && ev.dist <= 38 && ev.dot >= 0.65;
+      });
+      if (frontPuddle) {
+        spawnX = frontPuddle.x;
+        spawnZ = frontPuddle.z;
+      } else {
+        spawnX = chosenSample.x + perpX * 1.4 * sideSign;
+        spawnZ = chosenSample.z + perpZ * 1.4 * sideSign;
+      }
+    } else if (input.archetype === 'vine_hanged') {
+      spawnX = chosenSample.x + perpX * 1.1 * sideSign;
+      spawnZ = chosenSample.z + perpZ * 1.1 * sideSign;
+    } else {
+      spawnX = chosenSample.x + perpX * 2.4 * sideSign;
+      spawnZ = chosenSample.z + perpZ * 2.4 * sideSign;
+    }
+  } else {
+    spawnX = input.playerX + dirX * defaultDist + perpDefaultX * lat;
+    spawnZ = input.playerZ + dirZ * defaultDist + perpDefaultZ * lat;
+  }
+
+  const minDist =
+    input.archetype === 'distant_silhouette'
+      ? 20
+      : input.archetype === 'tall_big_eyes'
+      ? 18
+      : 10.5;
+  const maxDist = 42;
+
+  let finalEval = scorePoint(spawnX, spawnZ);
+  if (finalEval.dot < 0.68 || finalEval.dist < minDist || finalEval.dist > maxDist) {
+    // Guarantee placement strictly inside front cone (<= ~24 deg off center -> dot >= 0.91)
+    const coneAngle = sideSign * (0.1 + rng() * 0.28);
+    const cosA = Math.cos(coneAngle);
+    const sinA = Math.sin(coneAngle);
+    const rotX = dirX * cosA - dirZ * sinA;
+    const rotZ = dirX * sinA + dirZ * cosA;
+    const desiredDist = Math.max(minDist, Math.min(maxDist, defaultDist));
+    spawnX = input.playerX + rotX * desiredDist;
+    spawnZ = input.playerZ + rotZ * desiredDist;
+    finalEval = scorePoint(spawnX, spawnZ);
+  }
+
+  return {
+    x: spawnX,
+    z: spawnZ,
+    forwardDot: finalEval.dot,
+  };
 }
 
 export function nextLanternMode(current: LanternMode): LanternMode {
@@ -475,6 +765,7 @@ export type MonsterBehaviorState =
   | 'charging'
   | 'recover'
   | 'scared'
+  | 'fleeing'
   | 'hiding'
   | 'sinking'
   | 'pulling'
@@ -507,6 +798,7 @@ export interface MonsterSimState {
   reactionGraceTimer?: number;
   activeTimer?: number;
   dissolveTimer?: number;
+  fleeGraceTimer?: number;
 }
 
 export function createMonsterSimState(
@@ -540,6 +832,7 @@ export function createMonsterSimState(
     reactionGraceTimer: 0,
     activeTimer: 0,
     dissolveTimer: 0,
+    fleeGraceTimer: 0,
   };
 }
 
@@ -561,6 +854,9 @@ export interface PlayerObserveContext {
   roadDist?: number;
   inPuddle?: boolean;
   struggleInput?: boolean;
+  hasParcelBox?: boolean;
+  recoverParcelInput?: boolean;
+  playerAltitude?: number;
 }
 
 export interface MonsterStepEvents {
@@ -579,6 +875,9 @@ export interface MonsterStepEvents {
   pullTickActive?: boolean;
   startedDissolve?: boolean;
   dissolvedTimeout?: boolean;
+  stoleParcelBox?: boolean;
+  recoveredParcelBox?: boolean;
+  triggeredJumpscare?: boolean;
 }
 
 function computeAwayFromRoadDir(
@@ -723,7 +1022,12 @@ export function stepMonsterAI(
   }
 
   m.activeTimer = (m.activeTimer ?? 0) + dt;
-  if (m.activeTimer >= MONSTER_MAX_ACTIVE_SECONDS && m.state !== 'pulling' && m.state !== 'passing') {
+  if (
+    m.activeTimer >= MONSTER_MAX_ACTIVE_SECONDS &&
+    m.state !== 'pulling' &&
+    m.state !== 'passing' &&
+    m.state !== 'fleeing'
+  ) {
     m.state = 'dissolving';
     m.dissolveTimer = 1.6;
     events.startedDissolve = true;
@@ -1204,6 +1508,124 @@ export function stepMonsterAI(
     } else {
       m.reactionGraceTimer = 0;
       m.state = dist < 26 ? 'descending' : 'idle';
+    }
+    return events;
+  }
+
+  // 9. LADRÃO DE ENCOMENDAS (Rouba a caixa da mão/libélula e foge mais devagar que corrida/voo do jogador)
+  if (m.archetype === 'parcel_thief') {
+    if (m.state === 'passing') {
+      return events;
+    }
+    if (m.state === 'scared') {
+      m.timer -= dt;
+      const awayX = m.x - player.x;
+      const awayZ = m.z - player.z;
+      const len = Math.hypot(awayX, awayZ) || 1;
+      m.x += (awayX / len) * 10.5 * dt;
+      m.z += (awayZ / len) * 10.5 * dt;
+      m.yaw = Math.atan2(awayX, awayZ);
+      if (m.timer <= 0) {
+        m.state = 'passing';
+        m.timer = 0;
+      }
+      return events;
+    }
+
+    if (m.state === 'fleeing') {
+      m.fleeGraceTimer = Math.max(0, (m.fleeGraceTimer ?? 0) - dt);
+      const canRecoverByInteract = Boolean(player.recoverParcelInput) && view.dist <= 3.85;
+      const canRecoverByTouch = m.fleeGraceTimer <= 0 && view.dist <= 2.05;
+      if (canRecoverByInteract || canRecoverByTouch) {
+        m.state = 'scared';
+        m.timer = 2.6;
+        m.cooldown = 12.0;
+        events.recoveredParcelBox = true;
+        return events;
+      }
+
+      const awayX = m.x - player.x;
+      const awayZ = m.z - player.z;
+      const len = Math.hypot(awayX, awayZ) || 1;
+      const nx = awayX / len;
+      const nz = awayZ / len;
+      // Slight zig-zag through forest brush while staying strictly slower than player sprint (8.6) & flight (11.2+)
+      const weave = Math.sin((m.activeTimer ?? 0) * 2.2) * 0.28;
+      const dirX = nx - nz * weave;
+      const dirZ = nz + nx * weave;
+      const dLen = Math.hypot(dirX, dirZ) || 1;
+      const fleeSpeed = Math.min(6.4, 5.9 * Math.max(0.88, Math.min(1.08, player.speedMult)));
+      m.x += (dirX / dLen) * fleeSpeed * dt;
+      m.z += (dirZ / dLen) * fleeSpeed * dt;
+      m.yaw = Math.atan2(dirX, dirZ);
+      return events;
+    }
+
+    if (view.dist < 28 && m.cooldown <= 0) {
+      m.state = 'stalking';
+      const dx = player.x - m.x;
+      const dz = player.z - m.z;
+      const len = Math.hypot(dx, dz) || 1;
+      const approachSpeed = Math.min(8.1, 7.2 * player.speedMult);
+      m.x += (dx / len) * approachSpeed * dt;
+      m.z += (dz / len) * approachSpeed * dt;
+      m.yaw = Math.atan2(dx, dz);
+
+      const alt = player.playerAltitude ?? 0;
+      const touchReach = player.isMounted ? (alt < 5.0 ? 2.95 : 0) : 2.25;
+      if (touchReach > 0 && len < touchReach) {
+        if (player.hasParcelBox) {
+          m.state = 'fleeing';
+          m.fleeGraceTimer = 0.75;
+          m.timer = 0;
+          events.stoleParcelBox = true;
+          return events;
+        }
+        events.hitPlayer = true;
+        m.state = 'scared';
+        m.timer = 2.2;
+        m.cooldown = 9.0;
+        return events;
+      }
+    } else {
+      m.state = 'idle';
+      m.x += (m.homeX - m.x) * Math.min(1, dt * 0.5);
+      m.z += (m.homeZ - m.z) * Math.min(1, dt * 0.5);
+    }
+    return events;
+  }
+
+  // 10. PERSEGUIDOR DO JUMPSCARE (Noites avançadas - persegue o jogador e dispara jumpscare + grito/choro ao alcançar)
+  if (m.archetype === 'jumpscare_stalker') {
+    if (m.state === 'passing') {
+      return events;
+    }
+    if (view.dist < 36 && m.cooldown <= 0) {
+      m.state = 'stalking';
+      const dx = player.x - m.x;
+      const dz = player.z - m.z;
+      const len = Math.hypot(dx, dz) || 1;
+      const lightSlow = player.lanternState === 'strong' && view.inCone && view.dist < 22 ? 0.62 : 1.0;
+      const darkBoost = player.lanternState === 'off' || player.lanternState === 'ember' ? 1.18 : 1.0;
+      const stalkSpeed = Math.min(9.6, 7.6 * player.speedMult * lightSlow * darkBoost);
+      m.x += (dx / len) * stalkSpeed * dt;
+      m.z += (dz / len) * stalkSpeed * dt;
+      m.yaw = Math.atan2(dx, dz);
+
+      const alt = player.playerAltitude ?? 0;
+      const catchReach = player.isMounted ? (alt < 5.2 ? 2.9 : 0) : 2.25;
+      if (catchReach > 0 && len < catchReach) {
+        events.triggeredJumpscare = true;
+        events.hitPlayer = true;
+        m.state = 'passing';
+        m.timer = 0;
+        m.cooldown = 16.0;
+        return events;
+      }
+    } else {
+      m.state = 'idle';
+      m.x += (m.homeX - m.x) * Math.min(1, dt * 0.55);
+      m.z += (m.homeZ - m.z) * Math.min(1, dt * 0.55);
     }
     return events;
   }

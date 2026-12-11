@@ -1,8 +1,10 @@
 import { CABIN_CENTER, PIER_CENTER, TOWN_B } from './physics';
 import { bridgeDeckHeightAt, distanceToAnyRoad } from './routes';
 import { TOWN_METADATA } from './townCatalog';
+import type { AudioVolumeSettings } from './types';
 
 export type FootstepSurface = 'wood' | 'grass' | 'stone';
+export type AudioCategory = 'sfx' | 'ambience' | 'voices';
 
 export type ItemCollectSoundVariant = 'herb' | 'critter' | 'tool' | 'parcel';
 export type PotionConsumeSoundVariant = 'heal' | 'sprint' | 'oil' | 'sound' | 'sweet' | 'tea';
@@ -419,9 +421,252 @@ export function computeThunder3DAudioParams(
   };
 }
 
+export interface RainAudioProfile {
+  lightFilterHz: number;
+  lightGain: number;
+  heavyFilterHz: number;
+  heavyGain: number;
+}
+
+export function computeRainAudioProfile(
+  rainIntensity: number,
+  outdoors: boolean
+): RainAudioProfile {
+  const r = clamp(rainIntensity, 0, 1);
+  if (r <= 0.01) {
+    return {
+      lightFilterHz: outdoors ? 360 : 220,
+      lightGain: 0,
+      heavyFilterHz: outdoors ? 195 : 130,
+      heavyGain: 0,
+    };
+  }
+  const shelterMult = outdoors ? 1.0 : 0.42;
+  const heavyNorm = clamp((r - 0.32) / 0.68, 0, 1);
+  const lightFilterHz = outdoors ? 360 + r * 170 : 220 + r * 80;
+  const lightGain = (0.015 + Math.min(1, r * 1.3) * 0.031) * shelterMult;
+  const heavyFilterHz = outdoors ? 195 + heavyNorm * 115 : 130 + heavyNorm * 65;
+  const heavyGain = heavyNorm * heavyNorm * 0.048 * shelterMult;
+  return {
+    lightFilterHz,
+    lightGain,
+    heavyFilterHz,
+    heavyGain,
+  };
+}
+
+export const CABIN_HEARTH_POS = {
+  x: CABIN_CENTER.x - 2.62,
+  y: 0.48,
+  z: CABIN_CENTER.z - 1.82,
+};
+
+export interface CabinHearthAudioInput {
+  listenerX: number;
+  listenerY: number;
+  listenerZ: number;
+  listenerFwdX?: number;
+  listenerFwdZ?: number;
+  inCabin: boolean;
+  cauldronActive?: boolean;
+  nightFactor?: number;
+}
+
+export interface CabinHearthAudioProfile {
+  distance: number;
+  proximity: number;
+  stereoPan: number;
+  spatialAttenuation: number;
+  bedGain: number;
+  bedFilterHz: number;
+  crackleGainScale: number;
+}
+
+export function computeCabinHearthAudioProfile(
+  input: CabinHearthAudioInput
+): CabinHearthAudioProfile {
+  const dx = CABIN_HEARTH_POS.x - input.listenerX;
+  const dy = CABIN_HEARTH_POS.y - input.listenerY;
+  const dz = CABIN_HEARTH_POS.z - input.listenerZ;
+  const distance = Math.max(0.65, Math.hypot(dx, dy, dz));
+
+  const fwdX = input.listenerFwdX ?? 0;
+  const fwdZ = input.listenerFwdZ ?? -1;
+  const fwdLen = Math.hypot(fwdX, fwdZ) || 1;
+  const nfX = fwdX / fwdLen;
+  const nfZ = fwdZ / fwdLen;
+  const rightX = -nfZ;
+  const rightZ = nfX;
+  const horizLen = Math.hypot(dx, dz) || 1;
+  const stereoPan = clamp((dx * rightX + dz * rightZ) / horizLen, -1, 1);
+
+  if (!input.inCabin) {
+    return {
+      distance,
+      proximity: 0,
+      stereoPan,
+      spatialAttenuation: 0,
+      bedGain: 0,
+      bedFilterHz: 220,
+      crackleGainScale: 0,
+    };
+  }
+
+  const proximity = clamp(1 - (distance - 1.15) / 4.2, 0.14, 1);
+  const spatialAttenuation = clamp(
+    1.15 / (1.15 + 1.45 * Math.max(0, distance - 1.15)),
+    0.12,
+    1
+  );
+  const nf = clamp(input.nightFactor ?? 0, 0, 1);
+  const brewBoost = input.cauldronActive ? 1.16 : 1.0;
+
+  return {
+    distance,
+    proximity,
+    stereoPan,
+    spatialAttenuation,
+    bedGain: (0.042 + nf * 0.008) * brewBoost,
+    bedFilterHz: 250 + proximity * 215 + (input.cauldronActive ? 45 : 0),
+    crackleGainScale: (0.45 + 0.75 * proximity) * brewBoost,
+  };
+}
+
+export const MASTER_HEADROOM_BOOST = 1.85;
+
+export interface AudioBusGainsInput extends AudioVolumeSettings {
+  muted: boolean;
+}
+
+export interface AudioBusGains {
+  masterGain: number;
+  sfxGain: number;
+  ambienceGain: number;
+  voicesGain: number;
+}
+
+export function computeAudioBusGains(input: AudioBusGainsInput): AudioBusGains {
+  const masterNorm = clamp(Number.isFinite(input.masterVolume) ? input.masterVolume : 1, 0, 1);
+  return {
+    masterGain: input.muted ? 0 : masterNorm * MASTER_HEADROOM_BOOST,
+    sfxGain: clamp(Number.isFinite(input.sfxVolume) ? input.sfxVolume : 1, 0, 1),
+    ambienceGain: clamp(Number.isFinite(input.ambienceVolume) ? input.ambienceVolume : 1, 0, 1),
+    voicesGain: clamp(Number.isFinite(input.voicesVolume) ? input.voicesVolume : 1, 0, 1),
+  };
+}
+
+export type NightForestSoundVariant =
+  | 'whisper_distant'
+  | 'ghostly_sigh'
+  | 'owl_hoot'
+  | 'leaf_rustle'
+  | 'twig_snap';
+
+export const NIGHT_FOREST_SOUND_VARIANTS: readonly NightForestSoundVariant[] = [
+  'whisper_distant',
+  'ghostly_sigh',
+  'owl_hoot',
+  'leaf_rustle',
+  'twig_snap',
+];
+
+export type DayNatureSoundVariant =
+  | 'day_bird_soft'
+  | 'day_bird_coo'
+  | 'day_cricket'
+  | 'day_cicada'
+  | 'day_breeze';
+
+export const DAY_NATURE_SOUND_VARIANTS: readonly DayNatureSoundVariant[] = [
+  'day_bird_soft',
+  'day_bird_coo',
+  'day_cricket',
+  'day_cicada',
+  'day_breeze',
+];
+
+export function selectNextAmbientVariant<T extends string>(
+  variants: readonly T[],
+  lastVariant: T | null,
+  randomValue = Math.random()
+): T {
+  if (variants.length === 0) {
+    throw new Error('variants must not be empty');
+  }
+  if (variants.length === 1) return variants[0];
+  const pool = lastVariant ? variants.filter((v) => v !== lastVariant) : variants;
+  const r = clamp(Number.isFinite(randomValue) ? randomValue : 0, 0, 0.999999);
+  const idx = Math.floor(r * pool.length);
+  return pool[idx] ?? pool[0];
+}
+
+export interface ScatteredNaturePosition {
+  x: number;
+  y: number;
+  z: number;
+  distance: number;
+  stereoPan: number;
+}
+
+export function computeScatteredNaturePosition(
+  listenerX: number,
+  listenerY: number,
+  listenerZ: number,
+  minRadius: number,
+  maxRadius: number,
+  angleRad: number,
+  yOffset: number,
+  uRadius = 0.5,
+  listenerFwdX = 0,
+  listenerFwdZ = -1
+): ScatteredNaturePosition {
+  const r = minRadius + clamp(uRadius, 0, 1) * Math.max(0, maxRadius - minRadius);
+  const dx = Math.cos(angleRad) * r;
+  const dz = Math.sin(angleRad) * r;
+  const fwdLen = Math.hypot(listenerFwdX, listenerFwdZ) || 1;
+  const nfX = listenerFwdX / fwdLen;
+  const nfZ = listenerFwdZ / fwdLen;
+  const rightX = -nfZ;
+  const rightZ = nfX;
+  const horizLen = Math.hypot(dx, dz) || 1;
+  const stereoPan = clamp((dx * rightX + dz * rightZ) / horizLen, -1, 1);
+  return {
+    x: listenerX + dx,
+    y: listenerY + yOffset,
+    z: listenerZ + dz,
+    distance: r,
+    stereoPan,
+  };
+}
+
+export function computeDayNatureAudioProfile(
+  nightFactor: number,
+  outdoors: boolean
+): { active: boolean; intervalMinSec: number; intervalMaxSec: number; maxFilterHz: number } {
+  const nf = clamp(nightFactor, 0, 1);
+  return {
+    active: outdoors && nf < 0.45,
+    intervalMinSec: 3.0,
+    intervalMaxSec: 6.4,
+    maxFilterHz: 2500,
+  };
+}
+
 export class GameAudio {
   private ctx: AudioContext | null = null;
   private muted = false;
+  private volumeSettings: AudioVolumeSettings = {
+    masterVolume: 1,
+    sfxVolume: 1,
+    ambienceVolume: 1,
+    voicesVolume: 1,
+  };
+  private masterCompressor: DynamicsCompressorNode | null = null;
+  private masterBus: GainNode | null = null;
+  private sfxBus: GainNode | null = null;
+  private ambienceBus: GainNode | null = null;
+  private voicesBus: GainNode | null = null;
+
   private droneGain: GainNode | null = null;
   private droneOsc: OscillatorNode | null = null;
   private windGain: GainNode | null = null;
@@ -429,6 +674,9 @@ export class GameAudio {
   private windLfo: OscillatorNode | null = null;
   private creakTimer = 4.5;
   private nightAmbientTimer = 2.2;
+  private lastNightEventKind: NightForestSoundVariant | null = null;
+  private dayNatureTimer = 1.6;
+  private lastDayEventKind: DayNatureSoundVariant | null = null;
   private stepParity = 0;
 
   // Positional dragonfly airy wing-flutter audio nodes (noise-only, no tonal buzzers)
@@ -456,25 +704,122 @@ export class GameAudio {
   private rainHeavyFilter: BiquadFilterNode | null = null;
   private rainHeavyGain: GainNode | null = null;
 
-  // Cozy cabin hearth fire bed + subtle ember crackle timer
+  // Cozy cabin hearth fire bed + subtle ember crackle timer (positional under cauldron)
   private hearthSource: AudioBufferSourceNode | null = null;
   private hearthFilter: BiquadFilterNode | null = null;
   private hearthGain: GainNode | null = null;
+  private hearthPanner: PannerNode | null = null;
+  private hearthFallbackDistGain: GainNode | null = null;
+  private hearthFallbackStereoPanner: StereoPannerNode | null = null;
   private hearthCrackleTimer = 0.8;
+
+  // Jumpscare continuous scream + cry audio nodes (stopped strictly when jumpscare hides)
+  private jumpscareNodes: Array<{ stop?: () => void; disconnect: () => void }> = [];
+  private jumpscareActive = false;
 
   private lastListenerPos = { x: 0, y: 0, z: 0 };
   private lastListenerFwd = { x: 0, y: 0, z: -1 };
   private nextWingBeatTime = 0;
   private wingBeatParity = 0;
 
+  private ensureBuses(ctx: AudioContext) {
+    if (!this.masterBus) {
+      const masterBus = ctx.createGain();
+      const sfxBus = ctx.createGain();
+      const ambienceBus = ctx.createGain();
+      const voicesBus = ctx.createGain();
+
+      sfxBus.connect(masterBus);
+      ambienceBus.connect(masterBus);
+      voicesBus.connect(masterBus);
+
+      if (typeof ctx.createDynamicsCompressor === 'function') {
+        const comp = ctx.createDynamicsCompressor();
+        comp.threshold.value = -10;
+        comp.knee.value = 12;
+        comp.ratio.value = 4;
+        comp.attack.value = 0.004;
+        comp.release.value = 0.14;
+        masterBus.connect(comp);
+        comp.connect(ctx.destination);
+        this.masterCompressor = comp;
+      } else {
+        masterBus.connect(ctx.destination);
+      }
+
+      this.masterBus = masterBus;
+      this.sfxBus = sfxBus;
+      this.ambienceBus = ambienceBus;
+      this.voicesBus = voicesBus;
+      this.applyBusGains(ctx);
+    }
+  }
+
+  private getBus(ctx: AudioContext, category: AudioCategory = 'sfx'): AudioNode {
+    this.ensureBuses(ctx);
+    if (category === 'ambience' && this.ambienceBus) return this.ambienceBus;
+    if (category === 'voices' && this.voicesBus) return this.voicesBus;
+    if (this.sfxBus) return this.sfxBus;
+    return this.masterBus ?? ctx.destination;
+  }
+
+  private applyBusGains(ctx: AudioContext) {
+    const gains = computeAudioBusGains({
+      muted: this.muted,
+      ...this.volumeSettings,
+    });
+    const now = ctx.currentTime;
+    if (this.masterBus) {
+      this.masterBus.gain.setTargetAtTime(gains.masterGain, now, 0.04);
+    }
+    if (this.sfxBus) {
+      this.sfxBus.gain.setTargetAtTime(gains.sfxGain, now, 0.04);
+    }
+    if (this.ambienceBus) {
+      this.ambienceBus.gain.setTargetAtTime(gains.ambienceGain, now, 0.05);
+    }
+    if (this.voicesBus) {
+      this.voicesBus.gain.setTargetAtTime(gains.voicesGain, now, 0.04);
+    }
+  }
+
+  public setVolumeSettings(volumes: AudioVolumeSettings) {
+    this.volumeSettings = {
+      masterVolume: clamp(volumes.masterVolume, 0, 1),
+      sfxVolume: clamp(volumes.sfxVolume, 0, 1),
+      ambienceVolume: clamp(volumes.ambienceVolume, 0, 1),
+      voicesVolume: clamp(volumes.voicesVolume, 0, 1),
+    };
+    if (this.ctx) {
+      this.applyBusGains(this.ctx);
+    }
+  }
+
+  public playVolumePreview(target: AudioCategory | 'master') {
+    if (this.muted) return;
+    if (target === 'voices') {
+      this.playTone(587.33, 0.12, 'triangle', 0.075, 'voices');
+    } else if (target === 'ambience') {
+      this.playTone(329.63, 0.14, 'sine', 0.065, 'ambience');
+    } else {
+      this.playTone(466.16, 0.1, 'triangle', 0.07, 'sfx');
+    }
+  }
+
   public setMuted(muted: boolean) {
     this.muted = muted;
+    if (this.ctx) {
+      this.applyBusGains(this.ctx);
+    }
     const now = this.ctx?.currentTime ?? 0;
     if (this.droneGain && this.ctx) {
       this.droneGain.gain.setTargetAtTime(muted ? 0 : 0.02, now, 0.08);
     }
     if (this.windGain && this.ctx) {
       this.windGain.gain.setTargetAtTime(muted ? 0 : 0.015, now, 0.12);
+    }
+    if (muted) {
+      this.stopJumpscareScreamCry();
     }
     if (muted && this.ctx) {
       this.nextWingBeatTime = 0;
@@ -506,8 +851,11 @@ export class GameAudio {
         this.ctx = new AudioCtx();
       }
     }
-    if (this.ctx && this.ctx.state === 'suspended') {
-      void this.ctx.resume().catch(() => {});
+    if (this.ctx) {
+      this.ensureBuses(this.ctx);
+      if (this.ctx.state === 'suspended') {
+        void this.ctx.resume().catch(() => {});
+      }
     }
     return this.ctx;
   }
@@ -531,6 +879,40 @@ export class GameAudio {
       const w = i / fade;
       data[i] *= w;
       data[len - 1 - i] *= w;
+    }
+    return buffer;
+  }
+
+  /**
+   * Seamless overlap-crossfaded brown-pink noise buffer with zero dip at loop boundaries.
+   */
+  private createSeamlessRainNoiseBuffer(ctx: AudioContext, seconds = 9.5): AudioBuffer {
+    const len = Math.max(1, Math.floor(ctx.sampleRate * seconds));
+    const overlap = Math.min(Math.floor(ctx.sampleRate * 0.45), Math.floor(len * 0.25));
+    const total = len + overlap;
+    const raw = new Float32Array(total);
+    let b0 = 0;
+    let b1 = 0;
+    let b2 = 0;
+    let b3 = 0;
+    for (let i = 0; i < total; i++) {
+      const white = Math.random() * 2 - 1;
+      b0 = 0.9985 * b0 + white * 0.022;
+      b1 = 0.991 * b1 + white * 0.024;
+      b2 = 0.972 * b2 + white * 0.026;
+      b3 = 0.92 * b3 + white * 0.018;
+      raw[i] = (b0 + b1 + b2 + b3) * 0.36;
+    }
+    const buffer = ctx.createBuffer(1, len, ctx.sampleRate);
+    const data = buffer.getChannelData(0);
+    for (let i = 0; i < len; i++) {
+      data[i] = raw[i];
+    }
+    for (let i = 0; i < overlap; i++) {
+      const t = i / overlap;
+      const headFade = Math.sin(t * Math.PI * 0.5);
+      const tailFade = Math.cos(t * Math.PI * 0.5);
+      data[i] = raw[i] * headFade + raw[len + i] * tailFade;
     }
     return buffer;
   }
@@ -577,7 +959,7 @@ export class GameAudio {
         panner.coneOuterAngle = 360;
         panner.coneOuterGain = 1;
         wingGain.connect(panner);
-        panner.connect(ctx.destination);
+        panner.connect(this.getBus(ctx, 'sfx'));
         this.wingPanner = panner;
       } else {
         const distGain = ctx.createGain();
@@ -586,10 +968,10 @@ export class GameAudio {
         if (typeof ctx.createStereoPanner === 'function') {
           const stereoPanner = ctx.createStereoPanner();
           distGain.connect(stereoPanner);
-          stereoPanner.connect(ctx.destination);
+          stereoPanner.connect(this.getBus(ctx, 'sfx'));
           this.wingFallbackStereoPanner = stereoPanner;
         } else {
-          distGain.connect(ctx.destination);
+          distGain.connect(this.getBus(ctx, 'sfx'));
         }
         this.wingFallbackDistGain = distGain;
       }
@@ -629,10 +1011,10 @@ export class GameAudio {
         const panner = ctx.createStereoPanner();
         panner.pan.value = 0;
         gain.connect(panner);
-        panner.connect(ctx.destination);
+        panner.connect(this.getBus(ctx, 'sfx'));
         this.flightWindPanner = panner;
       } else {
-        gain.connect(ctx.destination);
+        gain.connect(this.getBus(ctx, 'sfx'));
       }
 
       src.start();
@@ -644,20 +1026,20 @@ export class GameAudio {
 
     if (!this.rainLightGain) {
       const lightSrc = ctx.createBufferSource();
-      lightSrc.buffer = this.createPinkNoiseBuffer(ctx, 3.0);
+      lightSrc.buffer = this.createSeamlessRainNoiseBuffer(ctx, 9.5);
       lightSrc.loop = true;
 
       const lightFilter = ctx.createBiquadFilter();
-      lightFilter.type = 'bandpass';
-      lightFilter.frequency.value = 1850;
-      lightFilter.Q.value = 0.65;
+      lightFilter.type = 'lowpass';
+      lightFilter.frequency.value = 440;
+      lightFilter.Q.value = 0.45;
 
       const lightGain = ctx.createGain();
       lightGain.gain.value = 0;
 
       lightSrc.connect(lightFilter);
       lightFilter.connect(lightGain);
-      lightGain.connect(ctx.destination);
+      lightGain.connect(this.getBus(ctx, 'ambience'));
       lightSrc.start();
 
       this.rainLightSource = lightSrc;
@@ -667,20 +1049,20 @@ export class GameAudio {
 
     if (!this.rainHeavyGain) {
       const heavySrc = ctx.createBufferSource();
-      heavySrc.buffer = this.createPinkNoiseBuffer(ctx, 3.4);
+      heavySrc.buffer = this.createSeamlessRainNoiseBuffer(ctx, 11.2);
       heavySrc.loop = true;
 
       const heavyFilter = ctx.createBiquadFilter();
       heavyFilter.type = 'lowpass';
-      heavyFilter.frequency.value = 720;
-      heavyFilter.Q.value = 0.55;
+      heavyFilter.frequency.value = 240;
+      heavyFilter.Q.value = 0.4;
 
       const heavyGain = ctx.createGain();
       heavyGain.gain.value = 0;
 
       heavySrc.connect(heavyFilter);
       heavyFilter.connect(heavyGain);
-      heavyGain.connect(ctx.destination);
+      heavyGain.connect(this.getBus(ctx, 'ambience'));
       heavySrc.start();
 
       this.rainHeavySource = heavySrc;
@@ -690,20 +1072,64 @@ export class GameAudio {
 
     if (!this.hearthGain) {
       const hearthSrc = ctx.createBufferSource();
-      hearthSrc.buffer = this.createPinkNoiseBuffer(ctx, 2.8);
+      hearthSrc.buffer = this.createSeamlessRainNoiseBuffer(ctx, 7.6);
       hearthSrc.loop = true;
 
       const hearthFilter = ctx.createBiquadFilter();
       hearthFilter.type = 'lowpass';
       hearthFilter.frequency.value = 340;
-      hearthFilter.Q.value = 0.8;
+      hearthFilter.Q.value = 0.75;
 
       const hearthGain = ctx.createGain();
       hearthGain.gain.value = 0;
 
       hearthSrc.connect(hearthFilter);
       hearthFilter.connect(hearthGain);
-      hearthGain.connect(ctx.destination);
+
+      if (typeof ctx.createPanner === 'function') {
+        const panner = ctx.createPanner();
+        try {
+          panner.panningModel = 'HRTF';
+        } catch {
+          panner.panningModel = 'equalpower';
+        }
+        panner.distanceModel = 'inverse';
+        panner.refDistance = 1.15;
+        panner.maxDistance = 8.5;
+        panner.rolloffFactor = 1.45;
+        panner.coneInnerAngle = 360;
+        panner.coneOuterAngle = 360;
+        panner.coneOuterGain = 1;
+        const now = ctx.currentTime;
+        if (panner.positionX) {
+          panner.positionX.setValueAtTime(CABIN_HEARTH_POS.x, now);
+          panner.positionY.setValueAtTime(CABIN_HEARTH_POS.y, now);
+          panner.positionZ.setValueAtTime(CABIN_HEARTH_POS.z, now);
+        } else {
+          try {
+            panner.setPosition?.(CABIN_HEARTH_POS.x, CABIN_HEARTH_POS.y, CABIN_HEARTH_POS.z);
+          } catch {
+            // ignore
+          }
+        }
+        hearthGain.connect(panner);
+        panner.connect(this.getBus(ctx, 'ambience'));
+        this.hearthPanner = panner;
+      } else {
+        const distGain = ctx.createGain();
+        distGain.gain.value = 1;
+        hearthGain.connect(distGain);
+        if (typeof ctx.createStereoPanner === 'function') {
+          const stereoPanner = ctx.createStereoPanner();
+          distGain.connect(stereoPanner);
+          stereoPanner.connect(this.getBus(ctx, 'ambience'));
+          this.hearthFallbackStereoPanner = stereoPanner;
+        } else {
+          distGain.connect(this.getBus(ctx, 'ambience'));
+        }
+        this.hearthFallbackDistGain = distGain;
+      }
+
       hearthSrc.start();
 
       this.hearthSource = hearthSrc;
@@ -727,7 +1153,7 @@ export class GameAudio {
       gain.gain.value = this.muted ? 0 : 0.016;
       osc.connect(filter);
       filter.connect(gain);
-      gain.connect(ctx.destination);
+      gain.connect(this.getBus(ctx, 'ambience'));
       osc.start();
       this.droneOsc = osc;
       this.droneGain = gain;
@@ -757,7 +1183,7 @@ export class GameAudio {
 
       src.connect(windFilter);
       windFilter.connect(windGain);
-      windGain.connect(ctx.destination);
+      windGain.connect(this.getBus(ctx, 'ambience'));
 
       src.start();
       lfo.start();
@@ -769,11 +1195,27 @@ export class GameAudio {
     this.ensureFlightAndWingNodes(ctx);
   }
 
-  public updateAmbience(dt: number, nightFactor: number, outdoors: boolean, inCabin = false) {
+  public updateAmbience(
+    dt: number,
+    nightFactor: number,
+    outdoors: boolean,
+    inCabin = false,
+    cauldronActive = false
+  ) {
     if (!this.ctx) return;
     const now = this.ctx.currentTime;
     const nf = Math.max(0, Math.min(1, nightFactor));
     const profile = computeNightAmbienceProfile(nf, outdoors);
+    const hearthProfile = computeCabinHearthAudioProfile({
+      listenerX: this.lastListenerPos.x,
+      listenerY: this.lastListenerPos.y,
+      listenerZ: this.lastListenerPos.z,
+      listenerFwdX: this.lastListenerFwd.x,
+      listenerFwdZ: this.lastListenerFwd.z,
+      inCabin,
+      cauldronActive,
+      nightFactor: nf,
+    });
 
     if (this.droneGain) {
       const targetDrone = this.muted ? 0 : inCabin ? profile.droneGain * 0.55 : profile.droneGain;
@@ -783,16 +1225,25 @@ export class GameAudio {
       const targetWind = this.muted ? 0 : profile.windGain;
       this.windGain.gain.setTargetAtTime(targetWind, now, 0.35);
     }
+    if (this.hearthFilter) {
+      this.hearthFilter.frequency.setTargetAtTime(hearthProfile.bedFilterHz, now, 0.18);
+    }
+    if (this.hearthFallbackDistGain) {
+      this.hearthFallbackDistGain.gain.setTargetAtTime(hearthProfile.spatialAttenuation, now, 0.12);
+    }
+    if (this.hearthFallbackStereoPanner) {
+      this.hearthFallbackStereoPanner.pan.setTargetAtTime(hearthProfile.stereoPan, now, 0.08);
+    }
     if (this.hearthGain) {
-      const targetHearth = !this.muted && inCabin ? 0.018 + nf * 0.008 : 0;
-      this.hearthGain.gain.setTargetAtTime(targetHearth, now, 0.28);
+      const targetHearth = this.muted ? 0 : hearthProfile.bedGain;
+      this.hearthGain.gain.setTargetAtTime(targetHearth, now, 0.22);
     }
 
     if (!this.muted && inCabin) {
       this.hearthCrackleTimer -= dt;
       if (this.hearthCrackleTimer <= 0) {
-        this.hearthCrackleTimer = 0.45 + Math.random() * 1.45;
-        this.playHearthCrackle();
+        this.hearthCrackleTimer = 0.38 + Math.random() * 1.15;
+        this.playHearthCrackle(hearthProfile);
       }
     }
 
@@ -800,23 +1251,74 @@ export class GameAudio {
       if (outdoors) {
         this.creakTimer -= dt;
         if (this.creakTimer <= 0) {
-          this.creakTimer = 5.5 + Math.random() * 8.5;
+          this.creakTimer = 6.2 + Math.random() * 9.5;
           this.playBranchCreak();
         }
       }
 
-      this.nightAmbientTimer -= dt * Math.max(0.25, profile.nightEventRate);
+      this.nightAmbientTimer -= dt * Math.max(0.32, profile.nightEventRate);
       if (this.nightAmbientTimer <= 0) {
-        this.nightAmbientTimer = outdoors ? 2.4 + Math.random() * 3.8 : 4.2 + Math.random() * 5.0;
-        const roll = Math.random();
+        this.nightAmbientTimer = outdoors ? 2.8 + Math.random() * 3.8 : 4.5 + Math.random() * 5.0;
         if (outdoors) {
-          if (roll < 0.45 && nf > 0.32) {
-            this.playNightOwlHoot();
-          } else {
-            this.playNightLeafRustle();
+          const candidates =
+            nf > 0.34
+              ? NIGHT_FOREST_SOUND_VARIANTS
+              : NIGHT_FOREST_SOUND_VARIANTS.filter((k) => k !== 'owl_hoot');
+          const chosen = selectNextAmbientVariant(candidates, this.lastNightEventKind);
+          this.lastNightEventKind = chosen;
+          switch (chosen) {
+            case 'whisper_distant':
+              this.playNightDistantWhisper();
+              break;
+            case 'ghostly_sigh':
+              this.playNightGhostlySigh();
+              break;
+            case 'owl_hoot':
+              this.playNightOwlHoot();
+              break;
+            case 'twig_snap':
+              this.playNightTwigSnap();
+              break;
+            case 'leaf_rustle':
+            default:
+              this.playNightLeafRustle();
+              break;
           }
         } else {
           this.playCabinWoodCreak();
+        }
+      }
+    }
+
+    const dayProfile = computeDayNatureAudioProfile(nf, outdoors);
+    if (!this.muted && dayProfile.active) {
+      this.dayNatureTimer -= dt;
+      if (this.dayNatureTimer <= 0) {
+        this.dayNatureTimer =
+          dayProfile.intervalMinSec +
+          Math.random() * (dayProfile.intervalMaxSec - dayProfile.intervalMinSec);
+        const chosenDay = selectNextAmbientVariant(
+          DAY_NATURE_SOUND_VARIANTS,
+          this.lastDayEventKind
+        );
+        this.lastDayEventKind = chosenDay;
+        switch (chosenDay) {
+          case 'day_bird_soft':
+            this.playDaySoftBirdsong();
+            break;
+          case 'day_bird_coo':
+            this.playDayWoodDoveCoo();
+            break;
+          case 'day_cricket':
+            this.playDayGentleCricket();
+            break;
+          case 'day_cicada':
+            this.playDayDistantCicada();
+            break;
+          case 'day_breeze':
+          default:
+            this.playDaySoftBreezeLeaves();
+            break;
         }
       }
     }
@@ -982,7 +1484,7 @@ export class GameAudio {
 
     osc.connect(lp);
     lp.connect(gain);
-    gain.connect(ctx.destination);
+    gain.connect(this.getBus(ctx, 'sfx'));
     osc.onended = () => {
       try {
         osc.disconnect();
@@ -1026,32 +1528,19 @@ export class GameAudio {
     this.ensureFlightAndWingNodes(ctx);
 
     const now = ctx.currentTime;
-    const r = clamp(rainIntensity, 0, 1);
-    const shelterMult = outdoors ? 1.0 : 0.34;
-
-    const lightTarget = (0.018 + Math.min(1, r * 1.4) * 0.048) * shelterMult;
-    const heavyNorm = clamp((r - 0.32) / 0.68, 0, 1);
-    const heavyTarget = heavyNorm * heavyNorm * 0.085 * shelterMult;
+    const profile = computeRainAudioProfile(rainIntensity, outdoors);
 
     if (this.rainLightFilter) {
-      this.rainLightFilter.frequency.setTargetAtTime(
-        outdoors ? 1650 + r * 750 : 520 + r * 140,
-        now,
-        0.2
-      );
+      this.rainLightFilter.frequency.setTargetAtTime(profile.lightFilterHz, now, 0.22);
     }
     if (this.rainLightGain) {
-      this.rainLightGain.gain.setTargetAtTime(lightTarget, now, 0.18);
+      this.rainLightGain.gain.setTargetAtTime(profile.lightGain, now, 0.22);
     }
     if (this.rainHeavyFilter) {
-      this.rainHeavyFilter.frequency.setTargetAtTime(
-        outdoors ? 540 + heavyNorm * 580 : 250 + heavyNorm * 90,
-        now,
-        0.22
-      );
+      this.rainHeavyFilter.frequency.setTargetAtTime(profile.heavyFilterHz, now, 0.24);
     }
     if (this.rainHeavyGain) {
-      this.rainHeavyGain.gain.setTargetAtTime(heavyTarget, now, 0.2);
+      this.rainHeavyGain.gain.setTargetAtTime(profile.heavyGain, now, 0.24);
     }
   }
 
@@ -1064,9 +1553,11 @@ export class GameAudio {
     maxDistance: number,
     rolloffFactor: number,
     fallbackPan: number,
-    fallbackGainScale = 1
+    fallbackGainScale = 1,
+    category: AudioCategory = 'sfx'
   ): AudioNode {
     const now = ctx.currentTime;
+    const bus = this.getBus(ctx, category);
     if (typeof ctx.createPanner === 'function') {
       const panner = ctx.createPanner();
       try {
@@ -1093,7 +1584,7 @@ export class GameAudio {
           // ignore
         }
       }
-      panner.connect(ctx.destination);
+      panner.connect(bus);
       return panner;
     }
 
@@ -1103,9 +1594,9 @@ export class GameAudio {
       const stereo = ctx.createStereoPanner();
       stereo.pan.setValueAtTime(clamp(fallbackPan, -1, 1), now);
       attenGain.connect(stereo);
-      stereo.connect(ctx.destination);
+      stereo.connect(bus);
     } else {
-      attenGain.connect(ctx.destination);
+      attenGain.connect(bus);
     }
     return attenGain;
   }
@@ -1360,15 +1851,21 @@ export class GameAudio {
     this.playThunder3D(kind, strikeX, strikeY, strikeZ, outdoors);
   }
 
-  private connectWithRandomPan(ctx: AudioContext, source: AudioNode, panSpan = 1.6) {
+  private connectWithRandomPan(
+    ctx: AudioContext,
+    source: AudioNode,
+    panSpan = 1.6,
+    category: AudioCategory = 'ambience'
+  ) {
+    const bus = this.getBus(ctx, category);
     if (typeof ctx.createStereoPanner === 'function') {
       const panner = ctx.createStereoPanner();
       panner.pan.setValueAtTime((Math.random() - 0.5) * panSpan, ctx.currentTime);
       source.connect(panner);
-      panner.connect(ctx.destination);
+      panner.connect(bus);
       return panner;
     }
-    source.connect(ctx.destination);
+    source.connect(bus);
     return null;
   }
 
@@ -1380,8 +1877,31 @@ export class GameAudio {
     const ctx = this.ensureContext();
     if (!ctx || this.muted) return;
     const now = ctx.currentTime;
-    const out = this.createStereoPannerOrPass(ctx, (Math.random() - 0.5) * 1.7);
-    const basePitch = 415 + Math.random() * 65;
+    const pos = computeScatteredNaturePosition(
+      this.lastListenerPos.x,
+      this.lastListenerPos.y,
+      this.lastListenerPos.z,
+      20,
+      44,
+      Math.random() * Math.PI * 2,
+      4 + Math.random() * 6,
+      Math.random(),
+      this.lastListenerFwd.x,
+      this.lastListenerFwd.z
+    );
+    const out = this.createSpatialOutput3D(
+      ctx,
+      pos.x,
+      pos.y,
+      pos.z,
+      14,
+      70,
+      0.85,
+      pos.stereoPan,
+      0.7,
+      'ambience'
+    );
+    const basePitch = 405 + Math.random() * 65;
 
     // Two-part low-poly nocturnal hoot: "hoo... hoo-hooo"
     const notes: Array<{ offset: number; dur: number; freq: number; endFreq: number; peak: number }> = [
@@ -1421,22 +1941,543 @@ export class GameAudio {
     const ctx = this.ensureContext();
     if (!ctx || this.muted) return;
     const now = ctx.currentTime;
-    const dur = 0.24 + Math.random() * 0.16;
-    const out = this.createStereoPannerOrPass(ctx, (Math.random() - 0.5) * 1.7);
+    const dur = 0.24 + Math.random() * 0.18;
+    const pos = computeScatteredNaturePosition(
+      this.lastListenerPos.x,
+      this.lastListenerPos.y,
+      this.lastListenerPos.z,
+      10,
+      28,
+      Math.random() * Math.PI * 2,
+      0.5 + Math.random() * 2.5,
+      Math.random(),
+      this.lastListenerFwd.x,
+      this.lastListenerFwd.z
+    );
+    const out = this.createSpatialOutput3D(
+      ctx,
+      pos.x,
+      pos.y,
+      pos.z,
+      8,
+      46,
+      0.95,
+      pos.stereoPan,
+      0.75,
+      'ambience'
+    );
 
     const src = ctx.createBufferSource();
     src.buffer = this.createPinkNoiseBuffer(ctx, dur + 0.08);
 
     const bp = ctx.createBiquadFilter();
     bp.type = 'bandpass';
-    bp.frequency.setValueAtTime(1180 + Math.random() * 420, now);
-    bp.frequency.exponentialRampToValueAtTime(580, now + dur);
+    bp.frequency.setValueAtTime(1080 + Math.random() * 380, now);
+    bp.frequency.exponentialRampToValueAtTime(520, now + dur);
     bp.Q.value = 1.45;
 
     const gain = ctx.createGain();
     gain.gain.setValueAtTime(0.0005, now);
-    gain.gain.linearRampToValueAtTime(0.022 + Math.random() * 0.012, now + dur * 0.3);
+    gain.gain.linearRampToValueAtTime(0.024 + Math.random() * 0.012, now + dur * 0.3);
     gain.gain.exponentialRampToValueAtTime(0.0005, now + dur);
+
+    src.connect(bp);
+    bp.connect(gain);
+    gain.connect(out);
+    src.start(now);
+    src.stop(now + dur + 0.03);
+
+    this.scheduleDisconnect(out, Math.round((dur + 0.25) * 1000));
+  }
+
+  /**
+   * Distant eerie whispered cadence drifting from random 3D directions in the dark woods.
+   * Uses dual vocal-formant filters over warm pink noise with gentle hushed syllables (zero shrill hiss).
+   */
+  public playNightDistantWhisper() {
+    const ctx = this.ensureContext();
+    if (!ctx || this.muted) return;
+    const now = ctx.currentTime;
+    const pos = computeScatteredNaturePosition(
+      this.lastListenerPos.x,
+      this.lastListenerPos.y,
+      this.lastListenerPos.z,
+      14,
+      36,
+      Math.random() * Math.PI * 2,
+      0.8 + Math.random() * 2.4,
+      Math.random(),
+      this.lastListenerFwd.x,
+      this.lastListenerFwd.z
+    );
+    const out = this.createSpatialOutput3D(
+      ctx,
+      pos.x,
+      pos.y,
+      pos.z,
+      10,
+      54,
+      0.95,
+      pos.stereoPan,
+      0.65,
+      'ambience'
+    );
+
+    const syllableCount = 2 + Math.floor(Math.random() * 2);
+    let cursor = now;
+    let totalMs = 0;
+
+    for (let i = 0; i < syllableCount; i++) {
+      const sylDur = 0.28 + Math.random() * 0.24;
+      const gap = 0.12 + Math.random() * 0.16;
+      const src = ctx.createBufferSource();
+      src.buffer = this.createPinkNoiseBuffer(ctx, sylDur + 0.08);
+
+      const f1 = ctx.createBiquadFilter();
+      f1.type = 'bandpass';
+      f1.frequency.setValueAtTime(520 + Math.random() * 210, cursor);
+      f1.frequency.linearRampToValueAtTime(420 + Math.random() * 180, cursor + sylDur);
+      f1.Q.value = 3.6;
+
+      const f2 = ctx.createBiquadFilter();
+      f2.type = 'bandpass';
+      f2.frequency.setValueAtTime(1320 + Math.random() * 440, cursor);
+      f2.frequency.linearRampToValueAtTime(1080 + Math.random() * 320, cursor + sylDur);
+      f2.Q.value = 4.2;
+
+      const lp = ctx.createBiquadFilter();
+      lp.type = 'lowpass';
+      lp.frequency.value = 2150;
+
+      const gain = ctx.createGain();
+      const peak = 0.02 + Math.random() * 0.012;
+      gain.gain.setValueAtTime(0.0004, cursor);
+      gain.gain.linearRampToValueAtTime(peak, cursor + sylDur * 0.34);
+      gain.gain.exponentialRampToValueAtTime(0.0004, cursor + sylDur);
+
+      src.connect(f1);
+      src.connect(f2);
+      f1.connect(lp);
+      f2.connect(lp);
+      lp.connect(gain);
+      gain.connect(out);
+
+      src.start(cursor);
+      src.stop(cursor + sylDur + 0.03);
+      cursor += sylDur + gap;
+      totalMs = Math.round((cursor - now + 0.2) * 1000);
+    }
+
+    this.scheduleDisconnect(out, Math.max(900, totalMs));
+  }
+
+  public playNightGhostlySigh() {
+    const ctx = this.ensureContext();
+    if (!ctx || this.muted) return;
+    const now = ctx.currentTime;
+    const dur = 1.25 + Math.random() * 0.65;
+    const pos = computeScatteredNaturePosition(
+      this.lastListenerPos.x,
+      this.lastListenerPos.y,
+      this.lastListenerPos.z,
+      18,
+      42,
+      Math.random() * Math.PI * 2,
+      1.8 + Math.random() * 4.5,
+      Math.random(),
+      this.lastListenerFwd.x,
+      this.lastListenerFwd.z
+    );
+    const out = this.createSpatialOutput3D(
+      ctx,
+      pos.x,
+      pos.y,
+      pos.z,
+      12,
+      62,
+      0.85,
+      pos.stereoPan,
+      0.65,
+      'ambience'
+    );
+
+    const src = ctx.createBufferSource();
+    src.buffer = this.createPinkNoiseBuffer(ctx, dur + 0.12);
+
+    const bp = ctx.createBiquadFilter();
+    bp.type = 'bandpass';
+    bp.frequency.setValueAtTime(340 + Math.random() * 110, now);
+    bp.frequency.exponentialRampToValueAtTime(175, now + dur);
+    bp.Q.value = 3.2;
+
+    const gain = ctx.createGain();
+    gain.gain.setValueAtTime(0.0004, now);
+    gain.gain.linearRampToValueAtTime(0.022, now + dur * 0.38);
+    gain.gain.exponentialRampToValueAtTime(0.0004, now + dur);
+
+    src.connect(bp);
+    bp.connect(gain);
+    gain.connect(out);
+    src.start(now);
+    src.stop(now + dur + 0.04);
+
+    this.scheduleDisconnect(out, Math.round((dur + 0.25) * 1000));
+  }
+
+  public playNightTwigSnap() {
+    const ctx = this.ensureContext();
+    if (!ctx || this.muted) return;
+    const now = ctx.currentTime;
+    const pos = computeScatteredNaturePosition(
+      this.lastListenerPos.x,
+      this.lastListenerPos.y,
+      this.lastListenerPos.z,
+      12,
+      30,
+      Math.random() * Math.PI * 2,
+      -0.4,
+      Math.random(),
+      this.lastListenerFwd.x,
+      this.lastListenerFwd.z
+    );
+    const out = this.createSpatialOutput3D(
+      ctx,
+      pos.x,
+      pos.y,
+      pos.z,
+      9,
+      46,
+      1.05,
+      pos.stereoPan,
+      0.7,
+      'ambience'
+    );
+
+    const snapSrc = ctx.createBufferSource();
+    snapSrc.buffer = this.createPinkNoiseBuffer(ctx, 0.12);
+    const snapBp = ctx.createBiquadFilter();
+    snapBp.type = 'bandpass';
+    snapBp.frequency.setValueAtTime(1250 + Math.random() * 400, now);
+    snapBp.Q.value = 2.4;
+    const snapGain = ctx.createGain();
+    snapGain.gain.setValueAtTime(0.0005, now);
+    snapGain.gain.linearRampToValueAtTime(0.026, now + 0.005);
+    snapGain.gain.exponentialRampToValueAtTime(0.0005, now + 0.065);
+    snapSrc.connect(snapBp);
+    snapBp.connect(snapGain);
+    snapGain.connect(out);
+    snapSrc.start(now);
+    snapSrc.stop(now + 0.08);
+
+    // Occasional double-snap step
+    if (Math.random() < 0.55) {
+      const t2 = now + 0.14 + Math.random() * 0.12;
+      const osc = ctx.createOscillator();
+      osc.type = 'triangle';
+      osc.frequency.setValueAtTime(340, t2);
+      osc.frequency.exponentialRampToValueAtTime(140, t2 + 0.045);
+      const g2 = ctx.createGain();
+      g2.gain.setValueAtTime(0.0005, t2);
+      g2.gain.linearRampToValueAtTime(0.018, t2 + 0.004);
+      g2.gain.exponentialRampToValueAtTime(0.0005, t2 + 0.05);
+      osc.connect(g2);
+      g2.connect(out);
+      osc.start(t2);
+      osc.stop(t2 + 0.06);
+    }
+
+    this.scheduleDisconnect(out, 450);
+  }
+
+  /**
+   * Soft, warm daytime birdsong scattered across canopy points (strictly lowpassed to avoid shrill highs).
+   */
+  public playDaySoftBirdsong() {
+    const ctx = this.ensureContext();
+    if (!ctx || this.muted) return;
+    const now = ctx.currentTime;
+    const pos = computeScatteredNaturePosition(
+      this.lastListenerPos.x,
+      this.lastListenerPos.y,
+      this.lastListenerPos.z,
+      14,
+      40,
+      Math.random() * Math.PI * 2,
+      3.5 + Math.random() * 6.5,
+      Math.random(),
+      this.lastListenerFwd.x,
+      this.lastListenerFwd.z
+    );
+    const out = this.createSpatialOutput3D(
+      ctx,
+      pos.x,
+      pos.y,
+      pos.z,
+      12,
+      64,
+      0.85,
+      pos.stereoPan,
+      0.65,
+      'ambience'
+    );
+
+    const base = 1040 + Math.random() * 340;
+    const phrase =
+      Math.random() < 0.5
+        ? [
+            { off: 0, dur: 0.11, f0: base, f1: base * 1.18, peak: 0.016 },
+            { off: 0.15, dur: 0.13, f0: base * 1.16, f1: base * 1.32, peak: 0.018 },
+            { off: 0.34, dur: 0.17, f0: base * 1.24, f1: base * 0.96, peak: 0.015 },
+          ]
+        : [
+            { off: 0, dur: 0.12, f0: base * 1.15, f1: base * 0.94, peak: 0.016 },
+            { off: 0.22, dur: 0.15, f0: base * 1.05, f1: base * 1.28, peak: 0.017 },
+          ];
+
+    for (const n of phrase) {
+      const start = now + n.off;
+      const osc = ctx.createOscillator();
+      osc.type = 'sine';
+      osc.frequency.setValueAtTime(n.f0, start);
+      osc.frequency.exponentialRampToValueAtTime(n.f1, start + n.dur);
+
+      const lp = ctx.createBiquadFilter();
+      lp.type = 'lowpass';
+      lp.frequency.setValueAtTime(1950, start);
+      lp.Q.value = 0.7;
+
+      const gain = ctx.createGain();
+      gain.gain.setValueAtTime(0.0004, start);
+      gain.gain.linearRampToValueAtTime(n.peak, start + 0.025);
+      gain.gain.exponentialRampToValueAtTime(0.0004, start + n.dur);
+
+      osc.connect(lp);
+      lp.connect(gain);
+      gain.connect(out);
+      osc.start(start);
+      osc.stop(start + n.dur + 0.025);
+    }
+
+    this.scheduleDisconnect(out, 850);
+  }
+
+  public playDayWoodDoveCoo() {
+    const ctx = this.ensureContext();
+    if (!ctx || this.muted) return;
+    const now = ctx.currentTime;
+    const pos = computeScatteredNaturePosition(
+      this.lastListenerPos.x,
+      this.lastListenerPos.y,
+      this.lastListenerPos.z,
+      18,
+      44,
+      Math.random() * Math.PI * 2,
+      4.0 + Math.random() * 6.0,
+      Math.random(),
+      this.lastListenerFwd.x,
+      this.lastListenerFwd.z
+    );
+    const out = this.createSpatialOutput3D(
+      ctx,
+      pos.x,
+      pos.y,
+      pos.z,
+      14,
+      68,
+      0.85,
+      pos.stereoPan,
+      0.65,
+      'ambience'
+    );
+
+    const fBase = 440 + Math.random() * 55;
+    const notes = [
+      { off: 0, dur: 0.24, f0: fBase, f1: fBase * 1.12, peak: 0.016 },
+      { off: 0.34, dur: 0.16, f0: fBase * 1.14, f1: fBase * 1.06, peak: 0.014 },
+      { off: 0.56, dur: 0.34, f0: fBase * 1.04, f1: fBase * 0.9, peak: 0.017 },
+    ];
+    for (const n of notes) {
+      const start = now + n.off;
+      const osc = ctx.createOscillator();
+      osc.type = 'sine';
+      osc.frequency.setValueAtTime(n.f0, start);
+      osc.frequency.exponentialRampToValueAtTime(n.f1, start + n.dur);
+
+      const lp = ctx.createBiquadFilter();
+      lp.type = 'lowpass';
+      lp.frequency.value = 920;
+
+      const gain = ctx.createGain();
+      gain.gain.setValueAtTime(0.0004, start);
+      gain.gain.linearRampToValueAtTime(n.peak, start + 0.05);
+      gain.gain.exponentialRampToValueAtTime(0.0004, start + n.dur);
+
+      osc.connect(lp);
+      lp.connect(gain);
+      gain.connect(out);
+      osc.start(start);
+      osc.stop(start + n.dur + 0.03);
+    }
+
+    this.scheduleDisconnect(out, 1150);
+  }
+
+  public playDayGentleCricket() {
+    const ctx = this.ensureContext();
+    if (!ctx || this.muted) return;
+    const now = ctx.currentTime;
+    const pos = computeScatteredNaturePosition(
+      this.lastListenerPos.x,
+      this.lastListenerPos.y,
+      this.lastListenerPos.z,
+      12,
+      30,
+      Math.random() * Math.PI * 2,
+      -0.3,
+      Math.random(),
+      this.lastListenerFwd.x,
+      this.lastListenerFwd.z
+    );
+    const out = this.createSpatialOutput3D(
+      ctx,
+      pos.x,
+      pos.y,
+      pos.z,
+      10,
+      46,
+      1.05,
+      pos.stereoPan,
+      0.55,
+      'ambience'
+    );
+
+    const freq = 2150 + Math.random() * 260;
+    const pulses = 3;
+    for (let i = 0; i < pulses; i++) {
+      const start = now + i * 0.095;
+      const osc = ctx.createOscillator();
+      osc.type = 'sine';
+      osc.frequency.setValueAtTime(freq, start);
+
+      const lp = ctx.createBiquadFilter();
+      lp.type = 'lowpass';
+      lp.frequency.value = 2450;
+
+      const gain = ctx.createGain();
+      gain.gain.setValueAtTime(0.0003, start);
+      gain.gain.linearRampToValueAtTime(0.009, start + 0.015);
+      gain.gain.exponentialRampToValueAtTime(0.0003, start + 0.058);
+
+      osc.connect(lp);
+      lp.connect(gain);
+      gain.connect(out);
+      osc.start(start);
+      osc.stop(start + 0.07);
+    }
+
+    this.scheduleDisconnect(out, 480);
+  }
+
+  public playDayDistantCicada() {
+    const ctx = this.ensureContext();
+    if (!ctx || this.muted) return;
+    const now = ctx.currentTime;
+    const dur = 1.2 + Math.random() * 0.55;
+    const pos = computeScatteredNaturePosition(
+      this.lastListenerPos.x,
+      this.lastListenerPos.y,
+      this.lastListenerPos.z,
+      16,
+      40,
+      Math.random() * Math.PI * 2,
+      2.5 + Math.random() * 4.5,
+      Math.random(),
+      this.lastListenerFwd.x,
+      this.lastListenerFwd.z
+    );
+    const out = this.createSpatialOutput3D(
+      ctx,
+      pos.x,
+      pos.y,
+      pos.z,
+      12,
+      58,
+      0.9,
+      pos.stereoPan,
+      0.55,
+      'ambience'
+    );
+
+    const src = ctx.createBufferSource();
+    src.buffer = this.createPinkNoiseBuffer(ctx, dur + 0.12);
+
+    const bp = ctx.createBiquadFilter();
+    bp.type = 'bandpass';
+    bp.frequency.setValueAtTime(1750 + Math.random() * 320, now);
+    bp.Q.value = 3.2;
+
+    const lp = ctx.createBiquadFilter();
+    lp.type = 'lowpass';
+    lp.frequency.value = 2400;
+
+    const gain = ctx.createGain();
+    gain.gain.setValueAtTime(0.0004, now);
+    gain.gain.linearRampToValueAtTime(0.012, now + dur * 0.42);
+    gain.gain.linearRampToValueAtTime(0.01, now + dur * 0.72);
+    gain.gain.exponentialRampToValueAtTime(0.0004, now + dur);
+
+    src.connect(bp);
+    bp.connect(lp);
+    lp.connect(gain);
+    gain.connect(out);
+    src.start(now);
+    src.stop(now + dur + 0.03);
+
+    this.scheduleDisconnect(out, Math.round((dur + 0.25) * 1000));
+  }
+
+  public playDaySoftBreezeLeaves() {
+    const ctx = this.ensureContext();
+    if (!ctx || this.muted) return;
+    const now = ctx.currentTime;
+    const dur = 0.75 + Math.random() * 0.45;
+    const pos = computeScatteredNaturePosition(
+      this.lastListenerPos.x,
+      this.lastListenerPos.y,
+      this.lastListenerPos.z,
+      10,
+      26,
+      Math.random() * Math.PI * 2,
+      1.8 + Math.random() * 3.0,
+      Math.random(),
+      this.lastListenerFwd.x,
+      this.lastListenerFwd.z
+    );
+    const out = this.createSpatialOutput3D(
+      ctx,
+      pos.x,
+      pos.y,
+      pos.z,
+      8,
+      42,
+      0.9,
+      pos.stereoPan,
+      0.65,
+      'ambience'
+    );
+
+    const src = ctx.createBufferSource();
+    src.buffer = this.createPinkNoiseBuffer(ctx, dur + 0.1);
+
+    const bp = ctx.createBiquadFilter();
+    bp.type = 'bandpass';
+    bp.frequency.setValueAtTime(720 + Math.random() * 240, now);
+    bp.Q.value = 1.1;
+
+    const gain = ctx.createGain();
+    gain.gain.setValueAtTime(0.0004, now);
+    gain.gain.linearRampToValueAtTime(0.015, now + dur * 0.38);
+    gain.gain.exponentialRampToValueAtTime(0.0004, now + dur);
 
     src.connect(bp);
     bp.connect(gain);
@@ -1452,7 +2493,7 @@ export class GameAudio {
     if (!ctx || this.muted) return;
     const now = ctx.currentTime;
     const dur = 0.26 + Math.random() * 0.18;
-    const out = this.createStereoPannerOrPass(ctx, (Math.random() - 0.5) * 1.2);
+    const out = this.createStereoPannerOrPass(ctx, (Math.random() - 0.5) * 1.2, 'ambience');
 
     const osc = ctx.createOscillator();
     osc.type = 'triangle';
@@ -1479,16 +2520,21 @@ export class GameAudio {
     this.scheduleDisconnect(out, Math.round((dur + 0.2) * 1000));
   }
 
-  private createStereoPannerOrPass(ctx: AudioContext, pan: number): AudioNode {
+  private createStereoPannerOrPass(
+    ctx: AudioContext,
+    pan: number,
+    category: AudioCategory = 'sfx'
+  ): AudioNode {
+    const bus = this.getBus(ctx, category);
     if (typeof ctx.createStereoPanner === 'function') {
       const panner = ctx.createStereoPanner();
       panner.pan.setValueAtTime(clamp(pan, -1, 1), ctx.currentTime);
-      panner.connect(ctx.destination);
+      panner.connect(bus);
       return panner;
     }
     const g = ctx.createGain();
     g.gain.value = 1;
-    g.connect(ctx.destination);
+    g.connect(bus);
     return g;
   }
 
@@ -1516,7 +2562,7 @@ export class GameAudio {
     gain.gain.linearRampToValueAtTime(0.022 + Math.random() * 0.014, now + dur * 0.22);
     gain.gain.exponentialRampToValueAtTime(0.0005, now + dur);
 
-    const panned = this.connectWithRandomPan(ctx, gain, 1.7);
+    const panned = this.connectWithRandomPan(ctx, gain, 1.7, 'ambience');
     osc.connect(filter);
     filter.connect(gain);
 
@@ -1527,7 +2573,13 @@ export class GameAudio {
     }
   }
 
-  public playTone(freq: number, duration: number, type: OscillatorType = 'triangle', volume = 0.08) {
+  public playTone(
+    freq: number,
+    duration: number,
+    type: OscillatorType = 'triangle',
+    volume = 0.08,
+    category: AudioCategory = 'sfx'
+  ) {
     const ctx = this.ensureContext();
     if (!ctx || this.muted) return;
     const now = ctx.currentTime;
@@ -1539,7 +2591,7 @@ export class GameAudio {
     gain.gain.setValueAtTime(volume, now);
     gain.gain.exponentialRampToValueAtTime(0.001, now + duration);
     osc.connect(gain);
-    gain.connect(ctx.destination);
+    gain.connect(this.getBus(ctx, category));
     osc.start(now);
     osc.stop(now + duration);
   }
@@ -1681,36 +2733,40 @@ export class GameAudio {
     gain.gain.setValueAtTime(0.07, now);
     gain.gain.exponentialRampToValueAtTime(0.001, now + 0.15);
     osc.connect(gain);
-    gain.connect(ctx.destination);
+    gain.connect(this.getBus(ctx, 'sfx'));
     osc.start(now);
     osc.stop(now + 0.15);
   }
 
   public playInteract() {
-    this.playTone(440, 0.11, 'triangle', 0.08);
-    setTimeout(() => this.playTone(587, 0.14, 'triangle', 0.07), 65);
+    this.playTone(440, 0.11, 'triangle', 0.08, 'sfx');
+    setTimeout(() => this.playTone(587, 0.14, 'triangle', 0.07, 'sfx'), 65);
   }
 
   public playDelivery() {
-    this.playTone(523.25, 0.14, 'triangle', 0.09);
-    setTimeout(() => this.playTone(659.25, 0.16, 'triangle', 0.09), 90);
-    setTimeout(() => this.playTone(783.99, 0.24, 'sine', 0.1), 180);
+    this.playTone(523.25, 0.14, 'triangle', 0.09, 'voices');
+    setTimeout(() => this.playTone(659.25, 0.16, 'triangle', 0.09, 'voices'), 90);
+    setTimeout(() => this.playTone(783.99, 0.24, 'sine', 0.1, 'voices'), 180);
   }
 
   public playHurt() {
-    this.playTone(130, 0.2, 'sawtooth', 0.1);
+    this.playTone(130, 0.2, 'sawtooth', 0.1, 'sfx');
   }
 
   public playLanternSwitch(isBright: boolean) {
-    this.playTone(isBright ? 520 : 280, 0.08, 'triangle', 0.06);
+    this.playTone(isBright ? 520 : 280, 0.08, 'triangle', 0.06, 'sfx');
   }
 
-  private playChipSequence(notes: RetroChipNote[], stereoPan = 0) {
+  private playChipSequence(
+    notes: RetroChipNote[],
+    stereoPan = 0,
+    category: AudioCategory = 'voices'
+  ) {
     const ctx = this.ensureContext();
     if (!ctx || this.muted || notes.length === 0) return;
 
     const now = ctx.currentTime;
-    const out = this.createStereoPannerOrPass(ctx, stereoPan);
+    const out = this.createStereoPannerOrPass(ctx, stereoPan, category);
     let maxEnd = 0;
 
     for (const note of notes) {
@@ -1791,7 +2847,7 @@ export class GameAudio {
 
     src.connect(bp);
     bp.connect(gain);
-    gain.connect(ctx.destination);
+    gain.connect(this.getBus(ctx, 'voices'));
     src.start(burstStart);
     src.stop(burstStart + burstDur + 0.02);
     this.scheduleDisconnect(gain, 350);
@@ -1826,7 +2882,7 @@ export class GameAudio {
     src.connect(bp);
     bp.connect(lp);
     lp.connect(gain);
-    gain.connect(ctx.destination);
+    gain.connect(this.getBus(ctx, 'sfx'));
     src.start(now);
     src.stop(now + duration + 0.02);
     this.scheduleDisconnect(gain, 300);
@@ -1842,14 +2898,14 @@ export class GameAudio {
     foldGain.gain.linearRampToValueAtTime(0.02, foldStart + 0.015);
     foldGain.gain.exponentialRampToValueAtTime(0.0008, foldStart + 0.08);
     foldOsc.connect(foldGain);
-    foldGain.connect(ctx.destination);
+    foldGain.connect(this.getBus(ctx, 'sfx'));
     foldOsc.start(foldStart);
     foldOsc.stop(foldStart + 0.09);
   }
 
   public playFairyScreech() {
-    this.playTone(840, 0.16, 'sine', 0.07);
-    setTimeout(() => this.playTone(1080, 0.14, 'triangle', 0.05), 60);
+    this.playTone(840, 0.16, 'sine', 0.07, 'voices');
+    setTimeout(() => this.playTone(1080, 0.14, 'triangle', 0.05, 'voices'), 60);
   }
 
   public playDirectionalAlert(pan: number) {
@@ -1864,15 +2920,16 @@ export class GameAudio {
     gain.gain.setValueAtTime(0.09, now);
     gain.gain.exponentialRampToValueAtTime(0.001, now + 0.35);
 
+    const bus = this.getBus(ctx, 'voices');
     if (typeof ctx.createStereoPanner === 'function') {
       const panner = ctx.createStereoPanner();
       panner.pan.setValueAtTime(Math.max(-1, Math.min(1, pan)), now);
       osc.connect(gain);
       gain.connect(panner);
-      panner.connect(ctx.destination);
+      panner.connect(bus);
     } else {
       osc.connect(gain);
-      gain.connect(ctx.destination);
+      gain.connect(bus);
     }
 
     osc.start(now);
@@ -1891,7 +2948,7 @@ export class GameAudio {
     gain.gain.setValueAtTime(0.11, now);
     gain.gain.exponentialRampToValueAtTime(0.001, now + 0.42);
     osc.connect(gain);
-    gain.connect(ctx.destination);
+    gain.connect(this.getBus(ctx, 'sfx'));
     osc.start(now);
     osc.stop(now + 0.43);
   }
@@ -1979,30 +3036,30 @@ export class GameAudio {
     src.connect(bandpass);
     bandpass.connect(lowpass);
     lowpass.connect(gain);
-    gain.connect(ctx.destination);
+    gain.connect(this.getBus(ctx, 'sfx'));
 
     src.start(now);
     src.stop(now + duration + 0.02);
 
     const dropNotes = [610, 760, 640, 840, 560];
     dropNotes.forEach((freq, i) => {
-      setTimeout(() => this.playTone(freq, 0.065, 'sine', 0.022), 110 + i * 130);
+      setTimeout(() => this.playTone(freq, 0.065, 'sine', 0.022, 'sfx'), 110 + i * 130);
     });
   }
 
   public playBackpackOpen() {
-    this.playTone(210, 0.09, 'triangle', 0.055);
-    setTimeout(() => this.playTone(340, 0.08, 'sine', 0.045), 65);
-    setTimeout(() => this.playTone(480, 0.06, 'triangle', 0.04), 140);
+    this.playTone(210, 0.09, 'triangle', 0.055, 'sfx');
+    setTimeout(() => this.playTone(340, 0.08, 'sine', 0.045, 'sfx'), 65);
+    setTimeout(() => this.playTone(480, 0.06, 'triangle', 0.04, 'sfx'), 140);
   }
 
   public playBackpackClose() {
-    this.playTone(410, 0.06, 'triangle', 0.045);
-    setTimeout(() => this.playTone(250, 0.09, 'triangle', 0.05), 75);
+    this.playTone(410, 0.06, 'triangle', 0.045, 'sfx');
+    setTimeout(() => this.playTone(250, 0.09, 'triangle', 0.05, 'sfx'), 75);
   }
 
   public playBackpackHover() {
-    this.playTone(580, 0.035, 'sine', 0.018);
+    this.playTone(580, 0.035, 'sine', 0.018, 'sfx');
   }
 
   public playBadgeUnlock() {
@@ -2013,7 +3070,7 @@ export class GameAudio {
       { freq: 1046.5, dur: 0.24, delay: 250 },
     ];
     fanfare.forEach((n) => {
-      setTimeout(() => this.playTone(n.freq, n.dur, 'square', 0.055), n.delay);
+      setTimeout(() => this.playTone(n.freq, n.dur, 'square', 0.055, 'voices'), n.delay);
     });
   }
 
@@ -2024,28 +3081,43 @@ export class GameAudio {
       { freq: 587.33, dur: 0.24, delay: 230 },
     ];
     notes.forEach((n) => {
-      setTimeout(() => this.playTone(n.freq, n.dur, 'triangle', 0.036), n.delay);
+      setTimeout(() => this.playTone(n.freq, n.dur, 'triangle', 0.036, 'voices'), n.delay);
     });
   }
 
-  private playHearthCrackle() {
+  private playHearthCrackle(hearthProfile?: CabinHearthAudioProfile) {
     const ctx = this.ensureContext();
     if (!ctx || this.muted) return;
     const now = ctx.currentTime;
-    const dur = 0.03 + Math.random() * 0.035;
-    const out = this.createStereoPannerOrPass(ctx, -0.35 + (Math.random() - 0.5) * 0.3);
+    const scale = hearthProfile?.crackleGainScale ?? 1.0;
+    const dur = 0.032 + Math.random() * 0.038;
+    const jitterX = (Math.random() - 0.5) * 0.16;
+    const jitterZ = (Math.random() - 0.5) * 0.16;
+    const out = this.createSpatialOutput3D(
+      ctx,
+      CABIN_HEARTH_POS.x + jitterX,
+      CABIN_HEARTH_POS.y,
+      CABIN_HEARTH_POS.z + jitterZ,
+      1.15,
+      8.5,
+      1.45,
+      hearthProfile?.stereoPan ?? -0.35,
+      hearthProfile?.spatialAttenuation ?? 0.65,
+      'ambience'
+    );
 
+    // Warm woody ember crackle
     const src = ctx.createBufferSource();
     src.buffer = this.createPinkNoiseBuffer(ctx, 0.12);
 
     const bp = ctx.createBiquadFilter();
     bp.type = 'bandpass';
-    bp.frequency.setValueAtTime(1400 + Math.random() * 1900, now);
-    bp.Q.value = 3.4;
+    bp.frequency.setValueAtTime(920 + Math.random() * 980, now);
+    bp.Q.value = 2.6;
 
     const gain = ctx.createGain();
     gain.gain.setValueAtTime(0.0005, now);
-    gain.gain.linearRampToValueAtTime(0.012 + Math.random() * 0.012, now + 0.004);
+    gain.gain.linearRampToValueAtTime((0.011 + Math.random() * 0.01) * scale, now + 0.005);
     gain.gain.exponentialRampToValueAtTime(0.0005, now + dur);
 
     src.connect(bp);
@@ -2053,7 +3125,26 @@ export class GameAudio {
     gain.connect(out);
     src.start(now);
     src.stop(now + dur + 0.02);
-    this.scheduleDisconnect(out, 140);
+
+    // Occasional soft low ember puff for cozy warmth
+    if (Math.random() < 0.42) {
+      const puffSrc = ctx.createBufferSource();
+      puffSrc.buffer = this.createPinkNoiseBuffer(ctx, 0.16);
+      const puffLp = ctx.createBiquadFilter();
+      puffLp.type = 'lowpass';
+      puffLp.frequency.setValueAtTime(320 + Math.random() * 140, now);
+      const puffGain = ctx.createGain();
+      puffGain.gain.setValueAtTime(0.0005, now);
+      puffGain.gain.linearRampToValueAtTime(0.014 * scale, now + 0.022);
+      puffGain.gain.exponentialRampToValueAtTime(0.0005, now + 0.14);
+      puffSrc.connect(puffLp);
+      puffLp.connect(puffGain);
+      puffGain.connect(out);
+      puffSrc.start(now);
+      puffSrc.stop(now + 0.16);
+    }
+
+    this.scheduleDisconnect(out, 220);
   }
 
   public playLampCordPull(turnedOn: boolean) {
@@ -2077,7 +3168,7 @@ export class GameAudio {
 
     cordSrc.connect(cordBp);
     cordBp.connect(cordGain);
-    cordGain.connect(ctx.destination);
+    cordGain.connect(this.getBus(ctx, 'sfx'));
     cordSrc.start(now);
     cordSrc.stop(now + 0.095);
     this.scheduleDisconnect(cordGain, 150);
@@ -2095,7 +3186,7 @@ export class GameAudio {
     clickGain.gain.exponentialRampToValueAtTime(0.0006, clickTime + 0.052);
 
     clickOsc.connect(clickGain);
-    clickGain.connect(ctx.destination);
+    clickGain.connect(this.getBus(ctx, 'sfx'));
     clickOsc.start(clickTime);
     clickOsc.stop(clickTime + 0.06);
 
@@ -2112,7 +3203,7 @@ export class GameAudio {
     chimeGain.gain.exponentialRampToValueAtTime(0.0006, chimeTime + 0.11);
 
     chimeOsc.connect(chimeGain);
-    chimeGain.connect(ctx.destination);
+    chimeGain.connect(this.getBus(ctx, 'sfx'));
     chimeOsc.start(chimeTime);
     chimeOsc.stop(chimeTime + 0.12);
   }
@@ -2139,7 +3230,7 @@ export class GameAudio {
 
     src.connect(bp);
     bp.connect(gain);
-    gain.connect(ctx.destination);
+    gain.connect(this.getBus(ctx, 'sfx'));
     src.start(now);
     src.stop(now + dur + 0.02);
     this.scheduleDisconnect(gain, 280);
@@ -2156,7 +3247,7 @@ export class GameAudio {
       g.gain.linearRampToValueAtTime(0.022, t + 0.004);
       g.gain.exponentialRampToValueAtTime(0.0006, t + 0.036);
       osc.connect(g);
-      g.connect(ctx.destination);
+      g.connect(this.getBus(ctx, 'sfx'));
       osc.start(t);
       osc.stop(t + 0.042);
     });
@@ -2178,7 +3269,7 @@ export class GameAudio {
     latchGain.gain.linearRampToValueAtTime(0.052, latchT + 0.004);
     latchGain.gain.exponentialRampToValueAtTime(0.0006, latchT + 0.048);
     latchOsc.connect(latchGain);
-    latchGain.connect(ctx.destination);
+    latchGain.connect(this.getBus(ctx, 'sfx'));
     latchOsc.start(latchT);
     latchOsc.stop(latchT + 0.055);
 
@@ -2199,7 +3290,7 @@ export class GameAudio {
 
     woodSrc.connect(woodBp);
     woodBp.connect(woodGain);
-    woodGain.connect(ctx.destination);
+    woodGain.connect(this.getBus(ctx, 'sfx'));
     woodSrc.start(now);
     woodSrc.stop(now + woodDur + 0.02);
     this.scheduleDisconnect(woodGain, 320);
@@ -2216,10 +3307,172 @@ export class GameAudio {
       thudGain.gain.linearRampToValueAtTime(0.065, thudT + 0.008);
       thudGain.gain.exponentialRampToValueAtTime(0.0006, thudT + 0.095);
       thudOsc.connect(thudGain);
-      thudGain.connect(ctx.destination);
+      thudGain.connect(this.getBus(ctx, 'sfx'));
       thudOsc.start(thudT);
       thudOsc.stop(thudT + 0.105);
     }
+  }
+
+  public isJumpscareAudioPlaying(): boolean {
+    return this.jumpscareActive;
+  }
+
+  /**
+   * Starts a continuous, looping scream + weeping cry sound that holds at full intensity
+   * until `stopJumpscareScreamCry()` is called at the exact moment the jumpscare vanishes.
+   */
+  public startJumpscareScreamCry() {
+    this.stopJumpscareScreamCry();
+    if (this.muted) return;
+    this.jumpscareActive = true;
+
+    const ctx = this.ensureContext();
+    if (!ctx) return;
+
+    const now = ctx.currentTime;
+    const masterGain = ctx.createGain();
+    masterGain.gain.setValueAtTime(0.001, now);
+    masterGain.gain.linearRampToValueAtTime(0.24, now + 0.025);
+    masterGain.connect(this.getBus(ctx, 'voices'));
+
+    // 1. Continuous looping shriek breath / rasp noise
+    const breathSrc = ctx.createBufferSource();
+    breathSrc.buffer = this.createSeamlessRainNoiseBuffer(ctx, 2.4);
+    breathSrc.loop = true;
+    const breathBp = ctx.createBiquadFilter();
+    breathBp.type = 'bandpass';
+    breathBp.frequency.value = 1280;
+    breathBp.Q.value = 1.65;
+    const breathLfo = ctx.createOscillator();
+    breathLfo.type = 'sine';
+    breathLfo.frequency.value = 6.2;
+    const breathLfoGain = ctx.createGain();
+    breathLfoGain.gain.value = 420;
+    breathLfo.connect(breathLfoGain);
+    breathLfoGain.connect(breathBp.frequency);
+    const breathGain = ctx.createGain();
+    breathGain.gain.value = 0.46;
+    breathSrc.connect(breathBp);
+    breathBp.connect(breathGain);
+    breathGain.connect(masterGain);
+    breathSrc.start(now);
+    breathLfo.start(now);
+
+    // 2. Piercing dissonant dual-oscillator scream (continuous wail + vibrato, zero decay)
+    const shriekA = ctx.createOscillator();
+    shriekA.type = 'sawtooth';
+    shriekA.frequency.value = 605;
+    const shriekB = ctx.createOscillator();
+    shriekB.type = 'sawtooth';
+    shriekB.frequency.value = 646;
+
+    const vibratoLfo = ctx.createOscillator();
+    vibratoLfo.type = 'sine';
+    vibratoLfo.frequency.value = 5.9;
+    const vibratoGain = ctx.createGain();
+    vibratoGain.gain.value = 48;
+    vibratoLfo.connect(vibratoGain);
+    vibratoGain.connect(shriekA.frequency);
+    vibratoGain.connect(shriekB.frequency);
+
+    const wailLfo = ctx.createOscillator();
+    wailLfo.type = 'triangle';
+    wailLfo.frequency.value = 1.35;
+    const wailGain = ctx.createGain();
+    wailGain.gain.value = 115;
+    wailLfo.connect(wailGain);
+    wailGain.connect(shriekA.frequency);
+    wailGain.connect(shriekB.frequency);
+
+    const shriekFilter = ctx.createBiquadFilter();
+    shriekFilter.type = 'bandpass';
+    shriekFilter.frequency.value = 1480;
+    shriekFilter.Q.value = 1.35;
+    const shriekGain = ctx.createGain();
+    shriekGain.gain.value = 0.26;
+    shriekA.connect(shriekFilter);
+    shriekB.connect(shriekFilter);
+    shriekFilter.connect(shriekGain);
+    shriekGain.connect(masterGain);
+    shriekA.start(now);
+    shriekB.start(now);
+    vibratoLfo.start(now);
+    wailLfo.start(now);
+
+    // 3. Trembling weeping / sobbing voice ("choro" tremolo oscillating continuously)
+    const cryOscA = ctx.createOscillator();
+    cryOscA.type = 'triangle';
+    cryOscA.frequency.value = 345;
+    const cryOscB = ctx.createOscillator();
+    cryOscB.type = 'sawtooth';
+    cryOscB.frequency.value = 352;
+
+    const sobPitchLfo = ctx.createOscillator();
+    sobPitchLfo.type = 'sawtooth';
+    sobPitchLfo.frequency.value = 1.15;
+    const sobPitchGain = ctx.createGain();
+    sobPitchGain.gain.value = -58;
+    sobPitchLfo.connect(sobPitchGain);
+    sobPitchGain.connect(cryOscA.frequency);
+    sobPitchGain.connect(cryOscB.frequency);
+
+    const cryFilter = ctx.createBiquadFilter();
+    cryFilter.type = 'lowpass';
+    cryFilter.frequency.value = 980;
+    cryFilter.Q.value = 1.1;
+
+    const cryGain = ctx.createGain();
+    cryGain.gain.value = 0.24;
+    const sobAmpLfo = ctx.createOscillator();
+    sobAmpLfo.type = 'sine';
+    sobAmpLfo.frequency.value = 3.85;
+    const sobAmpGain = ctx.createGain();
+    sobAmpGain.gain.value = 0.14;
+    sobAmpLfo.connect(sobAmpGain);
+    sobAmpGain.connect(cryGain.gain);
+
+    cryOscA.connect(cryFilter);
+    cryOscB.connect(cryFilter);
+    cryFilter.connect(cryGain);
+    cryGain.connect(masterGain);
+    cryOscA.start(now);
+    cryOscB.start(now);
+    sobPitchLfo.start(now);
+    sobAmpLfo.start(now);
+
+    this.jumpscareNodes = [
+      breathSrc,
+      breathBp,
+      breathLfo,
+      breathLfoGain,
+      breathGain,
+      shriekA,
+      shriekB,
+      vibratoLfo,
+      vibratoGain,
+      wailLfo,
+      wailGain,
+      shriekFilter,
+      shriekGain,
+      cryOscA,
+      cryOscB,
+      sobPitchLfo,
+      sobPitchGain,
+      cryFilter,
+      cryGain,
+      sobAmpLfo,
+      sobAmpGain,
+      masterGain,
+    ];
+  }
+
+  public stopJumpscareScreamCry() {
+    this.jumpscareActive = false;
+    if (this.jumpscareNodes.length === 0) return;
+    for (const node of this.jumpscareNodes) {
+      this.stopAndDisconnect(node);
+    }
+    this.jumpscareNodes = [];
   }
 
   private stopAndDisconnect(node: { stop?: () => void; disconnect: () => void } | null) {
@@ -2239,6 +3492,7 @@ export class GameAudio {
   }
 
   public dispose() {
+    this.stopJumpscareScreamCry();
     this.stopAndDisconnect(this.droneOsc);
     this.droneOsc = null;
     this.stopAndDisconnect(this.droneGain);
@@ -2299,6 +3553,23 @@ export class GameAudio {
     this.hearthFilter = null;
     this.stopAndDisconnect(this.hearthGain);
     this.hearthGain = null;
+    this.stopAndDisconnect(this.hearthPanner);
+    this.hearthPanner = null;
+    this.stopAndDisconnect(this.hearthFallbackDistGain);
+    this.hearthFallbackDistGain = null;
+    this.stopAndDisconnect(this.hearthFallbackStereoPanner);
+    this.hearthFallbackStereoPanner = null;
+
+    this.stopAndDisconnect(this.sfxBus);
+    this.sfxBus = null;
+    this.stopAndDisconnect(this.ambienceBus);
+    this.ambienceBus = null;
+    this.stopAndDisconnect(this.voicesBus);
+    this.voicesBus = null;
+    this.stopAndDisconnect(this.masterBus);
+    this.masterBus = null;
+    this.stopAndDisconnect(this.masterCompressor);
+    this.masterCompressor = null;
 
     if (this.ctx) {
       void this.ctx.close().catch(() => {});

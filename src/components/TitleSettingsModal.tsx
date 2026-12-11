@@ -3,15 +3,19 @@ import { INPUT_MODE_LABELS, INPUT_MODE_ORDER } from '../game/inputMode';
 import type { ActiveControlMode, InputModePreference } from '../game/types';
 import { PixelTrophyIcon } from './PixelBadgeIcon';
 import { PixelGearIcon } from './PixelGearIcon';
+import { PixelSpeakerIcon } from './SoundSettingsModal';
 
 interface TitleSettingsModalProps {
   open: boolean;
   disabledEscape?: boolean;
   inputModePreference: InputModePreference;
   activeControlMode: ActiveControlMode;
+  muted: boolean;
+  masterVolume: number;
   unlockedAchievementCount: number;
   totalAchievementCount: number;
   onChangeInputMode: (mode: InputModePreference) => void;
+  onOpenSoundSettings: () => void;
   onOpenAchievements: () => void;
   onClose: () => void;
 }
@@ -21,9 +25,12 @@ export const TitleSettingsModal: React.FC<TitleSettingsModalProps> = ({
   disabledEscape = false,
   inputModePreference,
   activeControlMode,
+  muted,
+  masterVolume,
   unlockedAchievementCount,
   totalAchievementCount,
   onChangeInputMode,
+  onOpenSoundSettings,
   onOpenAchievements,
   onClose,
 }) => {
@@ -108,6 +115,28 @@ export const TitleSettingsModal: React.FC<TitleSettingsModalProps> = ({
                 );
               })}
             </div>
+          </div>
+
+          <div className="ps1-wood-divider border-t-2 pt-4">
+            <div className="mb-2 text-sm font-bold text-white sm:text-base">
+              Som e Áudio
+            </div>
+            <button
+              type="button"
+              onClick={(e) => {
+                e.currentTarget.blur();
+                onOpenSoundSettings();
+              }}
+              className="ps1-wood-btn flex w-full cursor-pointer items-center justify-between gap-2 px-4 py-2.5 text-sm font-bold text-white sm:text-base"
+            >
+              <span className="inline-flex items-center gap-2">
+                <PixelSpeakerIcon size={18} muted={muted} />
+                <span>Configurar Som</span>
+              </span>
+              <span className={muted ? 'text-[#ff9c9c]' : 'text-[#ffd966]'}>
+                [{muted ? 'Mudo' : `${Math.round(masterVolume * 100)}%`}]
+              </span>
+            </button>
           </div>
 
           <div className="ps1-wood-divider border-t-2 pt-4">

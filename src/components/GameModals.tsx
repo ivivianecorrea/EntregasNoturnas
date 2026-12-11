@@ -4,10 +4,12 @@ import { DIFFICULTY_PROFILES } from '../game/difficulty';
 import { INPUT_MODE_LABELS } from '../game/inputMode';
 import type { HudSnapshot } from '../game/types';
 import { PixelTrophyIcon } from './PixelBadgeIcon';
+import { PixelSpeakerIcon } from './SoundSettingsModal';
 
 interface GameModalsProps {
   hud: HudSnapshot;
   onOpenAchievements: () => void;
+  onOpenSoundSettings: () => void;
   onResume: () => void;
   onRestartDay: () => void;
   onNextDay: () => void;
@@ -21,6 +23,7 @@ interface GameModalsProps {
 export const GameModals: React.FC<GameModalsProps> = ({
   hud,
   onOpenAchievements,
+  onOpenSoundSettings,
   onResume,
   onRestartDay,
   onNextDay,
@@ -86,6 +89,19 @@ export const GameModals: React.FC<GameModalsProps> = ({
                 {!hud.settings.muted ? '> ' : ''}Som{isTouch ? '' : ' ([M])'}
               </span>
               <span>{hud.settings.muted ? '[Mudo]' : '[Ligado]'}</span>
+            </button>
+            <button
+              type="button"
+              onClick={onOpenSoundSettings}
+              className="ps1-wood-btn flex cursor-pointer items-center justify-between gap-2 px-4 py-2.5 text-base font-bold text-white [text-shadow:2px_2px_0px_#000000]"
+            >
+              <span className="inline-flex items-center gap-2">
+                <PixelSpeakerIcon size={18} muted={hud.settings.muted} />
+                <span>Configurar Som e Áudio</span>
+              </span>
+              <span className={hud.settings.muted ? 'text-[#ff9c9c]' : 'text-[#ffd966]'}>
+                [{hud.settings.muted ? 'Mudo' : `${Math.round(hud.settings.masterVolume * 100)}%`}]
+              </span>
             </button>
             <button
               type="button"

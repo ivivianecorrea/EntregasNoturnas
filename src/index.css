@@ -534,4 +534,100 @@ canvas[data-testid="game-canvas"] {
   animation: ps1SneezeDropR 520ms steps(8, end) 80ms forwards;
 }
 
+@keyframes ps1JumpscareFaceShake {
+  0% {
+    transform: translate3d(0px, 0px, 0) scale(0.96) rotate(0deg);
+  }
+  15% {
+    transform: translate3d(-14px, 9px, 0) scale(1.14) rotate(-3deg);
+  }
+  30% {
+    transform: translate3d(16px, -11px, 0) scale(1.22) rotate(4deg);
+  }
+  45% {
+    transform: translate3d(-12px, -8px, 0) scale(1.18) rotate(-2deg);
+  }
+  60% {
+    transform: translate3d(14px, 12px, 0) scale(1.28) rotate(3deg);
+  }
+  75% {
+    transform: translate3d(-16px, -6px, 0) scale(1.24) rotate(-4deg);
+  }
+  90% {
+    transform: translate3d(10px, -12px, 0) scale(1.3) rotate(2deg);
+  }
+  100% {
+    transform: translate3d(-8px, 8px, 0) scale(1.22) rotate(-2deg);
+  }
+}
+
+@keyframes ps1JumpscareTextShakeA {
+  0% {
+    transform: translate3d(-3px, 2px, 0);
+  }
+  25% {
+    transform: translate3d(5px, -4px, 0);
+  }
+  50% {
+    transform: translate3d(-5px, -3px, 0);
+  }
+  75% {
+    transform: translate3d(4px, 5px, 0);
+  }
+  100% {
+    transform: translate3d(-2px, -2px, 0);
+  }
+}
+
+@keyframes ps1JumpscareTextShakeB {
+  0% {
+    transform: translate3d(4px, -3px, 0);
+  }
+  25% {
+    transform: translate3d(-6px, 4px, 0);
+  }
+  50% {
+    transform: translate3d(5px, 5px, 0);
+  }
+  75% {
+    transform: translate3d(-4px, -5px, 0);
+  }
+  100% {
+    transform: translate3d(3px, 2px, 0);
+  }
+}
+
+@keyframes ps1JumpscareBackdrop {
+  0%,
+  100% {
+    background-color: #050103;
+  }
+  20%,
+  65% {
+    background-color: #190208;
+  }
+  40%,
+  85% {
+    background-color: #090105;
+  }
+}
+
+.ps1-jumpscare-backdrop {
+  animation: ps1JumpscareBackdrop 260ms steps(2, end) infinite;
+}
+
+.ps1-jumpscare-face {
+  animation: ps1JumpscareFaceShake 220ms steps(4, end) infinite;
+  image-rendering: pixelated;
+}
+
+.ps1-jumpscare-phrase-a {
+  animation: ps1JumpscareTextShakeA 140ms steps(2, end) infinite;
+  text-shadow: 3px 3px 0px #000000, -2px -1px 0px #590414;
+}
+
+.ps1-jumpscare-phrase-b {
+  animation: ps1JumpscareTextShakeB 130ms steps(2, end) infinite;
+  text-shadow: 3px 3px 0px #000000, -2px -1px 0px #590414;
+}
 

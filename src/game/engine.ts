@@ -35,6 +35,7 @@ import {
   waterGardenBed,
 } from './garden';
 import {
+  computeForwardMonsterSpawn,
   computeNightEscalation,
   computeSignLanternRevealTarget,
   generateRouteEncounterPlan,
@@ -127,6 +128,7 @@ import type {
   ActiveDialogue,
   ActiveOverlayScreen,
   ActiveStationModal,
+  AudioVolumeSettings,
   DeliveryOrder,
   DifficultyId,
   GameMode,
@@ -147,6 +149,7 @@ import type {
   ShopId,
   TownId,
 } from './types';
+import type { AudioCategory } from './audio';
 import {
   createBackpack3DRig,
   getBackpackBaseSampleOffsets,
@@ -176,6 +179,7 @@ import {
   type WeatherState,
 } from './weather';
 import {
+  DEFAULT_AUDIO_VOLUME_SETTINGS,
   sanitizeSerializableProgress,
   type SerializableGameProgress,
 } from './saveData';
@@ -201,10 +205,43 @@ import { buildWorld } from './worldBuilder';
 const BEST_SCORE_KEY = 'vespera_best_score_v1';
 const DIFFICULTY_KEY = 'vespera_difficulty_v1';
 const INPUT_MODE_KEY = 'vespera_input_mode_v1';
+const AUDIO_SETTINGS_KEY = 'vespera_audio_settings_v1';
 const WATERING_ANIM_DURATION = 0.95;
 const SNEEZE_ANIM_DURATION = 0.58;
 const BACKPACK_OPEN_DURATION = 0.40;
 const BACKPACK_CLOSE_DURATION = 0.36;
+
+export function computeRaincoatReminderMessage(input: {
+  rainIntensity: number;
+  inCabin: boolean;
+  wearingRaincoat: boolean;
+  hasRaincoat: boolean;
+  isTouchControl: boolean;
+  cooldownRemaining: number;
+}): { message: string | null; resetCooldown: boolean } {
+  if (input.inCabin || input.rainIntensity < 0.25 || input.wearingRaincoat) {
+    return {
+      message: null,
+      resetCooldown: input.inCabin || input.rainIntensity < 0.15 || input.wearingRaincoat,
+    };
+  }
+  if (input.cooldownRemaining > 0) {
+    return { message: null, resetCooldown: false };
+  }
+  if (input.hasRaincoat) {
+    return {
+      message: input.isTouchControl
+        ? 'Está chovendo! Toque no botão da Capa Amarela para evitar friagem.'
+        : 'Está chovendo! Vista a capa de chuva amarela [V] para evitar friagem.',
+      resetCooldown: false,
+    };
+  }
+  return {
+    message:
+      'Está chovendo! Pegue a capa de chuva amarela no cabideiro da cabana para evitar resfriado.',
+    resetCooldown: false,
+  };
+}
 
 function detectSoftwareGl(): boolean {
   const probe = document.createElement('canvas');
@@ -289,6 +326,13 @@ export class VesperaEngine {
   private activeDragStruggle = 0;
   private activeDragMonsterName: string | null = null;
   private droppedBoxTownId: TownId | null = null;
+  private thiefStolenTownId: TownId | null = null;
+  private traversalLeg: 'cabin' | 'outbound' | 'town' | 'inbound' = 'cabin';
+  private jumpscareTimer = 0;
+  private readonly jumpscareDuration = 2.65;
+  private jumpscareSeq = 0;
+  private jumpscarePendingDeath = false;
+  private wakeCutsceneToastOverride: string | null = null;
 
   private cabinDoorCollider = createCabinDoorCollider();
   private colliders = [
@@ -407,10 +451,16 @@ export class VesperaEngine {
     carryingPurchasedOilBarrel: boolean;
   } | null = null;
 
+  private raincoatReminderCooldown = 0;
+
   private settings: GameSettings = {
     headBobEnabled: true,
     ps1JitterEnabled: true,
     muted: false,
+    masterVolume: DEFAULT_AUDIO_VOLUME_SETTINGS.masterVolume,
+    sfxVolume: DEFAULT_AUDIO_VOLUME_SETTINGS.sfxVolume,
+    ambienceVolume: DEFAULT_AUDIO_VOLUME_SETTINGS.ambienceVolume,
+    voicesVolume: DEFAULT_AUDIO_VOLUME_SETTINGS.voicesVolume,
     difficulty: 'normal',
     inputModePreference: 'auto',
   };
@@ -531,6 +581,35 @@ export class VesperaEngine {
       if (savedRaincoat) {
         this.hasRaincoat = savedRaincoat.hasRaincoat;
         this.wearingRaincoat = savedRaincoat.hasRaincoat && savedRaincoat.wearingRaincoat;
+      }
+      const savedAudio = localStorage.getItem(AUDIO_SETTINGS_KEY);
+      if (savedAudio) {
+        const parsed = JSON.parse(savedAudio) as Partial<AudioVolumeSettings & { muted: boolean }>;
+        const clampVol = (v: unknown, fb: number) =>
+          typeof v === 'number' && Number.isFinite(v)
+            ? Math.max(0, Math.min(1, Math.round(v * 100) / 100))
+            : fb;
+        this.settings.muted = Boolean(parsed.muted);
+        this.settings.masterVolume = clampVol(
+          parsed.masterVolume,
+          DEFAULT_AUDIO_VOLUME_SETTINGS.masterVolume
+        );
+        this.settings.sfxVolume = clampVol(parsed.sfxVolume, DEFAULT_AUDIO_VOLUME_SETTINGS.sfxVolume);
+        this.settings.ambienceVolume = clampVol(
+          parsed.ambienceVolume,
+          DEFAULT_AUDIO_VOLUME_SETTINGS.ambienceVolume
+        );
+        this.settings.voicesVolume = clampVol(
+          parsed.voicesVolume,
+          DEFAULT_AUDIO_VOLUME_SETTINGS.voicesVolume
+        );
+        this.audio.setMuted(this.settings.muted);
+        this.audio.setVolumeSettings({
+          masterVolume: this.settings.masterVolume,
+          sfxVolume: this.settings.sfxVolume,
+          ambienceVolume: this.settings.ambienceVolume,
+          voicesVolume: this.settings.voicesVolume,
+        });
       }
     } catch {
       // ignore
@@ -681,6 +760,9 @@ export class VesperaEngine {
     this.mode = next;
     document.body.dataset.state = next;
     if (next !== 'playing') {
+      this.jumpscareTimer = 0;
+      this.jumpscarePendingDeath = false;
+      this.audio.stopJumpscareScreamCry();
       this.activeStation = 'none';
       this.activeBedId = null;
       this.activeDialogue = null;
@@ -795,8 +877,11 @@ export class VesperaEngine {
     }
   }
 
-  public restartCurrentDay() {
+  public restartCurrentDay(options?: { playWakeCutscene?: boolean; deathRespawn?: boolean }) {
     this.cancelWakeCutscene();
+    this.jumpscareTimer = 0;
+    this.jumpscarePendingDeath = false;
+    this.audio.stopJumpscareScreamCry();
     if (!this.dayStartSnapshot) {
       this.startNewGame();
       return;
@@ -842,10 +927,31 @@ export class VesperaEngine {
     this.cabinOilCharges = snap.cabinOilCharges;
     this.carryingPurchasedOilBarrel = snap.carryingPurchasedOilBarrel;
     this.resetForNewDay(false, Boolean(snap.activeContractOrderId));
+
+    const playCutscene = Boolean(options?.playWakeCutscene || options?.deathRespawn);
+    if (playCutscene) {
+      this.placeBodyBesideBed();
+      this.wakeCutsceneToastOverride = options?.deathRespawn
+        ? `Você caiu na escuridão e acordou na cama — Dia ${this.day} reiniciado!`
+        : `Dia ${this.day} reiniciado — recupere o fôlego na cabana!`;
+      this.startWakeCutscene();
+    }
+
     this.setMode('playing');
     this.audio.startAmbience();
     this.notifyProgressChanged(true);
-    this.showToast(`Dia ${this.day} reiniciado — recupere o fôlego na cabana!`);
+    if (!playCutscene) {
+      this.showToast(`Dia ${this.day} reiniciado — recupere o fôlego na cabana!`);
+    }
+  }
+
+  private handlePlayerDeath() {
+    this.jumpscareTimer = 0;
+    this.jumpscarePendingDeath = false;
+    this.audio.stopJumpscareScreamCry();
+    this.trauma = 0;
+    this.hitstopTimer = 0;
+    this.restartCurrentDay({ playWakeCutscene: true, deathRespawn: true });
   }
 
   private captureDayStartSnapshot() {
@@ -930,6 +1036,11 @@ export class VesperaEngine {
     this.activeDragStruggle = 0;
     this.activeDragMonsterName = null;
     this.droppedBoxTownId = null;
+    this.thiefStolenTownId = null;
+    this.traversalLeg = 'cabin';
+    this.jumpscareTimer = 0;
+    this.jumpscarePendingDeath = false;
+    this.audio.stopJumpscareScreamCry();
     this.world.droppedParcelGroup.visible = false;
     if (preserveActiveContract) {
       const rolled = createOrdersPreservingActiveContract(
@@ -953,6 +1064,7 @@ export class VesperaEngine {
     this.rainLines.visible = false;
     this.boltLines.visible = false;
     this.soakedIntensity = 0;
+    this.raincoatReminderCooldown = 0;
     this.audio.updateRainAudio(0, false, false);
 
     this.maturedBedsToastCount = 0;
@@ -989,7 +1101,8 @@ export class VesperaEngine {
     this.encounterPlan = generateRouteEncounterPlan(
       this.completedDeliveriesCount + 1,
       Math.random,
-      DIFFICULTY_PROFILES[this.settings.difficulty].monsterEncounterAggro
+      DIFFICULTY_PROFILES[this.settings.difficulty].monsterEncounterAggro,
+      { day: this.day, direction: 'outbound' }
     );
     this.activeEncounter = null;
     this.world.monsters.forEach((m) => {
@@ -1004,6 +1117,7 @@ export class VesperaEngine {
       m.sim.pullTimer = 0;
       m.sim.struggleProgress = 0;
       m.sim.reactionGraceTimer = 0;
+      m.sim.fleeGraceTimer = 0;
       m.sim.activeTimer = 0;
       m.sim.dissolveTimer = 0;
       m.sim.hangHeight = m.sim.archetype === 'vine_hanged' ? 3.8 : 0;
@@ -1282,7 +1396,6 @@ export class VesperaEngine {
         this.equippedIngredientId = null;
         this.wateringAnimTimer = 0;
         this.audio.playTone(390, 0.07, 'triangle', 0.055);
-        this.showToast('Em mãos: Regador');
       }
     }
     this.closeBackpack3D();
@@ -1484,7 +1597,6 @@ export class VesperaEngine {
     this.activeOverlay = 'none';
     this.keysHeld.clear();
     this.audio.playTone(420, 0.07, 'triangle', 0.06);
-    this.showToast(`Em mãos: ${POTION_NAMES[potionId]}`);
     this.emitHud();
   }
 
@@ -1501,7 +1613,6 @@ export class VesperaEngine {
     this.activeOverlay = 'none';
     this.keysHeld.clear();
     this.audio.playTone(460, 0.07, 'triangle', 0.055);
-    this.showToast(`Em mãos: ${INGREDIENT_NAMES[ingredientId]}`);
     this.emitHud();
   }
 
@@ -1512,7 +1623,6 @@ export class VesperaEngine {
     this.equippedIngredientId = null;
     this.wateringAnimTimer = 0;
     this.audio.playItemCollect('tool');
-    this.showToast('Em mãos: Frasco Vazio');
     this.emitHud();
   }
 
@@ -1598,10 +1708,12 @@ export class VesperaEngine {
       }
       return true;
     }, true);
+    this.traversalLeg = 'town';
     this.encounterPlan = generateRouteEncounterPlan(
       this.completedDeliveriesCount + 1,
       Math.random,
-      DIFFICULTY_PROFILES[this.settings.difficulty].monsterEncounterAggro
+      DIFFICULTY_PROFILES[this.settings.difficulty].monsterEncounterAggro,
+      { day: this.day, direction: 'inbound' }
     );
     const vis = this.world.deliveryVisuals.get(order.id);
     if (vis) {
@@ -1798,6 +1910,9 @@ export class VesperaEngine {
       if (!m.group.visible) continue;
       const dist = Math.hypot(m.sim.x - this.body.x, m.sim.z - this.body.z);
       if (dist < 24) {
+        if (m.sim.archetype === 'parcel_thief' && m.sim.state === 'fleeing' && this.thiefStolenTownId) {
+          this.restoreStolenParcelSafe();
+        }
         m.sim.cooldown = 6.5;
         m.sim.state = m.sim.archetype === 'magpie_fairy' ? 'scared' : 'passing';
         m.sim.timer = 4.5;
@@ -1866,10 +1981,7 @@ export class VesperaEngine {
     this.sneezeAnimId += 1;
     this.trauma = Math.min(1, this.trauma + 0.16);
     this.audio.playSneeze();
-    const scared = scareFaunaOnSneeze(this.world.critters, this.body.x, this.body.z, 12.5);
-    if (scared > 0) {
-      this.showToast('Atchim! Seu espirro assustou animais próximos!');
-    }
+    scareFaunaOnSneeze(this.world.critters, this.body.x, this.body.z, 12.5);
     this.persistColdState();
     this.emitHud();
   }
@@ -1950,11 +2062,6 @@ export class VesperaEngine {
     this.wearingRaincoat = !this.wearingRaincoat;
     this.persistRaincoatState();
     this.audio.playRaincoatToggle(this.wearingRaincoat);
-    this.showToast(
-      this.wearingRaincoat
-        ? 'Capa de chuva amarela vestida! Protegido da chuva.'
-        : 'Capa de chuva amarela guardada.'
-    );
     this.notifyProgressChanged(false);
     this.emitHud();
   }
@@ -1965,7 +2072,6 @@ export class VesperaEngine {
       return;
     }
     if (this.lanternOil >= this.maxLanternOil - 1) {
-      this.showToast('O reservatório do lampião já está cheio.');
       return;
     }
     this.oilFlasks -= 1;
@@ -1973,7 +2079,6 @@ export class VesperaEngine {
     this.emberAnnounced = false;
     if (this.lanternMode === 'off') this.lanternMode = 'low';
     this.audio.playPotionConsume('oil');
-    this.showToast(`Frasco de óleo aplicado! (${Math.round(this.lanternOil)}% · restam ${this.oilFlasks})`);
     this.emitHud();
   }
 
@@ -2018,15 +2123,11 @@ export class VesperaEngine {
       this.showToast(
         newlyDiscovered
           ? `Nova receita descoberta no Mural: ${evalMix.craftResult.title}! Engarrafe com Frasco Vazio [E].`
-          : `${INGREDIENT_NAMES[id]} no caldeirão! ${evalMix.craftResult.title} pronto — pegue um Frasco Vazio no cesto e aperte [E] para engarrafar!`
+          : `${evalMix.craftResult.title} pronto no caldeirão! Engarrafe com Frasco Vazio [E].`
       );
     } else if (evalMix.state === 'spoiled') {
       this.showToast(
         `${INGREDIENT_NAMES[id]} estragou a mistura! Aperte [F] olhando para o caldeirão para esvaziar.`
-      );
-    } else {
-      this.showToast(
-        `${INGREDIENT_NAMES[id]} adicionado ao caldeirão (${this.cauldronIngredients.length}/${MAX_CAULDRON_INGREDIENTS}).`
       );
     }
     this.emitHud();
@@ -2037,7 +2138,6 @@ export class VesperaEngine {
     this.cauldronIngredients = [];
     this.syncCauldronVisuals();
     this.audio.playCauldronEmpty();
-    this.showToast('Caldeirão esvaziado!');
     this.emitHud();
   }
 
@@ -2168,7 +2268,6 @@ export class VesperaEngine {
       this.equippedIngredientId = null;
     }
     this.audio.playInteract();
-    this.showToast(`${POTION_NAMES[pid]} retirada da caixa.`);
     this.emitHud();
   }
 
@@ -2188,7 +2287,6 @@ export class VesperaEngine {
       this.equippedIngredientId = null;
       this.world.syncPackingCrate(pid, false);
       this.audio.playBoxPack();
-      this.showToast(`${POTION_NAMES[pid]} colocada na caixa aberta! Aperte [E] para lacrar.`);
       this.emitHud();
       return;
     }
@@ -2431,6 +2529,13 @@ export class VesperaEngine {
     this.carryingPurchasedOilBarrel = snap.carryingPurchasedOilBarrel;
     this.settings = { ...snap.settings };
     this.audio.setMuted(this.settings.muted);
+    this.audio.setVolumeSettings({
+      masterVolume: this.settings.masterVolume,
+      sfxVolume: this.settings.sfxVolume,
+      ambienceVolume: this.settings.ambienceVolume,
+      voicesVolume: this.settings.voicesVolume,
+    });
+    this.persistAudioSettings();
     const jitterVal = this.settings.ps1JitterEnabled ? 1.0 : 0.0;
     this.ps1Uniforms.uPs1Jitter.value = jitterVal;
     this.viewmodel.uniforms.uPs1Jitter.value = jitterVal;
@@ -2475,7 +2580,7 @@ export class VesperaEngine {
   }
 
   public togglePause() {
-    if (this.wakeCutscene.active) return;
+    if (this.wakeCutscene.active || this.jumpscareTimer > 0) return;
     if (this.activeOverlay !== 'none') {
       this.closeOverlay();
       return;
@@ -2505,10 +2610,59 @@ export class VesperaEngine {
     this.emitHud();
   }
 
+  private persistAudioSettings() {
+    try {
+      localStorage.setItem(
+        AUDIO_SETTINGS_KEY,
+        JSON.stringify({
+          muted: this.settings.muted,
+          masterVolume: this.settings.masterVolume,
+          sfxVolume: this.settings.sfxVolume,
+          ambienceVolume: this.settings.ambienceVolume,
+          voicesVolume: this.settings.voicesVolume,
+        })
+      );
+    } catch {
+      // ignore
+    }
+  }
+
   public toggleMute() {
     this.settings.muted = !this.settings.muted;
     this.audio.setMuted(this.settings.muted);
+    this.persistAudioSettings();
     this.emitHud();
+  }
+
+  public setVolumeSettings(
+    partial: Partial<AudioVolumeSettings>,
+    previewCategory?: AudioCategory | 'master'
+  ) {
+    const clampVol = (val: unknown, fb: number) =>
+      typeof val === 'number' && Number.isFinite(val)
+        ? Math.max(0, Math.min(1, Math.round(val * 100) / 100))
+        : fb;
+    this.settings.masterVolume = clampVol(partial.masterVolume, this.settings.masterVolume);
+    this.settings.sfxVolume = clampVol(partial.sfxVolume, this.settings.sfxVolume);
+    this.settings.ambienceVolume = clampVol(partial.ambienceVolume, this.settings.ambienceVolume);
+    this.settings.voicesVolume = clampVol(partial.voicesVolume, this.settings.voicesVolume);
+    this.audio.setVolumeSettings({
+      masterVolume: this.settings.masterVolume,
+      sfxVolume: this.settings.sfxVolume,
+      ambienceVolume: this.settings.ambienceVolume,
+      voicesVolume: this.settings.voicesVolume,
+    });
+    if (previewCategory) {
+      this.audio.playVolumePreview(previewCategory);
+    }
+    this.persistAudioSettings();
+    this.emitHud();
+  }
+
+  public resetVolumeSettings() {
+    this.settings.muted = false;
+    this.audio.setMuted(false);
+    this.setVolumeSettings({ ...DEFAULT_AUDIO_VOLUME_SETTINGS }, 'master');
   }
 
   public setDifficulty(difficulty: DifficultyId) {
@@ -2577,7 +2731,7 @@ export class VesperaEngine {
   }
 
   public triggerPrimaryAction() {
-    if (this.mode !== 'playing') return;
+    if (this.mode !== 'playing' || this.jumpscareTimer > 0) return;
     if (this.wakeCutscene.active) {
       this.skipWakeCutscene();
       return;
@@ -2678,14 +2832,12 @@ export class VesperaEngine {
         this.leftHandItem = 'none';
         this.wateringAnimTimer = 0;
         this.audio.playTone(280, 0.05, 'triangle', 0.04);
-        this.showToast('Regador guardado na bolsa.');
       } else {
         this.leftHandItem = 'watering_can';
         this.equippedPotionId = null;
         this.equippedIngredientId = null;
         this.wateringAnimTimer = 0;
         this.audio.playTone(390, 0.07, 'triangle', 0.055);
-        this.showToast('Em mãos: Regador');
       }
       this.emitHud();
       return;
@@ -2700,10 +2852,6 @@ export class VesperaEngine {
         const curIdx = this.activeParcelTownId ? packedIds.indexOf(this.activeParcelTownId) : 0;
         this.activeParcelTownId = packedIds[(curIdx + 1) % packedIds.length];
         this.syncActiveParcelVisual();
-        const curOrder = this.deliveries.find((d) => d.townId === this.activeParcelTownId);
-        this.showToast(
-          curOrder ? `Caixa em mãos: ${getPackedBoxLabel(curOrder.townName)}` : 'Caixa alternada.'
-        );
       } else {
         this.leftHandItem = 'none';
       }
@@ -3621,9 +3769,11 @@ export class VesperaEngine {
       this.audio.playFootstep('wood', 0.85);
     }
 
-    this.showToast(
-      'Início da Tarde: colete ingredientes, cuide dos canteiros e descanse na cama ao anoitecer para aceitar pedidos.'
-    );
+    const toast =
+      this.wakeCutsceneToastOverride ??
+      'Início da Tarde: colete ingredientes, cuide dos canteiros e descanse na cama ao anoitecer para aceitar pedidos.';
+    this.wakeCutsceneToastOverride = null;
+    this.showToast(toast);
     this.emitHud();
   }
 
@@ -3691,7 +3841,7 @@ export class VesperaEngine {
       this._v1.y,
       this._v1.z
     );
-    this.audio.updateAmbience(dt, 0, false, true);
+    this.audio.updateAmbience(dt, 0, false, true, false);
     this.audio.silenceDragonflyFlightAudio();
 
     this.wakeCutsceneHud = {
@@ -3713,6 +3863,51 @@ export class VesperaEngine {
   private stepGameplay(dt: number) {
     if (this.wakeCutscene.active) {
       this.stepWakeCutsceneFrame(dt);
+      return;
+    }
+    if (this.jumpscareTimer > 0) {
+      this.audio.silenceDragonflyFlightAudio();
+      this.keysHeld.clear();
+      this.jumpJustPressed = false;
+      this.interactJustPressed = false;
+      this.struggleJustPressed = false;
+      this.pendingYawDelta = 0;
+      this.pendingPitchDelta = 0;
+      this.activePrompt = null;
+      this.body.vx = 0;
+      this.body.vz = 0;
+
+      this.jumpscareTimer = Math.max(0, this.jumpscareTimer - dt);
+      const jitterYaw = (Math.random() - 0.5) * 0.085;
+      const jitterPitch = (Math.random() - 0.5) * 0.085;
+      this.camera.position.set(
+        this.body.x,
+        this.body.y + (this.body.isMounted ? PLAYER_MOUNT_EYE_HEIGHT : PLAYER_EYE_HEIGHT),
+        this.body.z
+      );
+      this.camera.rotation.set(
+        this.body.pitch + jitterPitch,
+        this.body.yaw + jitterYaw,
+        (Math.random() - 0.5) * 0.06,
+        'YXZ'
+      );
+      this.camera.updateMatrixWorld();
+
+      if (this.jumpscareTimer <= 0) {
+        this.audio.stopJumpscareScreamCry();
+        if (this.jumpscarePendingDeath || this.health <= 0) {
+          this.handlePlayerDeath();
+          return;
+        }
+        this.emitHud();
+        return;
+      }
+
+      this.hudEmitTimer += dt;
+      if (this.hudEmitTimer >= 0.032) {
+        this.hudEmitTimer = 0;
+        this.emitHud();
+      }
       return;
     }
     if (
@@ -4084,7 +4279,13 @@ export class VesperaEngine {
       (t) => Math.hypot(this.body.x - t.center.x, this.body.z - t.center.z) < 14.5
     );
     const nightFactor = Math.min(1, Math.max(nextAtmo.starAlpha, computeNightEscalation(this.hourFloat, 1)));
-    this.audio.updateAmbience(dt, nightFactor, !inCabin && !inTownSanctuary, inCabin);
+    this.audio.updateAmbience(
+      dt,
+      nightFactor,
+      !inCabin && !inTownSanctuary,
+      inCabin,
+      this.cauldronIngredients.length > 0
+    );
 
     this.updateWeather(dt, isDragonflyFlightWindow(this.hourFloat), !inCabin);
 
@@ -4382,14 +4583,24 @@ export class VesperaEngine {
       dt
     );
 
-    if (res.transitionedTo && isNight && this.body.isMounted) {
-      if (res.transitionedTo === 'light_rain') {
-        this.showToast('Uma chuva leve começa a cair sobre a floresta noturna.');
-      } else if (res.transitionedTo === 'heavy_rain') {
-        this.showToast('Chuva forte e relâmpagos se aproximam na escuridão!');
-      } else if (res.transitionedTo === 'clear') {
-        this.showToast('As nuvens de chuva se afastam pelo céu noturno.');
-      }
+    if (res.transitionedTo && isNight && this.body.isMounted && res.transitionedTo === 'heavy_rain') {
+      this.showToast('Chuva forte e relâmpagos se aproximam na escuridão!');
+    }
+
+    this.raincoatReminderCooldown = Math.max(0, this.raincoatReminderCooldown - dt);
+    const raincoatCheck = computeRaincoatReminderMessage({
+      rainIntensity: this.weatherState.rainIntensity,
+      inCabin: !outdoors,
+      wearingRaincoat: this.wearingRaincoat,
+      hasRaincoat: this.hasRaincoat,
+      isTouchControl: this.getActiveControlMode() === 'touch',
+      cooldownRemaining: this.raincoatReminderCooldown,
+    });
+    if (raincoatCheck.resetCooldown) {
+      this.raincoatReminderCooldown = 0;
+    } else if (raincoatCheck.message) {
+      this.raincoatReminderCooldown = 38;
+      this.showToast(raincoatCheck.message);
     }
 
     for (const ev of res.lightningEvents) {
@@ -4604,9 +4815,9 @@ export class VesperaEngine {
       anchor.getWorldPosition(startPt);
       const steerPull = Math.max(-0.04, Math.min(0.04, this.dragonflyBankAngle * side * 0.28));
       const endPt = new THREE.Vector3(
-        side * 0.17,
-        -0.21 - steerPull * 0.4,
-        -0.17 + steerPull
+        side * 0.19,
+        -0.25 - steerPull * 0.4,
+        -0.18 + steerPull
       ).applyMatrix4(this.camera.matrixWorld);
 
       const sagAmp = Math.max(0.02, 0.055 - steerPull * 0.5);
@@ -4638,7 +4849,7 @@ export class VesperaEngine {
     updateReinChain(this.world.dragonflyReinAnchorR, this.world.dragonflyReinSegmentsR, 1);
   }
 
-  private dismountDragonfly(reason: string) {
+  private dismountDragonfly(reason?: string) {
     const resolved = resolveHorizontalCollision(
       this.body.x,
       this.body.y,
@@ -4688,7 +4899,9 @@ export class VesperaEngine {
       this.setDragonflyInteractablePos(parked.x, parkedY, parked.z);
     }
     this.audio.playDragonflyLand();
-    this.showToast(reason);
+    if (reason) {
+      this.showToast(reason);
+    }
     this.emitHud();
   }
 
@@ -4705,6 +4918,39 @@ export class VesperaEngine {
       }
     }
     return null;
+  }
+
+  private restoreStolenParcelSafe(toast?: string) {
+    if (!this.thiefStolenTownId) return;
+    const townId = this.thiefStolenTownId;
+    this.packedBoxes[townId] += 1;
+    this.activeParcelTownId = townId;
+    this.leftHandItem = 'parcel_box';
+    this.equippedPotionId = null;
+    this.equippedIngredientId = null;
+    this.thiefStolenTownId = null;
+    this.syncActiveParcelVisual();
+    if (toast) {
+      this.showToast(toast);
+    }
+  }
+
+  private completeThiefParcelRecovery(m: (typeof this.world.monsters)[number]) {
+    if (this.thiefStolenTownId) {
+      this.restoreStolenParcelSafe('Encomenda recuperada intacta em mãos [5]!');
+    } else {
+      this.showToast('Ladrão interceptado!');
+    }
+    this.audio.playItemCollect('parcel');
+    m.sim.state = 'idle';
+    m.sim.fleeGraceTimer = 0;
+    m.group.visible = false;
+    m.group.scale.setScalar(1);
+    if (this.activeEncounter) {
+      this.activeEncounter.slot.resolved = true;
+      this.activeEncounter = null;
+    }
+    this.emitHud();
   }
 
   private updateNightMonsters(
@@ -4731,12 +4977,44 @@ export class VesperaEngine {
     const forwardX = -Math.sin(this.body.yaw);
     const forwardZ = -Math.cos(this.body.yaw);
 
+    const nearCabinZone =
+      Math.hypot(this.body.x - CABIN_CENTER.x, this.body.z - CABIN_CENTER.z) < 9.5;
+    const inTownZone = TOWN_METADATA.some(
+      (t) => Math.hypot(this.body.x - t.center.x, this.body.z - t.center.z) < 14.5
+    );
+
+    if (nearCabinZone) {
+      this.traversalLeg = 'cabin';
+    } else if (inTownZone) {
+      this.traversalLeg = 'town';
+    } else if (isNightDanger && (this.traversalLeg === 'cabin' || this.traversalLeg === 'town')) {
+      const nextDirection = this.traversalLeg === 'cabin' ? 'outbound' : 'inbound';
+      this.traversalLeg = nextDirection;
+      this.encounterPlan = generateRouteEncounterPlan(
+        deliveryNumber,
+        Math.random,
+        diff.monsterEncounterAggro,
+        { day: this.day, direction: nextDirection }
+      );
+      if (this.activeEncounter) {
+        const oldM = this.world.monsters[this.activeEncounter.monsterIdx];
+        if (oldM) {
+          oldM.group.visible = false;
+          oldM.group.scale.setScalar(1);
+        }
+        this.activeEncounter = null;
+      }
+    }
+
     const onSafeShortcut = this.isOnSafeShortcut();
     if (!isNightDanger || inSanctuary || onSafeShortcut) {
       this.isBeingDragged = false;
       this.activeDragStruggle = 0;
       this.activeDragMonsterName = null;
       this.dragIntensity = Math.max(0, this.dragIntensity - dt * 2.5);
+      if (this.thiefStolenTownId) {
+        this.restoreStolenParcelSafe('Encomenda recuperada ao alcançar segurança!');
+      }
       if (this.activeEncounter) {
         const activeM = this.world.monsters[this.activeEncounter.monsterIdx];
         if (activeM) {
@@ -4760,55 +5038,90 @@ export class VesperaEngine {
           (s) => !s.triggered && !s.resolved && Math.abs(routePos.progress - s.triggerProgress) < 0.032
         );
         if (candidate) {
-          const chosenArchetype =
+          let chosenArchetype =
             candidate.archetype === 'magpie_fairy' && this.body.isMounted
-              ? 'thorn_runner'
+              ? 'parcel_thief'
               : candidate.archetype;
+          if (chosenArchetype === 'jumpscare_stalker' && deliveryNumber < 3) {
+            chosenArchetype = 'shadow_puller';
+          }
           const monsterIdx = this.world.monsters.findIndex((m) => m.sim.archetype === chosenArchetype);
           if (monsterIdx >= 0) {
             const m = this.world.monsters[monsterIdx];
-            const tOffset = chosenArchetype === 'distant_silhouette' ? 0.055 : chosenArchetype === 'tall_big_eyes' ? 0.036 : 0.028;
-            const spawnAhead = sampleRoutePoint(routePos.townId, Math.min(0.95, routePos.progress + tOffset));
-            const spawnBehind = sampleRoutePoint(routePos.townId, Math.max(0.05, routePos.progress - tOffset));
-            const distAhead = Math.hypot(spawnAhead.x - this.body.x, spawnAhead.z - this.body.z);
-            const basePt = distAhead >= 11 ? spawnAhead : spawnBehind;
+            const horizSpeed = Math.hypot(this.body.vx, this.body.vz);
+            const moveDirX = horizSpeed > 0.6 ? this.body.vx / horizSpeed : forwardX;
+            const moveDirZ = horizSpeed > 0.6 ? this.body.vz / horizSpeed : forwardZ;
+
+            const tOffset =
+              chosenArchetype === 'distant_silhouette'
+                ? 0.055
+                : chosenArchetype === 'tall_big_eyes'
+                ? 0.036
+                : 0.028;
+            const ptPlus = sampleRoutePoint(routePos.townId, Math.min(0.95, routePos.progress + tOffset));
+            const ptMinus = sampleRoutePoint(routePos.townId, Math.max(0.05, routePos.progress - tOffset));
+            const dotPlus =
+              (ptPlus.x - this.body.x) * moveDirX + (ptPlus.z - this.body.z) * moveDirZ;
+            const dotMinus =
+              (ptMinus.x - this.body.x) * moveDirX + (ptMinus.z - this.body.z) * moveDirZ;
+            const aheadRoutePt =
+              dotPlus >= dotMinus && dotPlus > 8
+                ? ptPlus
+                : dotMinus > 8
+                ? ptMinus
+                : undefined;
 
             const sideSign = Math.random() > 0.5 ? 1 : -1;
-            const perpX = -basePt.tz * sideSign;
-            const perpZ = basePt.tx * sideSign;
-
-            let spawnX = basePt.x;
-            let spawnZ = basePt.z;
+            let forwardDist = 16;
+            let lateralOffset = 1.6 * sideSign;
             if (chosenArchetype === 'distant_silhouette') {
-              spawnX += perpX * 4.2;
-              spawnZ += perpZ * 4.2;
+              forwardDist = 24;
+              lateralOffset = 4.2 * sideSign;
             } else if (chosenArchetype === 'peeking_gnome') {
-              spawnX += perpX * 4.4;
-              spawnZ += perpZ * 4.4;
+              forwardDist = 17;
+              lateralOffset = 4.2 * sideSign;
             } else if (chosenArchetype === 'tall_big_eyes') {
-              spawnX += perpX * 11.5;
-              spawnZ += perpZ * 11.5;
+              forwardDist = 20;
+              lateralOffset = 9.5 * sideSign;
             } else if (chosenArchetype === 'smooth_watcher') {
-              spawnX += perpX * 3.8;
-              spawnZ += perpZ * 3.8;
+              forwardDist = 16;
+              lateralOffset = 3.6 * sideSign;
             } else if (chosenArchetype === 'spore_crawler') {
-              spawnX += perpX * 2.1;
-              spawnZ += perpZ * 2.1;
-            } else if (chosenArchetype === 'drowned_reflection') {
+              forwardDist = 15;
+              lateralOffset = 2.0 * sideSign;
+            } else if (chosenArchetype === 'parcel_thief') {
+              forwardDist = 16;
+              lateralOffset = 1.8 * sideSign;
+            } else if (chosenArchetype === 'jumpscare_stalker') {
+              forwardDist = 18;
+              lateralOffset = 2.4 * sideSign;
+            } else if (chosenArchetype === 'vine_hanged') {
+              forwardDist = 15;
+              lateralOffset = 1.1 * sideSign;
+            }
+
+            let { x: spawnX, z: spawnZ } = computeForwardMonsterSpawn({
+              playerX: this.body.x,
+              playerZ: this.body.z,
+              moveDirX,
+              moveDirZ,
+              forwardDist,
+              lateralOffset,
+              routePointAhead: aheadRoutePt,
+            });
+
+            if (chosenArchetype === 'drowned_reflection') {
               const puddle = MIRROR_PUDDLES.find((p) => {
                 const pd = Math.hypot(p.x - this.body.x, p.z - this.body.z);
-                return pd >= 8 && pd <= 42;
+                const pDot =
+                  ((p.x - this.body.x) * moveDirX + (p.z - this.body.z) * moveDirZ) /
+                  Math.max(0.001, pd);
+                return pd >= 8 && pd <= 42 && pDot >= 0.68;
               });
               if (puddle) {
                 spawnX = puddle.x;
                 spawnZ = puddle.z;
-              } else {
-                spawnX += perpX * 1.4;
-                spawnZ += perpZ * 1.4;
               }
-            } else if (chosenArchetype === 'vine_hanged') {
-              spawnX += perpX * 1.1;
-              spawnZ += perpZ * 1.1;
             }
 
             m.sim.homeX = spawnX;
@@ -4828,6 +5141,7 @@ export class VesperaEngine {
             m.sim.pullTimer = 0;
             m.sim.struggleProgress = 0;
             m.sim.reactionGraceTimer = 0;
+            m.sim.fleeGraceTimer = 0;
             m.sim.activeTimer = 0;
             m.sim.dissolveTimer = 0;
             m.sim.hangHeight = chosenArchetype === 'vine_hanged' ? 3.8 : 0;
@@ -4869,6 +5183,7 @@ export class VesperaEngine {
 
     const roadInfo = nearestRoadPoint(this.body.x, this.body.z);
     const inPuddle = isPointInMirrorPuddle(this.body.x, this.body.z);
+    const playerAltitude = Math.max(0, this.body.y - floorHeightAt(this.body.x, this.body.z));
 
     const ev = stepMonsterAI(
       m.sim,
@@ -4890,6 +5205,9 @@ export class VesperaEngine {
         roadDist: roadInfo.dist,
         inPuddle,
         struggleInput,
+        hasParcelBox: this.getPackedTownIds().length > 0 && !this.thiefStolenTownId,
+        recoverParcelInput: false,
+        playerAltitude,
       },
       dt
     );
@@ -4918,7 +5236,50 @@ export class VesperaEngine {
         ? 'Corredor de Espinhos'
         : m.sim.archetype === 'spore_crawler'
         ? 'Esporo-Rastejante'
+        : m.sim.archetype === 'parcel_thief'
+        ? 'Ladrão das Sombras'
+        : m.sim.archetype === 'jumpscare_stalker'
+        ? 'Perseguidor Sombrio'
         : 'Rastreador de Orvalho';
+
+    if (ev.triggeredJumpscare) {
+      const dmg = Math.round(52 * diff.monsterDamageMult);
+      this.health = Math.max(0, this.health - dmg);
+      this.jumpscarePendingDeath = this.health <= 0;
+      this.jumpscareTimer = this.jumpscareDuration;
+      this.jumpscareSeq += 1;
+      m.group.visible = false;
+      m.group.scale.setScalar(1);
+      this.activeEncounter.slot.resolved = true;
+      this.activeEncounter = null;
+      this.audio.startJumpscareScreamCry();
+      this.emitHud();
+      return;
+    }
+
+    if (ev.stoleParcelBox) {
+      const packedIds = this.getPackedTownIds();
+      const targetTown =
+        this.activeParcelTownId && this.packedBoxes[this.activeParcelTownId] > 0
+          ? this.activeParcelTownId
+          : packedIds[0];
+      if (targetTown) {
+        this.packedBoxes[targetTown] -= 1;
+        this.thiefStolenTownId = targetTown;
+        this.syncActiveParcelVisual();
+        this.audio.playFairyScreech();
+        this.trauma = Math.max(this.trauma, 0.35);
+        this.showToast(
+          'Um Ladrão das Sombras roubou sua Caixa Embalada! Corra atrás dele e aperte [E] ou encoste para recuperar!'
+        );
+        this.emitHud();
+      }
+    }
+
+    if (ev.recoveredParcelBox) {
+      this.completeThiefParcelRecovery(m);
+      return;
+    }
 
     // Active drag-into-forest physics & damage loop
     if (m.sim.state === 'pulling') {
@@ -4952,7 +5313,7 @@ export class VesperaEngine {
       this.trauma = Math.max(this.trauma, 0.32);
 
       if (this.health <= 0) {
-        this.endGame('forest_lost');
+        this.handlePlayerDeath();
         return;
       }
     } else {
@@ -4964,9 +5325,6 @@ export class VesperaEngine {
 
     if (ev.startedPull) {
       this.audio.playPullGrab();
-      if (this.fragileBreakCooldown <= 0) {
-        this.handleBoxImpactBreakage('pull');
-      }
       this.showToast(
         `${monsterLabel} agarrou você! Aperte [E] repetidamente para se soltar!`
       );
@@ -4993,7 +5351,11 @@ export class VesperaEngine {
       this.showToast('Após 2 minutos na escuridão, a criatura começou a recuar na névoa...');
     }
     if (ev.dissolvedTimeout) {
-      this.showToast('A criatura desapareceu na névoa — passagem livre!');
+      if (this.thiefStolenTownId) {
+        this.restoreStolenParcelSafe('O ladrão desapareceu na névoa e deixou sua encomenda intacta!');
+      } else {
+        this.showToast('A criatura desapareceu na névoa — passagem livre!');
+      }
     }
     if (ev.leaptAtPlayer) {
       this.audio.playSporeLeap();
@@ -5077,7 +5439,7 @@ export class VesperaEngine {
           : 'Corredor de Espinhos';
       this.showToast(`Atingido por ${name}!`);
       if (this.health <= 0) {
-        this.endGame('forest_lost');
+        this.handlePlayerDeath();
         return;
       }
       this.emitHud();
@@ -5086,11 +5448,15 @@ export class VesperaEngine {
     const distToPlayer = Math.hypot(m.sim.x - this.body.x, m.sim.z - this.body.z);
     const finishedPassive =
       (m.sim.state === 'passing' || m.sim.state === 'scared') && m.sim.timer <= 0.15;
+    const despawnLimit = m.sim.state === 'fleeing' ? 88 : 54;
     if (
       finishedPassive ||
       ev.dissolvedTimeout ||
-      (distToPlayer > 54 && m.sim.state !== 'pulling' && m.sim.state !== 'dissolving')
+      (distToPlayer > despawnLimit && m.sim.state !== 'pulling' && m.sim.state !== 'dissolving')
     ) {
+      if (this.thiefStolenTownId) {
+        this.restoreStolenParcelSafe('Sua encomenda perdida voltou em segurança para a bolsa!');
+      }
       m.group.visible = false;
       m.group.scale.setScalar(1);
       this.activeEncounter.slot.resolved = true;
@@ -5099,6 +5465,23 @@ export class VesperaEngine {
   }
 
   private updateGazeInteractables() {
+    if (this.thiefStolenTownId !== null && this.activeEncounter) {
+      const m = this.world.monsters[this.activeEncounter.monsterIdx];
+      if (m && m.sim.archetype === 'parcel_thief' && m.sim.state === 'fleeing') {
+        const dist = Math.hypot(m.sim.x - this.body.x, m.sim.z - this.body.z);
+        if (dist <= 4.3) {
+          this.activeInteractable = null;
+          this.activeShelfTarget = null;
+          this.activePrompt = {
+            label: 'Ladrão das Sombras',
+            hint: '[E] Recuperar Encomenda Roubada',
+            available: true,
+          };
+          return;
+        }
+      }
+    }
+
     // 1. Direct center-crosshair raycast against tagged interactable meshes (including per-slot shelf bottles)
     this.raycaster.setFromCamera(this._ndcCenter, this.camera);
     this.raycaster.far = 5.5;
@@ -5588,7 +5971,6 @@ export class VesperaEngine {
     } else {
       this.audio.playInteract();
     }
-    this.showToast(res.message);
     this.emitHud();
   }
 
@@ -5602,7 +5984,6 @@ export class VesperaEngine {
     }
     this.syncAllGardenVisuals();
     this.audio.playInteract();
-    this.showToast(res.message);
     this.emitHud();
   }
 
@@ -5629,11 +6010,6 @@ export class VesperaEngine {
     this.cabinLampOn = !this.cabinLampOn;
     this.world.cabinDecor.triggerLampPull();
     this.audio.playLampCordPull(this.cabinLampOn);
-    this.showToast(
-      this.cabinLampOn
-        ? 'Luminária central acesa.'
-        : 'Luminária central apagada — velas e lareira iluminam a cabana.'
-    );
     this.emitHud();
   }
 
@@ -5641,7 +6017,6 @@ export class VesperaEngine {
     const isOpen = this.world.cabinDecor.toggleWindowCurtain(windowId);
     if (isOpen === null) return;
     this.audio.playCurtainSlide(isOpen);
-    this.showToast(isOpen ? 'Cortina da janela aberta.' : 'Cortina da janela fechada.');
     this.emitHud();
   }
 
@@ -5652,7 +6027,6 @@ export class VesperaEngine {
       this.world.cabinDecor.getDoorOpenProgress()
     );
     this.audio.playCabinDoorToggle(isOpen);
-    this.showToast(isOpen ? 'Porta da cabana aberta.' : 'Porta da cabana fechada.');
     this.emitHud();
   }
 
@@ -5689,6 +6063,18 @@ export class VesperaEngine {
   }
 
   private handleInteract() {
+    if (this.thiefStolenTownId !== null && this.activeEncounter) {
+      const m = this.world.monsters[this.activeEncounter.monsterIdx];
+      if (m && m.sim.archetype === 'parcel_thief' && m.sim.state === 'fleeing') {
+        const dist = Math.hypot(m.sim.x - this.body.x, m.sim.z - this.body.z);
+        if (dist <= 4.3) {
+          this.completeThiefParcelRecovery(m);
+          this.notifyProgressChanged(false);
+          return;
+        }
+      }
+    }
+
     if (this.activeInteractable?.kind === 'delivery_box') {
       const order = this.deliveries.find((d) => d.id === this.activeInteractable!.id);
       if (order && !order.delivered) {
@@ -5745,7 +6131,7 @@ export class VesperaEngine {
         );
         return;
       }
-      this.dismountDragonfly('Pousou e desmontou da Libélula Gigante.');
+      this.dismountDragonfly();
       return;
     }
 
@@ -5777,7 +6163,6 @@ export class VesperaEngine {
         this.highlightedShelfSlot = null;
         this.world.syncPotionShelf(this.shelfSlots, null);
         this.audio.playInteract();
-        this.showToast(res.message);
         this.emitHud();
         return;
       }
@@ -5802,7 +6187,6 @@ export class VesperaEngine {
         this.highlightedShelfSlot = null;
         this.world.syncPotionShelf(this.shelfSlots, null);
         this.audio.playItemCollect('tool');
-        this.showToast(res.message);
         this.emitHud();
         return;
       }
@@ -5824,10 +6208,10 @@ export class VesperaEngine {
         this.persistRaincoatState();
         if (res.action === 'picked_up') {
           this.audio.playItemCollect('tool');
+          this.showToast(res.message);
         } else {
           this.audio.playRaincoatToggle(false);
         }
-        this.showToast(res.message);
         break;
       }
       case 'lamp_cord': {
@@ -5861,9 +6245,6 @@ export class VesperaEngine {
           this.body.staminaExhausted = true;
         }
         this.audio.playItemCollect('herb');
-        this.showToast(
-          `Colheu ${INGREDIENT_NAMES[wp.ingredientId]} silvestre (+1 ingrediente, +1 muda para plantar no quintal)!`
-        );
         break;
       }
       case 'plant_bed': {
@@ -5886,9 +6267,9 @@ export class VesperaEngine {
             });
             this.syncAllGardenVisuals();
             this.audio.playItemCollect('herb');
-            this.showToast(
-              added < 2 ? `${res.message} (+${added} couberam na bolsa)` : res.message
-            );
+            if (added < 2) {
+              this.showToast(`${res.message} (+${added} couberam na bolsa)`);
+            }
           }
         } else if (bed.stage === 'empty') {
           const totalSeeds =
@@ -5914,12 +6295,8 @@ export class VesperaEngine {
             this.emitHud();
           } else {
             this.audio.playHurt();
+            this.showToast(res.message);
           }
-          this.showToast(res.message);
-        } else {
-          this.showToast(
-            `${bed.ingredientId ? INGREDIENT_NAMES[bed.ingredientId] : 'Planta'} crescendo: falta(m) ${bed.nightsRemaining} dia(s).`
-          );
         }
         break;
       }
@@ -5958,14 +6335,6 @@ export class VesperaEngine {
           return true;
         });
         this.audio.playItemCollect('critter');
-        const extraStr = crit.bonusSeed
-          ? ' +1 muda silvestre para o quintal'
-          : crit.bonusLanternOil
-          ? ` +${crit.bonusLanternOil}% óleo no lampião`
-          : '';
-        this.showToast(
-          `${item.label}: coletou ${crit.dropLabel} (+${added}x ${INGREDIENT_NAMES[crit.ingredientId]}${extraStr})!`
-        );
         this.emitHud();
         break;
       }
@@ -5975,7 +6344,6 @@ export class VesperaEngine {
       }
       case 'empty_flask_basket': {
         if (this.isHoldingEmptyFlask()) {
-          this.showToast('Você já está segurando um Frasco Vazio. Leve ao Caldeirão!');
           break;
         }
         this.equipEmptyFlaskInHand();
@@ -6035,9 +6403,6 @@ export class VesperaEngine {
         const needsFlasks = this.oilFlasks < this.maxOilFlasks;
         if (!needsLanternOil && !needsFlasks) {
           this.audio.playTone(340, 0.06, 'sine', 0.045);
-          this.showToast(
-            `Lampião e frascos reserva já estão cheios (${this.cabinOilCharges}/${MAX_CABIN_OIL_CHARGES} cargas no barril).`
-          );
           break;
         }
         this.cabinOilCharges -= 1;
@@ -6049,9 +6414,6 @@ export class VesperaEngine {
           this.cabinOilCharges / MAX_CABIN_OIL_CHARGES
         );
         this.audio.playInteract();
-        this.showToast(
-          `Lampião e frascos (${this.oilFlasks}/${this.maxOilFlasks}) reabastecidos! Restam ${this.cabinOilCharges}/${MAX_CABIN_OIL_CHARGES} cargas no barril.`
-        );
         break;
       }
       case 'dragonfly': {
@@ -6068,11 +6430,6 @@ export class VesperaEngine {
           return true;
         });
         this.audio.playDragonflyTakeoff();
-        this.showToast(
-          this.upgrades.dragonflySpeedLevel > 0
-            ? 'Decolagem veloz na Libélula! Use WASD + Espaço para voar.'
-            : 'Você subiu na Libélula Gigante! Use WASD + Espaço para voar.'
-        );
         break;
       }
       case 'signpost': {
@@ -6192,6 +6549,11 @@ export class VesperaEngine {
       }
     }
 
+    const jumpscareProgress =
+      this.jumpscareTimer > 0
+        ? Math.min(1, Math.max(0, 1 - this.jumpscareTimer / this.jumpscareDuration))
+        : 0;
+
     this.onHudUpdate({
       mode: this.mode,
       outcome: this.outcome,
@@ -6298,6 +6660,15 @@ export class VesperaEngine {
       achievements: this.exportAchievementsState(),
       recentBadgeUnlock: this.recentBadgeUnlock ? { ...this.recentBadgeUnlock } : null,
       wakeCutscene: { ...this.wakeCutsceneHud },
+      jumpscare: {
+        active: this.jumpscareTimer > 0,
+        seq: this.jumpscareSeq,
+        progress: Number(jumpscareProgress.toFixed(3)),
+        phraseCount:
+          this.jumpscareTimer > 0
+            ? Math.min(28, 2 + Math.floor(jumpscareProgress * 26))
+            : 0,
+      },
     });
   }
 

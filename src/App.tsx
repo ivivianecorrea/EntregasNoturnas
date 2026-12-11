@@ -6,6 +6,7 @@ import { ErrorBoundary } from './components/ErrorBoundary';
 import { GameHud } from './components/GameHud';
 import { GameModals } from './components/GameModals';
 import { RetroOverlayModal } from './components/RetroOverlayModal';
+import { SoundSettingsModal } from './components/SoundSettingsModal';
 import { TitleScreen } from './components/TitleScreen';
 import { TitleSettingsModal } from './components/TitleSettingsModal';
 import { TouchControls } from './components/TouchControls';
@@ -147,6 +148,10 @@ const INITIAL_HUD: HudSnapshot = {
     headBobEnabled: true,
     ps1JitterEnabled: true,
     muted: false,
+    masterVolume: 1,
+    sfxVolume: 1,
+    ambienceVolume: 1,
+    voicesVolume: 1,
     difficulty: 'normal',
     inputModePreference: 'auto',
   },
@@ -156,6 +161,12 @@ const INITIAL_HUD: HudSnapshot = {
   achievements: createInitialAchievementState(),
   recentBadgeUnlock: null,
   wakeCutscene: createInactiveWakeCutsceneHud(),
+  jumpscare: {
+    active: false,
+    seq: 0,
+    progress: 0,
+    phraseCount: 0,
+  },
 };
 
 interface PendingCloudSave {
@@ -180,6 +191,7 @@ export default function App() {
   const [account, setAccount] = useState<AuthAccountSummary | null>(null);
   const [authModalOpen, setAuthModalOpen] = useState(false);
   const [titleSettingsOpen, setTitleSettingsOpen] = useState(false);
+  const [soundSettingsOpen, setSoundSettingsOpen] = useState(false);
   const [achievementsModalOpen, setAchievementsModalOpen] = useState(false);
   const [savedProgress, setSavedProgress] = useState<SerializableGameProgress | null>(null);
   const [asyncError, setAsyncError] = useState<Error | null>(null);
@@ -235,10 +247,16 @@ export default function App() {
   }, [hud.mode]);
 
   useEffect(() => {
+    if (hud.mode === 'gameover' || hud.mode === 'playing') {
+      setSoundSettingsOpen(false);
+    }
+  }, [hud.mode]);
+
+  useEffect(() => {
     engineRef.current?.setUiModalBlocked(
-      authModalOpen || achievementsModalOpen || titleSettingsOpen
+      authModalOpen || achievementsModalOpen || titleSettingsOpen || soundSettingsOpen
     );
-  }, [authModalOpen, achievementsModalOpen, titleSettingsOpen]);
+  }, [authModalOpen, achievementsModalOpen, titleSettingsOpen, soundSettingsOpen]);
 
   useEffect(() => {
     const mount = canvasMountRef.current;
@@ -573,6 +591,7 @@ export default function App() {
           <GameModals
             hud={hud}
             onOpenAchievements={handleOpenAchievements}
+            onOpenSoundSettings={() => setSoundSettingsOpen(true)}
             onResume={() => engineRef.current?.resumeGame()}
             onRestartDay={() => engineRef.current?.restartCurrentDay()}
             onNextDay={() => engineRef.current?.startNextDay()}
@@ -586,14 +605,42 @@ export default function App() {
 
         <TitleSettingsModal
           open={hud.mode === 'title' && titleSettingsOpen}
-          disabledEscape={achievementsModalOpen}
+          disabledEscape={achievementsModalOpen || soundSettingsOpen}
           inputModePreference={hud.settings.inputModePreference}
           activeControlMode={hud.activeControlMode}
+          muted={hud.settings.muted}
+          masterVolume={hud.settings.masterVolume}
           unlockedAchievementCount={hud.achievements.unlockedIds.length}
           totalAchievementCount={BADGE_DEFINITIONS.length}
           onChangeInputMode={(pref) => engineRef.current?.setInputModePreference(pref)}
+          onOpenSoundSettings={() => setSoundSettingsOpen(true)}
           onOpenAchievements={handleOpenAchievements}
           onClose={() => setTitleSettingsOpen(false)}
+        />
+
+        <SoundSettingsModal
+          open={soundSettingsOpen}
+          muted={hud.settings.muted}
+          volumes={{
+            masterVolume: hud.settings.masterVolume,
+            sfxVolume: hud.settings.sfxVolume,
+            ambienceVolume: hud.settings.ambienceVolume,
+            voicesVolume: hud.settings.voicesVolume,
+          }}
+          onToggleMute={() => engineRef.current?.toggleMute()}
+          onChangeVolume={(key, val) => {
+            const cat =
+              key === 'masterVolume'
+                ? 'master'
+                : key === 'sfxVolume'
+                ? 'sfx'
+                : key === 'ambienceVolume'
+                ? 'ambience'
+                : 'voices';
+            engineRef.current?.setVolumeSettings({ [key]: val }, cat);
+          }}
+          onReset={() => engineRef.current?.resetVolumeSettings()}
+          onClose={() => setSoundSettingsOpen(false)}
         />
 
         <AchievementsModal
