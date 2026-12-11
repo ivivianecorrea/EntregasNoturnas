@@ -121,6 +121,8 @@ export interface DeliveryOrder {
   townId: TownId;
   townName: string;
   recipient: string;
+  houseId?: string;
+  houseLabel?: string;
   potionId: PotionId;
   potionName: string;
   recipeLabel: string;
@@ -128,6 +130,19 @@ export interface DeliveryOrder {
   x: number;
   z: number;
   delivered: boolean;
+}
+
+export interface CarriedParcel {
+  orderId: string;
+  townId: TownId;
+  townName: string;
+  recipient: string;
+  houseId?: string;
+  houseLabel?: string;
+  potionId: PotionId;
+  potionName: string;
+  reinforced: boolean;
+  slot: 'hand' | 'rack';
 }
 
 export interface PlayerUpgrades {
@@ -141,6 +156,7 @@ export interface PlayerUpgrades {
   cauldronLevel: number; // Caldeirão de Cobre: 0..3 (-tempo de preparo e chance de frasco extra)
   cameraLensLevel: number; // Lente Teleobjetiva Polaroid: 0..3 (expande zoom máximo até 5.5x)
   cameraWideAngleLevel: number; // Lente Grande-Angular Polaroid: 0..3 (expande zoom mínimo até 0.7x)
+  dragonflyDualCargo: boolean; // Traseira de Madeira na Libélula: carrega até 2 encomendas ao mesmo tempo
 }
 
 export interface SpecialConsumables {
@@ -364,6 +380,9 @@ export interface HudSnapshot {
   playerX: number;
   playerZ: number;
   playerYaw: number;
+  dragonflyX: number;
+  dragonflyZ: number;
+  dragonflyYaw: number;
   altitude: number;
   completedDeliveriesCount: number;
   currentDeliveryNumber: number;
@@ -371,6 +390,9 @@ export interface HudSnapshot {
   tutorialReturnedToCabin: boolean;
   tutorialRewardGranted: boolean;
   activeContractOrderId: string | null;
+  activeContractOrderIds: string[];
+  carriedParcels: CarriedParcel[];
+  activeHandParcelOrderId: string | null;
   deliveries: DeliveryOrder[];
   faunaMarkers: FaunaMapMarker[];
   activePrompt: { label: string; hint: string; available: boolean } | null;

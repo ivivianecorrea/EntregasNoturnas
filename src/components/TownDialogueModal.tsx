@@ -26,11 +26,17 @@ export const TownDialogueModal: React.FC<TownDialogueModalProps> = ({
 
   if (dlg.kind === 'shop') {
     const shop = SHOP_CATALOG[dlg.shopId];
-    const townOrder = hud.deliveries.find(
-      (d) => !d.delivered && d.townId === shop.townId
-    );
+    const townParcels = (hud.carriedParcels ?? []).filter((p) => p.townId === shop.townId);
+    const preferredParcel =
+      townParcels.find((p) => p.slot === 'hand') ?? townParcels[0] ?? null;
+    const townOrder = preferredParcel
+      ? hud.deliveries.find((d) => !d.delivered && d.id === preferredParcel.orderId) ?? null
+      : hud.deliveries.find((d) => !d.delivered && d.townId === shop.townId) ?? null;
     const hasPackedBoxForTown = Boolean(
-      townOrder && hud.packedBoxes[shop.townId] > 0
+      townOrder &&
+        (preferredParcel !== null ||
+          (!(hud.carriedParcels && hud.carriedParcels.length > 0) &&
+            hud.packedBoxes[shop.townId] > 0))
     );
     const deliveryReward = townOrder
       ? computeDeliveryReward(townOrder, hud.upgrades)
@@ -83,10 +89,12 @@ export const TownDialogueModal: React.FC<TownDialogueModalProps> = ({
                 <div className="min-w-0">
                   <div className="text-lg font-bold text-white">
                     {getPackedBoxLabel(townOrder.townName)}
+                    {preferredParcel?.slot === 'rack' ? ' (Traseira da Libélula)' : ''}
                   </div>
                   <div className="text-sm font-bold text-white">
                     Contrato #{townOrder.orderNumber} · {townOrder.potionName} (+
                     {deliveryReward.coins} moedas de casca)
+                    {townOrder.houseLabel ? ` · ${townOrder.houseLabel}` : ''}
                   </div>
                   {!isNight && (
                     <div className="mt-1 text-xs font-bold text-[#ffd966]">
@@ -236,9 +244,17 @@ export const TownDialogueModal: React.FC<TownDialogueModalProps> = ({
 
   // Diálogo direto com o destinatário da encomenda na cidade
   const order = hud.deliveries.find((d) => d.id === dlg.orderId);
+  const matchingParcel = order
+    ? (hud.carriedParcels ?? []).find((p) => p.orderId === order.id) ?? null
+    : null;
   const looseCount = order ? hud.craftedPotions[order.potionId] : 0;
-  const packedCount = order ? hud.packedBoxes[order.townId] : 0;
-  const canDeliver = Boolean(order && !order.delivered && packedCount > 0 && isNight);
+  const hasMatchingParcel = Boolean(
+    order &&
+      (matchingParcel !== null ||
+        (!(hud.carriedParcels && hud.carriedParcels.length > 0) &&
+          hud.packedBoxes[order.townId] > 0))
+  );
+  const canDeliver = Boolean(order && !order.delivered && hasMatchingParcel && isNight);
   const packedLabel = order ? getPackedBoxLabel(order.townName) : 'Caixa Embalada';
 
   return (
@@ -252,7 +268,8 @@ export const TownDialogueModal: React.FC<TownDialogueModalProps> = ({
         <div className="ps1-wood-divider flex items-start justify-between gap-4 border-b-2 pb-3">
           <div>
             <div className="text-base font-bold text-white">
-              {dlg.townName} · Entrega #{order?.orderNumber ?? ''}
+              {dlg.townName}
+              {order?.houseLabel ? ` · ${order.houseLabel}` : ''} · Entrega #{order?.orderNumber ?? ''}
             </div>
             <h2 id="recipient-dialogue-title" className="mt-0.5 text-2xl font-bold text-white">
               {dlg.recipientName}
@@ -287,8 +304,8 @@ export const TownDialogueModal: React.FC<TownDialogueModalProps> = ({
               <div className="mt-1 text-sm">
                 {!isNight
                   ? 'Entregas bloqueadas durante o dia — este pedido aguarda o anoitecer para ser concluído.'
-                  : packedCount > 0
-                  ? `Lacrada na mochila (${packedCount}x) — entregue abaixo.`
+                  : hasMatchingParcel
+                  ? `Lacrada e pronta (${matchingParcel?.slot === 'rack' ? 'na Traseira da Libélula' : 'em Mãos'}) — entregue abaixo.`
                   : looseCount > 0
                   ? `Poção solta na bolsa (${looseCount}x) — embale e lacre na cabana antes de entregar.`
                   : 'Misture a poção no Caldeirão e lacre a caixa na Bancada.'}
@@ -312,7 +329,7 @@ export const TownDialogueModal: React.FC<TownDialogueModalProps> = ({
           >
             {!isNight
               ? 'Entregas apenas à noite'
-              : packedCount > 0
+              : hasMatchingParcel
               ? '[ENTREGAR ENCOMENDA]'
               : 'Exige Caixa Embalada'}
           </button>

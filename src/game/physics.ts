@@ -4,10 +4,11 @@ import {
   bridgeDeckHeightAt,
   bridgeRavineOffsetAt,
 } from './routes';
+import { addTownStaticColliders } from './townLayout';
 import type { AabbCollider, DeliveryOrder } from './types';
 
 export { TOWN_A, TOWN_B, TOWN_C };
-export const WORLD_RADIUS = 560;
+export const WORLD_RADIUS = 640;
 export const PLAYER_RADIUS = 0.45;
 export const PLAYER_COLLISION_HEIGHT = 1.72;
 export const PLAYER_EYE_HEIGHT = 1.68;
@@ -92,9 +93,9 @@ export function groundHeightAt(x: number, z: number): number {
   // Smooth clearing plateaus around key landmarks & narrow bridge approaches
   const cabinFlat = smoothstep(8.5, 17.0, dCabin);
   const pierFlat = smoothstep(5.0, 12.0, dPier);
-  const townAFlat = smoothstep(16.0, 26.0, dTownA);
-  const townBFlat = smoothstep(16.0, 26.0, dTownB);
-  const townCFlat = smoothstep(16.0, 26.0, dTownC);
+  const townAFlat = smoothstep(35.0, 48.0, dTownA);
+  const townBFlat = smoothstep(35.0, 48.0, dTownB);
+  const townCFlat = smoothstep(35.0, 48.0, dTownC);
   const bridgeFlat = bridgeApproachFlatnessAt(x, z);
   const flatness = cabinFlat * pierFlat * townAFlat * townBFlat * townCFlat * bridgeFlat;
 
@@ -121,28 +122,7 @@ function smoothstep(edge0: number, edge1: number, x: number): number {
   return t * t * (3 - 2 * t);
 }
 
-function addModularTownBlockColliders(
-  out: AabbCollider[],
-  cx: number,
-  cz: number
-) {
-  // 4 city blocks arranged around +/-5.2m..10.6m leaving 6.4m wide intersecting streets & central plaza
-  const blocks: Array<[number, number, number, number]> = [
-    [-10.6, -4.4, -10.6, -4.4], // NW block
-    [4.4, 10.6, -10.6, -4.4], // NE block
-    [-10.6, -4.4, 4.4, 10.6], // SW block (Shop 1 booth fronts at x~-4.2, z~4.5)
-    [4.4, 10.6, 4.4, 10.6], // SE block (Shop 2 booth fronts at x~4.2, z~4.5)
-  ];
-  for (const [minX, maxX, minZ, maxZ] of blocks) {
-    out.push({
-      minX: cx + minX,
-      maxX: cx + maxX,
-      minZ: cz + minZ,
-      maxZ: cz + maxZ,
-      maxY: 5.5,
-    });
-  }
-}
+// Town static colliders are generated from townLayout.ts so interiors, doorways, and blocks match 3D meshes 1:1.
 
 export const CABIN_DOOR_HINGE_X = -0.75;
 export const CABIN_DOOR_HINGE_Z = 3.45;
@@ -200,9 +180,9 @@ export function createStaticColliders(): AabbCollider[] {
     { minX: 1.54, maxX: 2.04, minZ: 2.76, maxZ: 3.5, maxY: 1.85 },
   ];
 
-  addModularTownBlockColliders(colliders, TOWN_A.x, TOWN_A.z);
-  addModularTownBlockColliders(colliders, TOWN_B.x, TOWN_B.z);
-  addModularTownBlockColliders(colliders, TOWN_C.x, TOWN_C.z);
+  addTownStaticColliders(colliders, 'mushroom_skylight');
+  addTownStaticColliders(colliders, 'mirror_bridge');
+  addTownStaticColliders(colliders, 'willow_root');
 
   return colliders;
 }

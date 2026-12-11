@@ -152,6 +152,9 @@ const INITIAL_HUD: HudSnapshot = {
   playerX: 0,
   playerZ: 0,
   playerYaw: Math.PI,
+  dragonflyX: 0,
+  dragonflyZ: 14,
+  dragonflyYaw: 0,
   altitude: 0,
   completedDeliveriesCount: 0,
   currentDeliveryNumber: 1,
@@ -159,6 +162,9 @@ const INITIAL_HUD: HudSnapshot = {
   tutorialReturnedToCabin: false,
   tutorialRewardGranted: false,
   activeContractOrderId: null,
+  activeContractOrderIds: [],
+  carriedParcels: [],
+  activeHandParcelOrderId: null,
   deliveries: createOrdersForDay(1, 1),
   faunaMarkers: [],
   activePrompt: null,
@@ -612,7 +618,7 @@ export default function App() {
             hud={hud}
             onClose={() => engineRef.current?.closeStationModal()}
             onSelectOrder={(orderId) => engineRef.current?.selectActiveOrder(orderId)}
-            onAbandonOrder={() => engineRef.current?.abandonActiveOrder()}
+            onAbandonOrder={(orderId) => engineRef.current?.abandonActiveOrder(orderId)}
             onPlantSeed={(seedId) => engineRef.current?.plantSeedInActiveBed(seedId)}
           />
         )}

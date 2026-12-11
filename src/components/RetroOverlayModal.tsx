@@ -162,16 +162,20 @@ export const RetroOverlayModal: React.FC<RetroOverlayModalProps> = ({
     (a, b) => a + b,
     0
   );
-  const activeOrder = hud.activeContractOrderId
-    ? hud.deliveries.find((d) => d.id === hud.activeContractOrderId && !d.delivered) ?? null
-    : null;
+  const activeIds =
+    hud.activeContractOrderIds && hud.activeContractOrderIds.length > 0
+      ? hud.activeContractOrderIds
+      : hud.activeContractOrderId
+      ? [hud.activeContractOrderId]
+      : [];
+  const activeOrders = activeIds
+    .map((id) => hud.deliveries.find((d) => d.id === id && !d.delivered) ?? null)
+    .filter((d): d is NonNullable<typeof d> => d !== null);
+  const maxContracts = hud.upgrades.dragonflyDualCargo ? 2 : 1;
   const openOrders = hud.deliveries.filter((d) => !d.delivered);
   const completedOrders = hud.deliveries.filter((d) => d.delivered);
 
   const isNight = isNightPeriod(hud.hourFloat);
-  const reward = activeOrder ? computeDeliveryReward(activeOrder, hud.upgrades) : null;
-  const activeLoose = activeOrder ? hud.craftedPotions[activeOrder.potionId] : 0;
-  const activePacked = activeOrder ? hud.packedBoxes[activeOrder.townId] : 0;
   const isClosing = scrollAnim.phase === 'closing';
 
   // 1. LISTA DE ENTREGAS — Pergaminho vertical em pixel art com animação de desenrolar/enrolar
@@ -214,41 +218,76 @@ export const RetroOverlayModal: React.FC<RetroOverlayModalProps> = ({
               Carta de Entregas
             </h2>
             <p className="font-map-hand mt-1 text-base text-[#1f1208]">
-              Dia {hud.day} · Poções soltas na bolsa: {totalLoosePotions}
+              Dia {hud.day} · Contratos: {activeOrders.length}/{maxContracts} · Poções na bolsa:{' '}
+              {totalLoosePotions}
             </p>
           </div>
 
-          {/* Parte superior útil do pergaminho: apenas o pedido ativo atual ou vazio */}
-          {activeOrder && reward ? (
-            <div className="font-map-hand mt-3.5 border border-[#5c3a1d]/60 bg-[#f6ead0]/45 p-5 text-center text-[#1f1208]">
-              <div className="font-map-title text-sm font-bold uppercase tracking-wider text-[#1f1208]">
-                Contrato Ativo · Nº {activeOrder.orderNumber} · {reward.coins} moedas
-              </div>
+          {/* Parte superior útil do pergaminho: pedidos ativos (até 2 com Traseira da Libélula) */}
+          {activeOrders.length > 0 ? (
+            <div className="mt-3.5 space-y-3">
+              {activeOrders.map((ord) => {
+                const ordReward = computeDeliveryReward(ord, hud.upgrades);
+                const ordLoose = hud.craftedPotions[ord.potionId];
+                const ordParcel =
+                  hud.carriedParcels?.find((p) => p.orderId === ord.id) ?? null;
+                const legacyPacked =
+                  !(hud.carriedParcels && hud.carriedParcels.length > 0)
+                    ? hud.packedBoxes[ord.townId]
+                    : 0;
+                return (
+                  <div
+                    key={ord.id}
+                    className="font-map-hand border border-[#5c3a1d]/60 bg-[#f6ead0]/45 p-4 text-center text-[#1f1208]"
+                  >
+                    <div className="font-map-title text-sm font-bold uppercase tracking-wider text-[#1f1208]">
+                      Contrato Ativo · Nº {ord.orderNumber} · {ordReward.coins} moedas
+                    </div>
 
-              <h3 className="font-map-title mt-2 text-2xl font-bold text-[#1f1208]">
-                Destino: {activeOrder.townName}
-              </h3>
+                    <h3 className="font-map-title mt-1.5 text-xl font-bold text-[#1f1208] sm:text-2xl">
+                      Destino: {ord.townName}
+                    </h3>
+                    {ord.houseLabel && (
+                      <div className="mt-0.5 text-base font-bold text-[#4a2b14]">
+                        Local: {ord.houseLabel}
+                      </div>
+                    )}
 
-              <div className="mt-3 space-y-1.5 text-lg leading-relaxed text-[#1f1208]">
-                <div>
-                  <span className="font-bold">Destinatário:</span> {activeOrder.recipient}
+                    <div className="mt-2 space-y-1 text-base leading-relaxed text-[#1f1208] sm:text-lg">
+                      <div>
+                        <span className="font-bold">Destinatário:</span> {ord.recipient}
+                      </div>
+                      <div>
+                        <span className="font-bold">Poção Pedida:</span> {ord.potionName}{' '}
+                        <span className="italic">({ord.recipeLabel})</span>
+                      </div>
+                      <div className="text-sm italic">({ord.tag})</div>
+                    </div>
+
+                    <div className="mt-3 border-t border-[#5c3a1d]/40 pt-2.5 text-sm font-bold text-[#1f1208] sm:text-base">
+                      {!isNight
+                        ? 'Aguardando o anoitecer para concluir a entrega nas cidades.'
+                        : ordParcel
+                        ? `Encomenda lacrada (${
+                            ordParcel.slot === 'rack'
+                              ? 'na Traseira da Libélula · [5] Trocar'
+                              : 'Em Mãos'
+                          })`
+                        : legacyPacked > 0
+                        ? `Encomenda lacrada: ${getPackedBoxLabel(ord.townName)} (${legacyPacked}x)`
+                        : ordLoose > 0
+                        ? `Poção preparada (${ordLoose}x) — embale na Bancada da cabana`
+                        : 'Prepare os ingredientes no Caldeirão da cabana'}
+                    </div>
+                  </div>
+                );
+              })}
+              {activeOrders.length < maxContracts && isNight && openOrders.length > activeOrders.length && (
+                <div className="font-map-hand border border-dashed border-[#5c3a1d]/55 bg-[#f6ead0]/30 px-3 py-2 text-sm font-bold text-[#4a2b14]">
+                  Espaço livre na Traseira da Libélula ({activeOrders.length}/{maxContracts}): aceite
+                  mais 1 pedido no Mural da cabana!
                 </div>
-                <div>
-                  <span className="font-bold">Poção Pedida:</span> {activeOrder.potionName}{' '}
-                  <span className="italic">({activeOrder.recipeLabel})</span>
-                </div>
-                <div className="text-base italic">({activeOrder.tag})</div>
-              </div>
-
-              <div className="mt-4 border-t border-[#5c3a1d]/40 pt-3 text-base font-bold text-[#1f1208]">
-                {!isNight
-                  ? 'Aguardando o anoitecer para concluir a entrega nas cidades.'
-                  : activePacked > 0
-                  ? `Encomenda lacrada: ${getPackedBoxLabel(activeOrder.townName)} (${activePacked}x)`
-                  : activeLoose > 0
-                  ? `Poção preparada (${activeLoose}x) — embale na Bancada da cabana`
-                  : 'Prepare os ingredientes no Caldeirão da cabana'}
-              </div>
+              )}
             </div>
           ) : (
             <div className="font-map-hand mt-3.5 border border-[#5c3a1d]/50 bg-[#f6ead0]/35 p-6 text-center text-[#1f1208]">
@@ -260,7 +299,7 @@ export const RetroOverlayModal: React.FC<RetroOverlayModalProps> = ({
                   ? 'Nenhum pedido disponível durante o dia. Volte ao anoitecer.'
                   : openOrders.length > 0
                   ? 'Consulte o Mural de Pedidos na cabana para aceitar um contrato.'
-                  : 'Todas as entregas deste dia foram carimbadas. Descanse na cabana.'}
+                  : 'Novos pedidos serão afixados no mural ao concluir suas entregas.'}
               </p>
             </div>
           )}
@@ -300,7 +339,7 @@ export const RetroOverlayModal: React.FC<RetroOverlayModalProps> = ({
                 </span>
               ))}
             </div>
-            {totalPackedBoxes > 0 && (
+            {(totalPackedBoxes > 0 || (hud.carriedParcels?.length ?? 0) > 0) && (
               <button
                 type="button"
                 onClick={() => {
@@ -309,7 +348,11 @@ export const RetroOverlayModal: React.FC<RetroOverlayModalProps> = ({
                 }}
                 className="font-map-title cursor-pointer border-2 border-[#1f1208] bg-[#d8b878] px-4 py-2 text-sm font-bold text-[#1f1208] hover:bg-[#caa25b]"
               >
-                {hud.isCarryingBox
+                {(hud.carriedParcels?.length ?? 0) >= 2
+                  ? isTouch
+                    ? 'Trocar Encomenda (Mãos ↔ Traseira)'
+                    : '[5] Trocar Encomenda (Mãos ↔ Traseira)'
+                  : hud.isCarryingBox
                   ? isTouch
                     ? 'Guardar Caixa'
                     : '[5] Guardar Caixa'

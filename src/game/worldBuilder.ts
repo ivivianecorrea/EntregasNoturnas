@@ -41,7 +41,6 @@ import { getOrderBoardVisibleSlots, getRecipePosterEntries } from './alchemy';
 import { createPotionModelKit } from './potionModels';
 import { GARDEN_DRY_GROWTH_DAYS, GARDEN_WATERED_GROWTH_DAYS } from './garden';
 import {
-  distanceToAnyRoad,
   MIRROR_PUDDLES,
   NARROW_BRIDGES,
   ROUTE_CROSSROADS,
@@ -58,10 +57,10 @@ export type { TownPhotoLandmark, TownResidentVisual } from './townBuilder';
 import {
   buildForestFauna,
   FAUNA_HABITAT_ZONES,
-  getWaterProximity,
   type ForestCritterRig,
   type ForestObstacleCircle,
 } from './faunaBuilder';
+import { generateFullMapForestLayout } from './forestLayout';
 import {
   CAMPFIRE_COUNT,
   FOREST_CAMPFIRE_SPOTS,
@@ -139,8 +138,11 @@ export interface WorldRefs {
   dragonflyWings: THREE.Mesh[];
   dragonflyRestPos: THREE.Vector3;
   dragonflyParcelGroup: THREE.Group;
+  dragonflyRearRackGroup: THREE.Group;
+  dragonflyRearParcelGroup: THREE.Group;
   dragonflyOilBarrelGroup: THREE.Group;
   updateDragonflyParcelTexture: (townName: string, potionName: string, reinforced?: boolean) => void;
+  updateDragonflyRearParcelTexture: (townName: string, potionName: string, reinforced?: boolean) => void;
   dragonflyReinAnchorL: THREE.Object3D;
   dragonflyReinAnchorR: THREE.Object3D;
   dragonflyReinsGroup: THREE.Group;
@@ -178,7 +180,7 @@ export interface WorldRefs {
   ) => number | null;
   syncOrderBoard: (
     deliveries: ReadonlyArray<DeliveryOrder>,
-    activeContractOrderId: string | null,
+    activeContractOrderId: string | ReadonlyArray<string> | null,
     isNight: boolean,
     highlightedSlot?: number | null
   ) => void;
@@ -742,10 +744,15 @@ export function buildWorld(mats: Ps1MaterialSet): WorldRefs {
 
   const syncOrderBoard = (
     deliveries: ReadonlyArray<DeliveryOrder>,
-    activeContractOrderId: string | null,
+    activeContractOrderIds: string | ReadonlyArray<string> | null,
     isNight: boolean,
     highlightedSlot: number | null = null
   ) => {
+    const activeIds = Array.isArray(activeContractOrderIds)
+      ? activeContractOrderIds
+      : activeContractOrderIds
+      ? [activeContractOrderIds]
+      : [];
     const slots = getOrderBoardVisibleSlots(deliveries, isNight);
     for (let i = 0; i < orderBoardSlips.length; i++) {
       const slip = orderBoardSlips[i];
@@ -758,7 +765,7 @@ export function buildWorld(mats: Ps1MaterialSet): WorldRefs {
         continue;
       }
 
-      const isActive = order.id === activeContractOrderId;
+      const isActive = activeIds.includes(order.id);
       const isHovered = highlightedSlot === i;
       const cfg = slipLayout[i];
       slip.anchor.position.set(
@@ -2045,6 +2052,126 @@ export function buildWorld(mats: Ps1MaterialSet): WorldRefs {
   dragonflyParcelGroup.add(dfCrateBody, dfStrawRim, dfTwineA, dfTwineB, dfLabelTop, dfWaxSeal);
   dragonflyGroup.add(dragonflyParcelGroup);
 
+  // Rear wooden cargo rack upgrade ("Traseira de Madeira" — holds a 2nd Caixa Embalada)
+  const dragonflyRearRackGroup = new THREE.Group();
+  dragonflyRearRackGroup.position.set(0, 0.28, -1.06);
+  dragonflyRearRackGroup.visible = false;
+
+  const dfRackWoodMat = mats.makeMat({ color: 0x8d5a2e, map: mats.cabinWallMat.map });
+  const dfRackTrimMat = mats.makeMat({ color: 0x563218, map: mats.barkMat.map });
+  // Support crossbars anchoring the wooden rack onto the saddle & dragonfly tail segments
+  const rackStrutL = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(0.08, 0.08, 0.68)), dfRackTrimMat);
+  rackStrutL.position.set(-0.24, -0.05, 0.14);
+  const rackStrutR = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(0.08, 0.08, 0.68)), dfRackTrimMat);
+  rackStrutR.position.set(0.24, -0.05, 0.14);
+  dragonflyRearRackGroup.add(rackStrutL, rackStrutR);
+
+  // Slatted plank deck
+  for (let pIdx = -1; pIdx <= 1; pIdx++) {
+    const plank = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(0.56, 0.05, 0.17)), dfRackWoodMat);
+    plank.position.set(0, 0.02, pIdx * 0.21);
+    dragonflyRearRackGroup.add(plank);
+  }
+  // Corner posts + wooden crate rails
+  for (const sx of [-0.27, 0.27]) {
+    for (const sz of [-0.29, 0.29]) {
+      const post = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(0.06, 0.26, 0.06)), dfRackTrimMat);
+      post.position.set(sx, 0.15, sz);
+      dragonflyRearRackGroup.add(post);
+    }
+    const sideRail = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(0.045, 0.06, 0.62)), dfRackWoodMat);
+    sideRail.position.set(sx, 0.22, 0);
+    dragonflyRearRackGroup.add(sideRail);
+    const sideLashing = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(0.055, 0.16, 0.055)), ropeMat);
+    sideLashing.position.set(sx, 0.02, 0.25);
+    dragonflyRearRackGroup.add(sideLashing);
+  }
+  const backRail = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(0.58, 0.06, 0.045)), dfRackWoodMat);
+  backRail.position.set(0, 0.22, -0.29);
+  const frontRail = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(0.58, 0.05, 0.045)), dfRackWoodMat);
+  frontRail.position.set(0, 0.16, 0.29);
+  const brassLatchL = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(0.05, 0.06, 0.05)), mats.brassMat);
+  brassLatchL.position.set(-0.27, 0.25, -0.29);
+  const brassLatchR = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(0.05, 0.06, 0.05)), mats.brassMat);
+  brassLatchR.position.set(0.27, 0.25, -0.29);
+  dragonflyRearRackGroup.add(backRail, frontRail, brassLatchL, brassLatchR);
+
+  // Rear cargo slot parcel resting inside the wooden rack
+  const dragonflyRearParcelGroup = new THREE.Group();
+  dragonflyRearParcelGroup.position.set(0, 0.16, 0);
+  dragonflyRearParcelGroup.visible = false;
+
+  const dfRearParcelCanvas = document.createElement('canvas');
+  dfRearParcelCanvas.width = 96;
+  dfRearParcelCanvas.height = 64;
+  const dfRearParcelCtx = dfRearParcelCanvas.getContext('2d')!;
+  const dfRearParcelLabelTex = new THREE.CanvasTexture(dfRearParcelCanvas);
+  dfRearParcelLabelTex.minFilter = THREE.NearestFilter;
+  dfRearParcelLabelTex.magFilter = THREE.NearestFilter;
+  dfRearParcelLabelTex.generateMipmaps = false;
+  dfRearParcelLabelTex.colorSpace = THREE.SRGBColorSpace;
+  textures.push(dfRearParcelLabelTex);
+
+  const updateDragonflyRearParcelTexture = (
+    townName: string,
+    potionName: string,
+    reinforced = false
+  ) => {
+    dfRearParcelCtx.fillStyle = reinforced ? '#d8e3eb' : '#eddab6';
+    dfRearParcelCtx.fillRect(0, 0, 96, 64);
+    dfRearParcelCtx.strokeStyle = reinforced ? '#2a587a' : '#7a3525';
+    dfRearParcelCtx.lineWidth = 3;
+    dfRearParcelCtx.strokeRect(2, 2, 92, 60);
+    dfRearParcelCtx.fillStyle = reinforced ? '#1c405c' : '#631d14';
+    dfRearParcelCtx.font = 'bold 9px monospace';
+    dfRearParcelCtx.fillText(reinforced ? 'CAIXA REFORC.' : 'TRASEIRA #2', 7, 15);
+    dfRearParcelCtx.fillStyle = '#24180f';
+    dfRearParcelCtx.font = 'bold 8px monospace';
+    dfRearParcelCtx.fillText(townName.slice(0, 14), 7, 32);
+    dfRearParcelCtx.fillStyle = '#385c3d';
+    dfRearParcelCtx.fillText(potionName.slice(0, 14), 7, 48);
+    dfRearParcelLabelTex.needsUpdate = true;
+  };
+  updateDragonflyRearParcelTexture('MIRANTE', 'ELIXIR', false);
+
+  const dfRearCrateBody = new THREE.Mesh(
+    trackGeo(new THREE.BoxGeometry(0.4, 0.24, 0.42)),
+    mats.makeMat({ color: 0xc9965d, map: mats.cabinWallMat.map })
+  );
+  const dfRearStrawRim = new THREE.Mesh(
+    trackGeo(new THREE.BoxGeometry(0.415, 0.034, 0.435)),
+    mats.makeMat({ color: 0xe3c26b })
+  );
+  dfRearStrawRim.position.y = 0.06;
+  const dfRearTwineA = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(0.42, 0.25, 0.045)), mats.barkMat);
+  const dfRearTwineB = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(0.045, 0.25, 0.44)), mats.barkMat);
+  const dfRearLabelMat = mats.makeMat(
+    {
+      map: dfRearParcelLabelTex,
+      emissive: 0x614e35,
+      emissiveMap: dfRearParcelLabelTex,
+      emissiveIntensity: 0.55,
+    },
+    { affineScale: 0.35 }
+  );
+  const dfRearLabelTop = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(0.28, 0.015, 0.2)), dfRearLabelMat);
+  dfRearLabelTop.position.set(0, 0.125, 0.01);
+  const dfRearWaxSeal = new THREE.Mesh(
+    trackGeo(new THREE.CylinderGeometry(0.046, 0.05, 0.02, 6)),
+    mats.makeMat({ color: 0xc92c3e, emissive: 0x7a1220, emissiveIntensity: 0.55 })
+  );
+  dfRearWaxSeal.position.set(0.09, 0.13, -0.09);
+  dragonflyRearParcelGroup.add(
+    dfRearCrateBody,
+    dfRearStrawRim,
+    dfRearTwineA,
+    dfRearTwineB,
+    dfRearLabelTop,
+    dfRearWaxSeal
+  );
+  dragonflyRearRackGroup.add(dragonflyRearParcelGroup);
+  dragonflyGroup.add(dragonflyRearRackGroup);
+
   // Side-saddle purchased Barril de Óleo cargo (shown while transporting town barrel back to cabin)
   const dragonflyOilBarrelGroup = new THREE.Group();
   dragonflyOilBarrelGroup.position.set(0.46, 0.22, -0.68);
@@ -2127,86 +2254,12 @@ export function buildWorld(mats: Ps1MaterialSet): WorldRefs {
   });
 
   // 7. Instanced Pine Forest + Tall Twisted Low-Poly PS1 Trunks + Outer Cliffs + Fireflies
-  const treeCoords: Array<{ x: number; z: number; s: number }> = [];
-  const twistedCoords: Array<{ x: number; z: number; s: number; rot: number }> = [];
   let seed = 42;
   const rand = () => {
     seed = (seed * 1664525 + 1013904223) >>> 0;
     return seed / 4294967296;
   };
-
-  const isClearOfLandmarks = (tx: number, tz: number, roadMin = 5.8): boolean => {
-    if (Math.hypot(tx - CABIN_CENTER.x, tz - CABIN_CENTER.z) < 12.5) return false;
-    if (Math.hypot(tx - PIER_CENTER.x, tz - PIER_CENTER.z) < 11.5) return false;
-    if (Math.hypot(tx - TOWN_A.x, tz - TOWN_A.z) < 20) return false;
-    if (Math.hypot(tx - TOWN_B.x, tz - TOWN_B.z) < 20) return false;
-    if (Math.hypot(tx - TOWN_C.x, tz - TOWN_C.z) < 20) return false;
-    if (distanceToAnyRoad(tx, tz) < roadMin) return false;
-    for (const b of NARROW_BRIDGES) {
-      if (Math.hypot(tx - b.x, tz - b.z) < 15.0) return false;
-    }
-    for (const spot of FOREST_CAMPFIRE_SPOTS) {
-      if (Math.hypot(tx - spot.x, tz - spot.z) < 4.2) return false;
-    }
-    return true;
-  };
-
-  // Generate dense forest corridors along all 3 winding routes while keeping roads & bridges wide open
-  for (const townId of ['mushroom_skylight', 'mirror_bridge', 'willow_root'] as TownId[]) {
-    for (let s = 0; s < 320; s++) {
-      const t = (s + rand() * 0.8) / 320;
-      const pt = sampleRoutePoint(townId, t);
-      const side = rand() > 0.5 ? 1 : -1;
-      const perpDist = 6.0 + rand() * 34;
-      const tx = pt.x + -pt.tz * side * perpDist + (rand() - 0.5) * 6;
-      const tz = pt.z + pt.tx * side * perpDist + (rand() - 0.5) * 6;
-      if (!isClearOfLandmarks(tx, tz, 5.8)) continue;
-      if (rand() < 0.34) {
-        twistedCoords.push({ x: tx, z: tz, s: 0.9 + rand() * 0.55, rot: rand() * Math.PI * 2 });
-      } else {
-        treeCoords.push({ x: tx, z: tz, s: 0.9 + rand() * 0.65 });
-      }
-    }
-  }
-
-  // Cabin clearing & Central Crossroads ring of pines and twisted trunks
-  for (let i = 0; i < 160; i++) {
-    const angle = rand() * Math.PI * 2;
-    const dist = 15 + rand() * 48;
-    const tx = Math.cos(angle) * dist;
-    const tz = Math.sin(angle) * dist + 14;
-    if (!isClearOfLandmarks(tx, tz, 5.8)) continue;
-    if (rand() < 0.3) {
-      twistedCoords.push({ x: tx, z: tz, s: 0.9 + rand() * 0.5, rot: rand() * Math.PI * 2 });
-    } else {
-      treeCoords.push({ x: tx, z: tz, s: 0.85 + rand() * 0.55 });
-    }
-  }
-
-  // Ensure forested habitat zones (notably squirrel pinewoods and owl canopies) have real trees for perching/climbing
-  for (const hz of FAUNA_HABITAT_ZONES) {
-    if (hz.species === 'frog') continue;
-    const treeGoal = hz.species === 'squirrel' || hz.species === 'owl' ? 16 : 9;
-    for (let i = 0; i < treeGoal; i++) {
-      const ang = (i / treeGoal) * Math.PI * 2 + rand() * 0.4;
-      const dist = 5.5 + rand() * (hz.radius - 6);
-      const tx = hz.wx + Math.cos(ang) * dist;
-      const tz = hz.wz + Math.sin(ang) * dist;
-      if (!isClearOfLandmarks(tx, tz, 5.8)) continue;
-      const water = getWaterProximity(tx, tz);
-      if (water.insideWater || water.edgeDist < 2.8) continue;
-      const tooClose =
-        treeCoords.some((t) => Math.hypot(t.x - tx, t.z - tz) < 4.2) ||
-        twistedCoords.some((t) => Math.hypot(t.x - tx, t.z - tz) < 4.8);
-      if (tooClose) continue;
-      const preferTwisted = hz.species === 'owl' ? rand() < 0.55 : rand() < 0.25;
-      if (preferTwisted) {
-        twistedCoords.push({ x: tx, z: tz, s: 0.9 + rand() * 0.45, rot: rand() * Math.PI * 2 });
-      } else {
-        treeCoords.push({ x: tx, z: tz, s: 0.88 + rand() * 0.5 });
-      }
-    }
-  }
+  const { treeCoords, twistedCoords, fernCoords } = generateFullMapForestLayout(42);
 
   // Octagonal tree trunks + Crossed Alpha-Test Foliage Planes (authentic PS1 cutout trees, zero soft alpha)
   const buildCrossedFoliageGeo = (w: number, h: number, yCenter: number) =>
@@ -2267,20 +2320,7 @@ export function buildWorld(mats: Ps1MaterialSet): WorldRefs {
   twistedCanopies.computeBoundingSphere();
   root.add(twistedTrunks, twistedCanopies);
 
-  // Scattered Crossed Alpha-Test Forest Fern / Grass Tufts along trails & clearings
-  const fernCoords: Array<{ x: number; z: number; s: number; rot: number }> = [];
-  for (const townId of ['mushroom_skylight', 'mirror_bridge', 'willow_root'] as TownId[]) {
-    for (let i = 0; i < 90; i++) {
-      const t = rand();
-      const pt = sampleRoutePoint(townId, t);
-      const side = rand() > 0.5 ? 1 : -1;
-      const perp = 2.6 + rand() * 14;
-      const fx = pt.x + -pt.tz * side * perp;
-      const fz = pt.z + pt.tx * side * perp;
-      if (!isClearOfLandmarks(fx, fz, 2.3)) continue;
-      fernCoords.push({ x: fx, z: fz, s: 0.75 + rand() * 0.7, rot: rand() * Math.PI });
-    }
-  }
+  // Scattered Crossed Alpha-Test Forest Fern / Grass Tufts along trails & across the full forest
   const fernGeo = buildCrossedFoliageGeo(1.05, 0.95, 0.45);
   const ferns = new THREE.InstancedMesh(fernGeo, mats.fernTuftMat, fernCoords.length);
   fernCoords.forEach((fc, idx) => {
@@ -3185,8 +3225,11 @@ export function buildWorld(mats: Ps1MaterialSet): WorldRefs {
     dragonflyWings,
     dragonflyRestPos,
     dragonflyParcelGroup,
+    dragonflyRearRackGroup,
+    dragonflyRearParcelGroup,
     dragonflyOilBarrelGroup,
     updateDragonflyParcelTexture,
+    updateDragonflyRearParcelTexture,
     dragonflyReinAnchorL,
     dragonflyReinAnchorR,
     dragonflyReinsGroup,

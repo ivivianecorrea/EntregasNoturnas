@@ -1,6 +1,11 @@
-import { CABIN_CENTER, PIER_CENTER, TOWN_B } from './physics';
+import { CABIN_CENTER, PIER_CENTER } from './physics';
 import { bridgeDeckHeightAt, distanceToAnyRoad } from './routes';
 import { TOWN_METADATA } from './townCatalog';
+import {
+  isPointInsideShopInterior,
+  isPointOnMirrorCityBridge,
+  TOWN_HALF_EXTENT,
+} from './townLayout';
 import type { AudioVolumeSettings } from './types';
 
 export type FootstepSurface = 'wood' | 'grass' | 'stone';
@@ -180,17 +185,20 @@ export function detectFootstepSurface(x: number, z: number): FootstepSurface {
   if (bridgeDeckHeightAt(x, z) > -Infinity) {
     return 'wood';
   }
+  // Walkable wooden shop interiors inside the 3 towns
+  if (isPointInsideShopInterior(x, z)) {
+    return 'wood';
+  }
   // Canal wooden plank bridges inside Ponte do Espelho d'Água
-  if (Math.abs(x - TOWN_B.x) <= 2.35) {
-    for (const bz of [-10.2, 0, 10.2]) {
-      if (Math.abs(z - (TOWN_B.z + bz)) <= 3.25) {
-        return 'wood';
-      }
-    }
+  if (isPointOnMirrorCityBridge(x, z)) {
+    return 'wood';
   }
   // Paved town plazas/streets or cobblestone roads
   for (const t of TOWN_METADATA) {
-    if (Math.abs(x - t.center.x) <= 13.0 && Math.abs(z - t.center.z) <= 13.0) {
+    if (
+      Math.abs(x - t.center.x) <= TOWN_HALF_EXTENT + 1 &&
+      Math.abs(z - t.center.z) <= TOWN_HALF_EXTENT + 1
+    ) {
       return 'stone';
     }
   }

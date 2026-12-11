@@ -1,5 +1,6 @@
 import { TOWN_A, TOWN_B, TOWN_C } from './alchemy';
-import { CANOPY_LANDING_ZONES, ROUTE_CROSSROADS } from './routes';
+import { CABIN_CENTER, WORLD_RADIUS } from './physics';
+import { CANOPY_LANDING_ZONES, distanceToAnyRoad, ROUTE_CROSSROADS } from './routes';
 import { normalizeHour } from './timeCycle';
 import type { LanternMode, MonsterArchetype, TownId } from './types';
 
@@ -27,21 +28,21 @@ export const FLIGHT_HAZARD_ZONES: DenseCanopyZone[] = [
     id: 'town-moss-gate',
     x: TOWN_A.x,
     z: TOWN_A.z,
-    radius: 15.0,
+    radius: 34.0,
     reason: 'Entrada de Clarabóia dos Cogumelos — pousou para explorar os quarteirões a pé.',
   },
   {
     id: 'town-violet-gate',
     x: TOWN_B.x,
     z: TOWN_B.z,
-    radius: 15.0,
+    radius: 34.0,
     reason: "Entrada de Ponte do Espelho d'Água — pousou para cruzar as ruas a pé.",
   },
   {
     id: 'town-ash-gate',
     x: TOWN_C.x,
     z: TOWN_C.z,
-    radius: 15.0,
+    radius: 34.0,
     reason: 'Entrada de Raiz Oca do Salgueiro — pousou para entrar sob as raízes a pé.',
   },
 ];
@@ -493,6 +494,189 @@ export function generateRouteEncounterPlan(
   }
 
   return plan;
+}
+
+export const ON_ROAD_MAX_ENCOUNTER_CHANCES = 3;
+export const OFF_ROAD_MIN_ENCOUNTER_CHANCES = 4;
+export const OFF_ROAD_MAX_ENCOUNTER_CHANCES = 5;
+export const OFF_ROAD_DISTANCE_THRESHOLD = 14;
+
+export interface OffRoadEncounterSlot extends RouteEncounterSlot {
+  triggerTravelDist: number;
+}
+
+export type EncounterZoneMode = 'on_road' | 'off_road';
+
+export function getEncounterZoneMode(
+  x: number,
+  z: number,
+  threshold = OFF_ROAD_DISTANCE_THRESHOLD
+): EncounterZoneMode {
+  return distanceToAnyRoad(x, z) <= threshold ? 'on_road' : 'off_road';
+}
+
+export function getNearestTownSector(x: number, z: number): TownId {
+  const dA = Math.hypot(x - TOWN_A.x, z - TOWN_A.z);
+  const dB = Math.hypot(x - TOWN_B.x, z - TOWN_B.z);
+  const dC = Math.hypot(x - TOWN_C.x, z - TOWN_C.z);
+  if (dA <= dB && dA <= dC) return 'mushroom_skylight';
+  if (dB <= dC) return 'mirror_bridge';
+  return 'willow_root';
+}
+
+/**
+ * Off-road exploration across the full forest yields 4 to 5 monster encounter chances
+ * (higher sighting density than the 0..3 chances along the marked roads).
+ */
+export function rollOffRoadEncounterCount(
+  deliveryNumber = 3,
+  rng: () => number = Math.random,
+  aggroScale = 1,
+  options?: RouteEncounterOptions
+): 4 | 5 {
+  const day = options?.day;
+  let pFive = 0.52;
+  if (day !== undefined) {
+    if (day <= 1) pFive = 0.35;
+    else if (day === 2) pFive = 0.55;
+    else pFive = Math.min(0.84, 0.68 + (day - 3) * 0.06);
+  } else if (deliveryNumber <= 1) {
+    pFive = 0.3;
+  } else if (deliveryNumber === 2) {
+    pFive = 0.45;
+  } else {
+    pFive = Math.min(0.8, 0.55 + (deliveryNumber - 3) * 0.08);
+  }
+
+  if (aggroScale < 1) {
+    pFive = Math.max(0.15, pFive - (1 - aggroScale) * 0.25);
+  } else if (aggroScale > 1) {
+    pFive = Math.min(0.92, pFive + (aggroScale - 1) * 0.2);
+  }
+
+  return rng() < pFive ? 5 : 4;
+}
+
+export function generateOffRoadEncounterPlan(
+  deliveryNumber = 3,
+  rng: () => number = Math.random,
+  aggroScale = 1,
+  options?: RouteEncounterOptions
+): OffRoadEncounterSlot[] {
+  const count = rollOffRoadEncounterCount(deliveryNumber, rng, aggroScale, options);
+  const stage = getDeliveryStage(deliveryNumber);
+  const day = options?.day;
+  const dirTag = options?.direction ?? 'wild';
+  const allowJumpscareStalker = deliveryNumber >= 3;
+
+  const baseWindows =
+    count === 5 ? [20, 62, 108, 156, 206] : [22, 74, 130, 188];
+
+  const slots: OffRoadEncounterSlot[] = [];
+  for (let i = 0; i < count; i++) {
+    const baseDist = baseWindows[i];
+    const jitter = (rng() - 0.5) * 10;
+    const triggerTravelDist = Math.max(14, Math.round(baseDist + jitter));
+
+    const sectorRoll = rng();
+    const sectorTown: TownId =
+      sectorRoll < 0.34
+        ? 'mushroom_skylight'
+        : sectorRoll < 0.67
+        ? 'mirror_bridge'
+        : 'willow_root';
+    const exclusive = ROUTE_EXCLUSIVE_MONSTER[sectorTown];
+
+    let archetype: MonsterArchetype;
+    if (day !== undefined) {
+      if (day <= 1) {
+        const roll = rng();
+        if (roll < 0.32) archetype = 'parcel_thief';
+        else if (roll < 0.54) archetype = 'magpie_fairy';
+        else if (roll < 0.72) archetype = 'distant_silhouette';
+        else archetype = UNCANNY_ARCHETYPES[Math.floor(rng() * UNCANNY_ARCHETYPES.length)];
+      } else if (day === 2) {
+        const roll = rng();
+        if (allowJumpscareStalker && roll < 0.16) archetype = 'jumpscare_stalker';
+        else if (roll < 0.34) archetype = exclusive;
+        else if (roll < 0.55) archetype = 'parcel_thief';
+        else archetype = MID_NIGHT_ARCHETYPES[Math.floor(rng() * MID_NIGHT_ARCHETYPES.length)];
+      } else {
+        const stalkerChance = allowJumpscareStalker
+          ? Math.min(0.42, 0.24 + (day - 3) * 0.06)
+          : 0;
+        const roll = rng();
+        if (allowJumpscareStalker && roll < stalkerChance) {
+          archetype = 'jumpscare_stalker';
+        } else if (rng() < 0.32) {
+          archetype = exclusive;
+        } else {
+          const latePool = allowJumpscareStalker
+            ? LATE_NIGHT_ARCHETYPES
+            : NON_STALKER_LATE_ARCHETYPES;
+          archetype = latePool[Math.floor(rng() * latePool.length)];
+        }
+      }
+    } else if (stage === 'tutorial') {
+      archetype = 'distant_silhouette';
+    } else if (stage === 'uncanny') {
+      archetype = UNCANNY_ARCHETYPES[Math.floor(rng() * UNCANNY_ARCHETYPES.length)];
+    } else if (rng() < 0.34) {
+      archetype = exclusive;
+    } else {
+      archetype = COMMON_HOSTILE_ARCHETYPES[Math.floor(rng() * COMMON_HOSTILE_ARCHETYPES.length)];
+    }
+
+    slots.push({
+      id: `offroad-${dirTag}-enc-${i + 1}`,
+      townId: sectorTown,
+      triggerProgress: (i + 1) / count,
+      triggerTravelDist,
+      archetype,
+      triggered: false,
+      resolved: false,
+    });
+  }
+
+  return slots;
+}
+
+export function clampOffRoadMonsterSpawn(
+  x: number,
+  z: number,
+  playerX: number,
+  playerZ: number
+): { x: number; z: number } {
+  let sx = x;
+  let sz = z;
+
+  const r = Math.hypot(sx, sz);
+  const maxR = WORLD_RADIUS - 14;
+  if (r > maxR && r > 0.001) {
+    sx = (sx / r) * maxR;
+    sz = (sz / r) * maxR;
+  }
+
+  // Push outside Cabin & Town sanctuary perimeters if a forward spawn clipped inside one
+  const pushOutsideCircle = (cx: number, cz: number, minRad: number) => {
+    const dx = sx - cx;
+    const dz = sz - cz;
+    const d = Math.hypot(dx, dz);
+    if (d < minRad) {
+      const fx = d > 0.01 ? dx / d : sx - playerX;
+      const fz = d > 0.01 ? dz / d : sz - playerZ;
+      const fl = Math.hypot(fx, fz) || 1;
+      sx = cx + (fx / fl) * minRad;
+      sz = cz + (fz / fl) * minRad;
+    }
+  };
+
+  pushOutsideCircle(CABIN_CENTER.x, CABIN_CENTER.z, 14);
+  pushOutsideCircle(TOWN_A.x, TOWN_A.z, 36);
+  pushOutsideCircle(TOWN_B.x, TOWN_B.z, 36);
+  pushOutsideCircle(TOWN_C.x, TOWN_C.z, 36);
+
+  return { x: sx, z: sz };
 }
 
 export interface ForwardSpawnInput {

@@ -3,20 +3,25 @@ import { TOWN_A, TOWN_B, TOWN_C } from '../game/alchemy';
 import { FAUNA_HABITAT_ZONES, FAUNA_SPECIES_META } from '../game/faunaBuilder';
 import {
   CABIN_POS,
+  computeForestMapActorMarkers,
+  MAP_CANVAS_H,
+  MAP_CANVAS_W,
   NARROW_BRIDGES,
   PIER_POS,
+  toForestMapCoords,
   TOWN_ROUTES,
   TRUNK_PATH,
 } from '../game/routes';
-import type { FaunaMapMarker, FaunaSpecies, HudSnapshot, TownId } from '../game/types';
+import { getDeliverySpotById, TOWN_HALF_EXTENT } from '../game/townLayout';
+import type { DeliveryOrder, FaunaMapMarker, FaunaSpecies, HudSnapshot, TownId } from '../game/types';
 
 interface TornPaperMapProps {
   hud: HudSnapshot;
   onClose: () => void;
 }
 
-const CANVAS_W = 300;
-const CANVAS_H = 238;
+const CANVAS_W = MAP_CANVAS_W;
+const CANVAS_H = MAP_CANVAS_H;
 
 const TOWN_DISPLAY_NAMES: Record<TownId, string> = {
   mushroom_skylight: 'Clarabóia dos Cogumelos',
@@ -24,12 +29,7 @@ const TOWN_DISPLAY_NAMES: Record<TownId, string> = {
   willow_root: 'Raiz Oca do Salgueiro',
 };
 
-function toMapCoords(wx: number, wz: number): { px: number; py: number } {
-  return {
-    px: Math.round(CANVAS_W * 0.5 + wx * 0.295),
-    py: Math.round(45 + wz * 0.31),
-  };
-}
+const toMapCoords = toForestMapCoords;
 
 function hash2d(x: number, y: number): number {
   let n = (x * 374761393 + y * 668265263) ^ 0x5bf03635;
@@ -80,7 +80,7 @@ function drawPixelLine(
 
 function drawTornMapCanvas(
   canvas: HTMLCanvasElement,
-  activeTownId: TownId | null,
+  activeOrders: DeliveryOrder[],
   shortcutsUnlocked: boolean
 ) {
   const ctx = canvas.getContext('2d');
@@ -257,31 +257,56 @@ function drawTornMapCanvas(
   px(cab.px - 3, cab.py - 2, 7, 5, '#d6a456');
   px(cab.px - 1, cab.py, 2, 3, '#4a2610');
 
-  // 7. 3 Town Icons + Clear Crimson Ring/X for Active Contract
+  // 7. 3 Expanded Multi-Block Town Icons + Crimson Rings & House Dots for Active Contracts
   const towns: Array<{ id: TownId; pt: { px: number; py: number } }> = [
     { id: 'mushroom_skylight', pt: tA },
     { id: 'mirror_bridge', pt: tB },
     { id: 'willow_root', pt: tC },
   ];
 
+  const activeTownSet = new Set<TownId>(activeOrders.map((o) => o.townId));
+
   for (const t of towns) {
     const { px: tx, py: ty } = t.pt;
-    const isContract = activeTownId === t.id;
+    const isContract = activeTownSet.has(t.id);
 
-    px(tx - 4, ty - 4, 9, 8, '#2b180a');
-    px(tx - 3, ty - 3, 7, 6, '#f7ebd0');
+    // Larger multi-block town footprint (reflects expanded 62m x 62m streets)
+    px(tx - 6, ty - 6, 13, 12, '#2b180a');
+    px(tx - 5, ty - 5, 11, 10, '#edd8ab');
+    if (t.id === 'mirror_bridge') {
+      // Canal river bisecting Mirror Bridge town blocks
+      px(tx - 1, ty - 5, 3, 10, '#80aeb8');
+    }
+    // Crisp 4-quadrant street cross + small roofs in blocks
+    px(tx - 5, ty, 11, 1, '#a68250');
+    px(tx, ty - 5, 1, 10, '#a68250');
+    px(tx - 4, ty - 4, 2, 2, '#694121');
+    px(tx + 3, ty - 4, 2, 2, '#694121');
+    px(tx - 4, ty + 2, 2, 2, '#694121');
+    px(tx + 3, ty + 2, 2, 2, '#694121');
     px(tx - 1, ty - 1, 3, 3, isContract ? '#9e1914' : '#59371b');
 
     if (isContract) {
       const red = '#9e1914';
-      for (let i = 0; i < 20; i++) {
-        const ang = (i / 20) * Math.PI * 2;
-        const cx = Math.round(tx + Math.cos(ang) * 8);
-        const cy = Math.round(ty + Math.sin(ang) * 8);
+      for (let i = 0; i < 24; i++) {
+        const ang = (i / 24) * Math.PI * 2;
+        const cx = Math.round(tx + Math.cos(ang) * 10);
+        const cy = Math.round(ty + Math.sin(ang) * 10);
         px(cx, cy, 2, 2, red);
       }
-      drawPixelLine(ctx, tx - 5, ty - 5, tx + 5, ty + 5, red, 2);
-      drawPixelLine(ctx, tx - 5, ty + 5, tx + 5, ty - 5, red, 2);
+      drawPixelLine(ctx, tx - 6, ty - 6, tx + 6, ty + 6, red, 1);
+      drawPixelLine(ctx, tx - 6, ty + 6, tx + 6, ty - 6, red, 1);
+
+      // Mark each active house spot inside the expanded town grid
+      for (const ord of activeOrders) {
+        if (ord.townId !== t.id || !ord.houseId) continue;
+        const spot = getDeliverySpotById(t.id, ord.houseId);
+        if (!spot) continue;
+        const hx = Math.round(tx + (spot.standX / TOWN_HALF_EXTENT) * 4);
+        const hy = Math.round(ty + (spot.standZ / TOWN_HALF_EXTENT) * 4);
+        px(hx - 1, hy - 1, 3, 3, '#fff7dc');
+        px(hx, hy, 2, 2, '#b8140e');
+      }
     }
   }
 }
@@ -410,27 +435,39 @@ export const TornPaperMap: React.FC<TornPaperMapProps> = ({
 }) => {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const backdropPointerDownRef = useRef(false);
-  const activeOrder = hud.activeContractOrderId
-    ? hud.deliveries.find((d) => d.id === hud.activeContractOrderId && !d.delivered) ?? null
-    : null;
-  const activeTownId = activeOrder?.townId ?? null;
+  const activeOrders = useMemo(() => {
+    const ids =
+      hud.activeContractOrderIds && hud.activeContractOrderIds.length > 0
+        ? hud.activeContractOrderIds
+        : hud.activeContractOrderId
+        ? [hud.activeContractOrderId]
+        : [];
+    return ids
+      .map((id) => hud.deliveries.find((d) => d.id === id && !d.delivered) ?? null)
+      .filter((d): d is DeliveryOrder => d !== null);
+  }, [hud.activeContractOrderIds, hud.activeContractOrderId, hud.deliveries]);
+
+  const activeTownCounts = useMemo(() => {
+    const counts = new Map<TownId, number>();
+    for (const o of activeOrders) {
+      counts.set(o.townId, (counts.get(o.townId) ?? 0) + 1);
+    }
+    return counts;
+  }, [activeOrders]);
 
   useEffect(() => {
     const canvas = canvasRef.current;
     if (!canvas) return;
-    drawTornMapCanvas(canvas, activeTownId, hud.upgrades.mapShortcutsUnlocked);
-  }, [activeTownId, hud.upgrades.mapShortcutsUnlocked]);
+    drawTornMapCanvas(canvas, activeOrders, hud.upgrades.mapShortcutsUnlocked);
+  }, [activeOrders, hud.upgrades.mapShortcutsUnlocked]);
 
   const cabPx = toMapCoords(CABIN_POS.x, CABIN_POS.z);
   const tAPx = toMapCoords(TOWN_A.x, TOWN_A.z);
   const tBPx = toMapCoords(TOWN_B.x, TOWN_B.z);
   const tCPx = toMapCoords(TOWN_C.x, TOWN_C.z);
 
-  // Real-time clamped player/dragonfly position
-  const pl = toMapCoords(hud.playerX, hud.playerZ);
-  const playerPx = Math.max(18, Math.min(CANVAS_W - 18, pl.px));
-  const playerPy = Math.max(36, Math.min(CANVAS_H - 16, pl.py));
-  const playerAngleDeg = (-hud.playerYaw * 180) / Math.PI;
+  // Real-time clamped player & unmounted dragonfly markers
+  const actorMarkers = computeForestMapActorMarkers(hud);
 
   const [hoveredZoneId, setHoveredZoneId] = useState<string | null>(null);
 
@@ -570,7 +607,8 @@ export const TornPaperMap: React.FC<TornPaperMapProps> = ({
 
             {/* 3 Town Labels */}
             {townLabels.map((pin) => {
-              const isContract = activeTownId === pin.id;
+              const townCount = activeTownCounts.get(pin.id) ?? 0;
+              const isContract = townCount > 0;
               return (
                 <div
                   key={pin.id}
@@ -585,6 +623,7 @@ export const TornPaperMap: React.FC<TornPaperMapProps> = ({
                   }`}
                 >
                   {pin.name}
+                  {townCount > 1 ? ` (${townCount}x)` : ''}
                 </div>
               );
             })}
@@ -640,13 +679,51 @@ export const TornPaperMap: React.FC<TornPaperMapProps> = ({
               </div>
             )}
 
-            {/* High-Contrast Player / Dragonfly Marker (bright cyan-blue with crisp white halo so it never blends into Cabin) */}
+            {/* Green Dragonfly Marker — visible only when NOT mounted */}
+            {actorMarkers.dragonfly && (
+              <div
+                aria-label="Libélula"
+                style={{
+                  left: `${(actorMarkers.dragonfly.px / CANVAS_W) * 100}%`,
+                  top: `${(actorMarkers.dragonfly.py / CANVAS_H) * 100}%`,
+                }}
+                className="absolute z-10 -translate-x-1/2 -translate-y-1/2"
+              >
+                <span
+                  aria-hidden="true"
+                  className="absolute -inset-1.5 rounded-full border-2 border-[#15803d] bg-[#22c55e]/25"
+                />
+                <svg
+                  width="20"
+                  height="20"
+                  viewBox="0 0 12 12"
+                  shapeRendering="crispEdges"
+                  style={{ transform: `rotate(${actorMarkers.dragonfly.angleDeg}deg)` }}
+                  className="relative block drop-shadow-[0_1px_0_#ffffff] [image-rendering:pixelated]"
+                >
+                  <rect x="5" y="0" width="2" height="12" fill="#ffffff" />
+                  <rect x="1" y="3" width="10" height="3" fill="#ffffff" />
+                  <rect x="2" y="6" width="8" height="2" fill="#ffffff" />
+                  <rect x="5" y="1" width="2" height="10" fill="#14532d" />
+                  <rect x="5" y="2" width="2" height="7" fill="#22c55e" />
+                  <rect x="1" y="4" width="4" height="1" fill="#14532d" />
+                  <rect x="7" y="4" width="4" height="1" fill="#14532d" />
+                  <rect x="2" y="6" width="3" height="1" fill="#14532d" />
+                  <rect x="7" y="6" width="3" height="1" fill="#14532d" />
+                  <rect x="2" y="4" width="3" height="1" fill="#4ade80" />
+                  <rect x="7" y="4" width="3" height="1" fill="#4ade80" />
+                </svg>
+              </div>
+            )}
+
+            {/* Constant Player Marker — never changes shape, icon, or color when mounted */}
             <div
+              aria-label="Jogador"
               style={{
-                left: `${(playerPx / CANVAS_W) * 100}%`,
-                top: `${(playerPy / CANVAS_H) * 100}%`,
+                left: `${(actorMarkers.player.px / CANVAS_W) * 100}%`,
+                top: `${(actorMarkers.player.py / CANVAS_H) * 100}%`,
               }}
-              className="absolute -translate-x-1/2 -translate-y-1/2"
+              className="absolute z-20 -translate-x-1/2 -translate-y-1/2"
             >
               <span
                 aria-hidden="true"
@@ -657,39 +734,21 @@ export const TornPaperMap: React.FC<TornPaperMapProps> = ({
                 height="20"
                 viewBox="0 0 12 12"
                 shapeRendering="crispEdges"
-                style={{ transform: `rotate(${playerAngleDeg}deg)` }}
+                style={{ transform: `rotate(${actorMarkers.player.angleDeg}deg)` }}
                 className="relative block drop-shadow-[0_1px_0_#ffffff] [image-rendering:pixelated]"
               >
-                {hud.isRidingDragonfly ? (
-                  <>
-                    {/* High-contrast dragonfly marker pointing in look direction */}
-                    <rect x="5" y="0" width="2" height="12" fill="#ffffff" />
-                    <rect x="1" y="3" width="10" height="3" fill="#ffffff" />
-                    <rect x="2" y="6" width="8" height="2" fill="#ffffff" />
-                    <rect x="5" y="1" width="2" height="10" fill="#084c61" />
-                    <rect x="5" y="2" width="2" height="7" fill="#0ea5e9" />
-                    <rect x="1" y="4" width="4" height="1" fill="#084c61" />
-                    <rect x="7" y="4" width="4" height="1" fill="#084c61" />
-                    <rect x="2" y="6" width="3" height="1" fill="#084c61" />
-                    <rect x="7" y="6" width="3" height="1" fill="#084c61" />
-                  </>
-                ) : (
-                  <>
-                    {/* High-contrast directional player arrow marker */}
-                    <rect x="5" y="0" width="2" height="2" fill="#ffffff" />
-                    <rect x="4" y="2" width="4" height="2" fill="#ffffff" />
-                    <rect x="2" y="4" width="8" height="4" fill="#ffffff" />
-                    <rect x="2" y="8" width="3" height="3" fill="#ffffff" />
-                    <rect x="7" y="8" width="3" height="3" fill="#ffffff" />
-                    <rect x="5" y="1" width="2" height="2" fill="#084c61" />
-                    <rect x="4" y="3" width="4" height="2" fill="#084c61" />
-                    <rect x="3" y="5" width="6" height="3" fill="#084c61" />
-                    <rect x="3" y="8" width="2" height="2" fill="#084c61" />
-                    <rect x="7" y="8" width="2" height="2" fill="#084c61" />
-                    <rect x="5" y="3" width="2" height="4" fill="#38bdf8" />
-                    <rect x="4" y="5" width="4" height="2" fill="#38bdf8" />
-                  </>
-                )}
+                <rect x="5" y="0" width="2" height="2" fill="#ffffff" />
+                <rect x="4" y="2" width="4" height="2" fill="#ffffff" />
+                <rect x="2" y="4" width="8" height="4" fill="#ffffff" />
+                <rect x="2" y="8" width="3" height="3" fill="#ffffff" />
+                <rect x="7" y="8" width="3" height="3" fill="#ffffff" />
+                <rect x="5" y="1" width="2" height="2" fill="#084c61" />
+                <rect x="4" y="3" width="4" height="2" fill="#084c61" />
+                <rect x="3" y="5" width="6" height="3" fill="#084c61" />
+                <rect x="3" y="8" width="2" height="2" fill="#084c61" />
+                <rect x="7" y="8" width="2" height="2" fill="#084c61" />
+                <rect x="5" y="3" width="2" height="4" fill="#38bdf8" />
+                <rect x="4" y="5" width="4" height="2" fill="#38bdf8" />
               </svg>
             </div>
           </div>

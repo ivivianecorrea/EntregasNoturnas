@@ -5,6 +5,8 @@ import {
   getFirstDeliveryTutorialStep,
   INGREDIENT_NAMES,
   POTION_NAMES,
+  shouldShowContractHudBlock,
+  shouldShowNightRiskHudBlock,
 } from '../game/alchemy';
 import { getCameraZoomBounds } from '../game/bestiary';
 import { adaptControlPromptText } from '../game/inputMode';
@@ -230,14 +232,28 @@ export const GameHud: React.FC<GameHudProps> = ({
     (a, b) => a + b,
     0
   );
-  const activeContract = hud.activeContractOrderId
-    ? hud.deliveries.find((d) => d.id === hud.activeContractOrderId && !d.delivered) ?? null
-    : null;
+  const activeContractIds =
+    hud.activeContractOrderIds && hud.activeContractOrderIds.length > 0
+      ? hud.activeContractOrderIds
+      : hud.activeContractOrderId
+      ? [hud.activeContractOrderId]
+      : [];
+  const activeContracts = activeContractIds
+    .map((id) => hud.deliveries.find((d) => d.id === id && !d.delivered) ?? null)
+    .filter((d): d is NonNullable<typeof d> => d !== null);
+  const maxContracts = hud.upgrades.dragonflyDualCargo ? 2 : 1;
   const deliveryHud = getDeliveryHudStatus(hud);
   const tutorialStep = getFirstDeliveryTutorialStep(hud);
   const [tutorialCollapsed, setTutorialCollapsed] = useState(false);
-  const activeParcelOrder = hud.activeParcelTownId
-    ? hud.deliveries.find((d) => d.townId === hud.activeParcelTownId)
+  const handParcel =
+    (hud.carriedParcels ?? []).find((p) => p.slot === 'hand') ??
+    (hud.carriedParcels ?? [])[0] ??
+    null;
+  const rackParcel = (hud.carriedParcels ?? []).find((p) => p.slot === 'rack') ?? null;
+  const activeParcelOrder = handParcel
+    ? hud.deliveries.find((d) => d.id === handParcel.orderId) ?? null
+    : hud.activeParcelTownId
+    ? hud.deliveries.find((d) => d.townId === hud.activeParcelTownId) ?? null
     : null;
   const isTouch = hud.activeControlMode === 'touch';
   const keyTag = (tag: string) => (isTouch ? '' : `${tag} `);
@@ -656,19 +672,41 @@ export const GameHud: React.FC<GameHudProps> = ({
               {formatDayDeliveriesHudLine(hud.day, hud.completedDeliveriesCount)}
             </div>
           </div>
-          {activeContract && deliveryHud.contractLine && (
-            <div className="flex flex-col gap-1">
-              <div className="text-lg font-bold leading-normal">
-                {deliveryHud.contractLine}
-              </div>
-              {deliveryHud.stepLine && (
-                <div className="text-base leading-snug">
-                  {deliveryHud.stepLine}
-                </div>
-              )}
+          {shouldShowContractHudBlock(hud, activeContracts.length) && (
+            <div className="flex flex-col gap-2">
+              {activeContracts.map((contract) => {
+                const parcel =
+                  (hud.carriedParcels ?? []).find((p) => p.orderId === contract.id) ?? null;
+                const isLegacySingle =
+                  activeContracts.length === 1 && contract.id === hud.activeContractOrderId;
+                let stepText = '';
+                if (parcel) {
+                  stepText = `${
+                    parcel.slot === 'rack' ? 'Traseira da Libélula' : 'Em Mãos'
+                  } · ${contract.townName}${
+                    contract.houseLabel ? ` (${contract.houseLabel})` : ''
+                  }`;
+                } else if (isLegacySingle && deliveryHud.stepLine) {
+                  stepText = deliveryHud.stepLine;
+                } else if ((hud.craftedPotions[contract.potionId] ?? 0) > 0) {
+                  stepText = `Embalar na Bancada [E] → ${contract.townName}`;
+                } else {
+                  stepText = `Preparar no Caldeirão → ${contract.townName}${
+                    contract.houseLabel ? ` (${contract.houseLabel})` : ''
+                  }`;
+                }
+                return (
+                  <div key={contract.id} className="flex flex-col gap-0.5">
+                    <div className="text-base font-bold leading-snug sm:text-lg">
+                      Contrato #{contract.orderNumber}: {contract.potionName}
+                    </div>
+                    <div className="text-sm leading-snug sm:text-base">{stepText}</div>
+                  </div>
+                );
+              })}
             </div>
           )}
-          {(hud.inCrossroadsFog || hud.onSafeShortcut || hud.nightEscalation > 0.1 || hud.weatherState !== 'clear') && (
+          {shouldShowNightRiskHudBlock(hud) && (
             <div className="text-base leading-relaxed">
               {hud.onSafeShortcut
                 ? 'Atalho Seguro (Mapa)'
@@ -1060,7 +1098,8 @@ export const GameHud: React.FC<GameHudProps> = ({
                 hud.activeOverlay === 'list' ? 'underline decoration-2 underline-offset-4' : ''
               } ${isTouch ? 'py-1' : ''}`}
             >
-              {hud.activeOverlay === 'list' ? '> ' : ''}{keyTag('[2]')}Lista ({activeContract ? 'Ativa' : 'Vazia'})
+              {hud.activeOverlay === 'list' ? '> ' : ''}{keyTag('[2]')}Lista (
+              {activeContracts.length}/{maxContracts})
             </button>
             <button
               type="button"
@@ -1178,7 +1217,7 @@ export const GameHud: React.FC<GameHudProps> = ({
                   {hud.holdingWateringCan ? '> ' : ''}{keyTag('[4]')}Regador
                 </button>
               )}
-              {totalPackedBoxes > 0 && (
+              {(totalPackedBoxes > 0 || (hud.carriedParcels?.length ?? 0) > 0) && (
                 <button
                   type="button"
                   tabIndex={-1}
@@ -1190,8 +1229,10 @@ export const GameHud: React.FC<GameHudProps> = ({
                     hud.isCarryingBox ? 'underline decoration-2 underline-offset-4' : ''
                   } ${isTouch ? 'py-1' : ''}`}
                 >
-                  {hud.isCarryingBox ? '> ' : ''}{keyTag('[5]')}Caixa (
-                  {activeParcelOrder ? activeParcelOrder.townName.split(' ')[0] : totalPackedBoxes})
+                  {hud.isCarryingBox ? '> ' : ''}{keyTag('[5]')}
+                  {rackParcel && handParcel
+                    ? `Trocar Caixa (${activeParcelOrder ? activeParcelOrder.townName.split(' ')[0] : 'Mãos'} · 2/2)`
+                    : `Caixa (${activeParcelOrder ? activeParcelOrder.townName.split(' ')[0] : totalPackedBoxes})`}
                 </button>
               )}
               {hud.consumables.soundFlasks > 0 && (

@@ -63,8 +63,8 @@ export const TOWN_ROUTES: Record<TownId, RouteWaypoint[]> = {
     { x: -292, z: 278 },
     { x: -312, z: 306 }, // Bridge A2 midpoint (-302, 292)
     { x: -286, z: 334 }, // Canopy A2
-    { x: -322, z: 344 },
-    { x: TOWN_A.x, z: TOWN_A.z - 12 },
+    { x: -322, z: 325 },
+    { x: TOWN_A.x, z: TOWN_A.z - 33 },
   ],
   mirror_bridge: [
     { x: 0, z: 46 },
@@ -80,8 +80,8 @@ export const TOWN_ROUTES: Record<TownId, RouteWaypoint[]> = {
     { x: 312, z: 286 },
     { x: 332, z: 314 }, // Bridge B2 midpoint (322, 300)
     { x: 308, z: 344 }, // Canopy B2
-    { x: 338, z: 358 },
-    { x: TOWN_B.x, z: TOWN_B.z - 12 },
+    { x: 338, z: 338 },
+    { x: TOWN_B.x, z: TOWN_B.z - 33 },
   ],
   willow_root: [
     { x: 0, z: 46 },
@@ -95,8 +95,9 @@ export const TOWN_ROUTES: Record<TownId, RouteWaypoint[]> = {
     { x: 28, z: 374 },
     { x: 8, z: 404 }, // Bridge C2 midpoint (18, 389)
     { x: -28, z: 432 }, // Canopy C2
-    { x: -6, z: 458 },
-    { x: TOWN_C.x, z: TOWN_C.z - 12 },
+    { x: -34, z: 446 },
+    { x: -10, z: 450 },
+    { x: TOWN_C.x, z: TOWN_C.z - 33 },
   ],
 };
 
@@ -460,3 +461,89 @@ export function bridgeDeckHeightAt(x: number, z: number): number {
   }
   return -Infinity;
 }
+
+export const MAP_CANVAS_W = 300;
+export const MAP_CANVAS_H = 238;
+
+export function toForestMapCoords(wx: number, wz: number): { px: number; py: number } {
+  return {
+    px: Math.round(MAP_CANVAS_W * 0.5 + wx * 0.295),
+    py: Math.round(45 + wz * 0.31),
+  };
+}
+
+function clampMapMarkerCoords(px: number, py: number): { px: number; py: number } {
+  return {
+    px: Math.max(18, Math.min(MAP_CANVAS_W - 18, px)),
+    py: Math.max(36, Math.min(MAP_CANVAS_H - 16, py)),
+  };
+}
+
+export interface ForestMapActorMarkers {
+  player: {
+    px: number;
+    py: number;
+    angleDeg: number;
+    variant: 'arrow';
+    colorHex: '#38bdf8';
+  };
+  dragonfly: {
+    px: number;
+    py: number;
+    angleDeg: number;
+    colorHex: '#22c55e';
+  } | null;
+}
+
+export function computeForestMapActorMarkers(state: {
+  playerX: number;
+  playerZ: number;
+  playerYaw: number;
+  dragonflyX?: number;
+  dragonflyZ?: number;
+  dragonflyYaw?: number;
+  isMounted?: boolean;
+  isRidingDragonfly?: boolean;
+}): ForestMapActorMarkers {
+  const plRaw = toForestMapCoords(state.playerX, state.playerZ);
+  const pl = clampMapMarkerCoords(plRaw.px, plRaw.py);
+  const playerAngleDeg = (-state.playerYaw * 180) / Math.PI;
+
+  const mounted = Boolean(state.isMounted || state.isRidingDragonfly);
+  if (mounted) {
+    return {
+      player: {
+        px: pl.px,
+        py: pl.py,
+        angleDeg: playerAngleDeg,
+        variant: 'arrow',
+        colorHex: '#38bdf8',
+      },
+      dragonfly: null,
+    };
+  }
+
+  const dfWorldX = state.dragonflyX ?? PIER_POS.x;
+  const dfWorldZ = state.dragonflyZ ?? PIER_POS.z;
+  const dfYaw = state.dragonflyYaw ?? 0;
+  const dfRaw = toForestMapCoords(dfWorldX, dfWorldZ);
+  const df = clampMapMarkerCoords(dfRaw.px, dfRaw.py);
+  const dfAngleDeg = ((Math.PI - dfYaw) * 180) / Math.PI;
+
+  return {
+    player: {
+      px: pl.px,
+      py: pl.py,
+      angleDeg: playerAngleDeg,
+      variant: 'arrow',
+      colorHex: '#38bdf8',
+    },
+    dragonfly: {
+      px: df.px,
+      py: df.py,
+      angleDeg: dfAngleDeg,
+      colorHex: '#22c55e',
+    },
+  };
+}
+

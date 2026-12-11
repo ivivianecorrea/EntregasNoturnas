@@ -23,6 +23,7 @@ export type ShopSpriteId =
   | 'hot_tea'
   | 'warm_elixir'
   | 'wing_tuning'
+  | 'dragonfly_dual_cargo'
   | 'sealed_crate'
   | 'bark_coin';
 
@@ -426,6 +427,35 @@ const SHOP_SPRITES: Record<ShopSpriteId, SpriteSpec> = {
       '..KYYYYYYYYYYK..',
       '...KKKKKKKKKK...',
       '................',
+      '................',
+      '................',
+      '................',
+    ],
+  },
+  dragonfly_dual_cargo: {
+    palette: {
+      K: '#1a0e06',
+      D: '#593317',
+      W: '#8c552b',
+      L: '#c4834b',
+      R: '#dfc188',
+      Y: '#ffd966',
+      T: '#45a87a',
+    },
+    rows: [
+      '................',
+      '.....KKKKKKKK...',
+      '....KLLLLLLLLK..',
+      '...KWWWWWWWWWWK.',
+      '..KWRRRRRRRRRRWK',
+      '.KDDLLLLLLLLLLDK',
+      '.KDWTTTTTTTTTWDK',
+      '.KDWYYWWWWWYYWDK',
+      '.KDDDDDDDDDDDDDK',
+      '..KLLKDDDDKLLK..',
+      '..KWWKRRRRKWWK..',
+      '..KDDKDDDDKDDK..',
+      '...KKKKKKKKKK...',
       '................',
       '................',
       '................',

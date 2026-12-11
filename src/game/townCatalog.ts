@@ -139,9 +139,9 @@ export const SHOP_CATALOG: Record<ShopId, ShopDefinition> = {
       'Se a escuridão piscar para você, pisque com mais luz e esporos dourados. Só não tente enfiar mais de 2 frascos de óleo na bolsa.',
     signLines: ['ATELIE DE', 'LANTERNAS', 'OLEO & PAVIO'],
     accentHex: 0xffb34d,
-    localX: -4.2,
-    localZ: 4.5,
-    rotY: Math.PI * 0.2,
+    localX: -9.3,
+    localZ: 9.75,
+    rotY: Math.PI,
     offers: [
       {
         id: 'lantern_capacity',
@@ -181,9 +181,9 @@ export const SHOP_CATALOG: Record<ShopId, ShopDefinition> = {
       'Alforjes reforçados para a libélula e capas costuradas com musgo espesso para aguentar a floresta noturna.',
     signLines: ['ARMAZEM DE', 'ALFORJES', 'BOLSOS & CAPAS'],
     accentHex: 0x62f5c0,
-    localX: 4.2,
-    localZ: 4.5,
-    rotY: -Math.PI * 0.2,
+    localX: 9.3,
+    localZ: 9.75,
+    rotY: Math.PI,
     offers: [
       {
         id: 'bag_expansion',
@@ -215,9 +215,9 @@ export const SHOP_CATALOG: Record<ShopId, ShopDefinition> = {
       'Cobre martelado para o caldeirão render frascos extras na estante, além de lágrimas do espelho e óleo para sua viagem.',
     signLines: ['FRASCOS E', 'CALDEIRAO', 'COBRE & ROLHAS'],
     accentHex: 0x99b8ff,
-    localX: -4.4,
-    localZ: 4.4,
-    rotY: Math.PI * 0.22,
+    localX: -9.3,
+    localZ: 9.75,
+    rotY: Math.PI,
     offers: [
       {
         id: 'copper_cauldron',
@@ -274,9 +274,9 @@ export const SHOP_CATALOG: Record<ShopId, ShopDefinition> = {
       'Se a Névoa da Encruzilhada embaralhar suas placas de novo, confie no pergaminho — e leve lentes de precisão para sua Polaroid enxergar mais perto ou mais aberto.',
     signLines: ['BANCA DE', 'MAPAS & LENTES', 'ATALHOS & ZOOM'],
     accentHex: 0xc29eff,
-    localX: 4.4,
-    localZ: 4.4,
-    rotY: -Math.PI * 0.22,
+    localX: 9.3,
+    localZ: 9.75,
+    rotY: Math.PI,
     offers: [
       {
         id: 'shortcut_chart',
@@ -320,9 +320,9 @@ export const SHOP_CATALOG: Record<ShopId, ShopDefinition> = {
       'Seiva rara das raízes fundas, óleo fresco e doces para enganar Fadas-Gralha no escuro.',
     signLines: ['BOTICA DE', 'VIAGEM', 'SEIVA & OLEO'],
     accentHex: 0xff82a9,
-    localX: -4.2,
-    localZ: 4.4,
-    rotY: Math.PI * 0.22,
+    localX: -9.3,
+    localZ: 9.75,
+    rotY: Math.PI,
     offers: [
       {
         id: 'willow_oil_refill',
@@ -370,9 +370,9 @@ export const SHOP_CATALOG: Record<ShopId, ShopDefinition> = {
       'Arnês aerodinâmico de cipó e couro! Sua libélula vai cortar a chuva noturna muito mais rápido.',
     signLines: ['OFICINA DA', 'LIBELULA', 'ARNES DE VOO'],
     accentHex: 0x5df2a2,
-    localX: 4.2,
-    localZ: 4.4,
-    rotY: -Math.PI * 0.22,
+    localX: 9.3,
+    localZ: 9.75,
+    rotY: Math.PI,
     offers: [
       {
         id: 'wing_tuning',
@@ -384,6 +384,15 @@ export const SHOP_CATALOG: Record<ShopId, ShopDefinition> = {
           u.dragonflySpeedLevel >= MAX_UPGRADE_LEVEL
             ? 'MÁXIMO'
             : `Nível ${u.dragonflySpeedLevel}/3`,
+      },
+      {
+        id: 'dragonfly_dual_cargo',
+        name: 'Traseira de Madeira (2 Encomendas)',
+        cost: 65,
+        effectText:
+          'Instala um bagageiro de madeira na traseira da libélula para levar até 2 encomendas ao mesmo tempo',
+        isAvailable: (u) => !u.dragonflyDualCargo,
+        statusLabel: (u) => (u.dragonflyDualCargo ? 'INSTALADO' : 'Capacidade: 1 -> 2 caixas'),
       },
     ],
   },
@@ -401,7 +410,12 @@ export function createInitialUpgrades(): PlayerUpgrades {
     cauldronLevel: 0,
     cameraLensLevel: 0,
     cameraWideAngleLevel: 0,
+    dragonflyDualCargo: false,
   };
+}
+
+export function getMaxActiveParcels(upgrades: Pick<PlayerUpgrades, 'dragonflyDualCargo'>): number {
+  return upgrades.dragonflyDualCargo ? 2 : 1;
 }
 
 export function createInitialConsumables(): SpecialConsumables {
@@ -618,6 +632,9 @@ export function purchaseShopOffer(
         nextUpgrades.dragonflyAgilityLevel + 1
       );
       break;
+    case 'dragonfly_dual_cargo':
+      nextUpgrades.dragonflyDualCargo = true;
+      break;
   }
 
   return {
@@ -640,20 +657,21 @@ export function getRecipientDialogue(order: DeliveryOrder): {
   greeting: string;
   deliveredLine: string;
 } {
+  const houseSuffix = order.houseLabel ? ` aqui em ${order.houseLabel}` : '';
   if (order.townId === 'mushroom_skylight') {
     return {
-      greeting: `Olha só, ${order.recipient} esperando sob os esporos! Trouxe meu ${order.potionName} (${order.tag})?`,
+      greeting: `Olha só, ${order.recipient} esperando sob os esporos${houseSuffix}! Trouxe meu ${order.potionName} (${order.tag})?`,
       deliveredLine: `Perfeito! Meus cogumelos de estimação já estavam suspirando de melancolia. Tome suas moedas de casca!`,
     };
   }
   if (order.townId === 'mirror_bridge') {
     return {
-      greeting: `O canal refletiu a luz do seu lampião antes mesmo de você chegar. Trouxe o ${order.potionName}?`,
+      greeting: `O canal refletiu a luz do seu lampião antes mesmo de você chegar${houseSuffix}. Trouxe o ${order.potionName}?`,
       deliveredLine: `Que brilho macabro e adorável neste frasco! A ponte dorme tranquila hoje. Aqui estão suas moedas de casca.`,
     };
   }
   return {
-    greeting: `As raízes do salgueiro sussurraram seu nome. A entrega de ${order.potionName} veio inteira?`,
+    greeting: `As raízes do salgueiro sussurraram seu nome${houseSuffix}. A entrega de ${order.potionName} veio inteira?`,
     deliveredLine: `Cheirinho de cinza fresca e sobrevivência! O salgueiro agradece com um punhado de moedas de casca.`,
   };
 }

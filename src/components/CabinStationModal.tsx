@@ -22,7 +22,7 @@ interface CabinStationModalProps {
   hud: HudSnapshot;
   onClose: () => void;
   onSelectOrder: (orderId: string) => { ok: boolean; message: string } | void;
-  onAbandonOrder: () => void;
+  onAbandonOrder: (orderId?: string) => void;
   onPlantSeed: (seedId: PlantIngredientId) => void;
 }
 
@@ -78,7 +78,7 @@ export const CabinStationModal: React.FC<CabinStationModalProps> = ({
 
   useEffect(() => {
     setConfirmAbandon(false);
-  }, [hud.activeContractOrderId]);
+  }, [hud.activeContractOrderIds, hud.activeOrderBoardOrderId]);
 
   useEffect(() => {
     const stopRaf = () => {
@@ -193,8 +193,17 @@ export const CabinStationModal: React.FC<CabinStationModalProps> = ({
   const displayOrder = currentInspectedOrder ?? lastViewedOrderRef.current;
   if ((isOrderBoardOpen || scrollAnim.phase !== 'closed') && displayOrder) {
     const isClosing = scrollAnim.phase === 'closing';
-    const isSelected = hud.activeContractOrderId === displayOrder.id && !displayOrder.delivered;
+    const activeIds =
+      hud.activeContractOrderIds && hud.activeContractOrderIds.length > 0
+        ? hud.activeContractOrderIds
+        : hud.activeContractOrderId
+        ? [hud.activeContractOrderId]
+        : [];
+    const maxContracts = hud.upgrades.dragonflyDualCargo ? 2 : 1;
+    const isSelected = activeIds.includes(displayOrder.id) && !displayOrder.delivered;
     const reward = computeDeliveryReward(displayOrder, hud.upgrades);
+    const carriedForThisOrder =
+      hud.carriedParcels?.find((p) => p.orderId === displayOrder.id) ?? null;
     const packedCount = hud.packedBoxes[displayOrder.townId];
     const looseCount = hud.craftedPotions[displayOrder.potionId];
     const [ingA, ingB] = POTION_RECIPES[displayOrder.potionId];
@@ -248,6 +257,10 @@ export const CabinStationModal: React.FC<CabinStationModalProps> = ({
                   Pedido #{displayOrder.orderNumber}
                   {isSelected ? ' · Contrato Ativo' : ''}
                 </div>
+                <div className="mt-0.5 text-[11px] font-bold text-[#4a2b14]">
+                  Carga: {activeIds.length}/{maxContracts}{' '}
+                  {hud.upgrades.dragonflyDualCargo ? '(Traseira da Libélula)' : ''}
+                </div>
                 <h2
                   id="order-scroll-title"
                   className={`mt-1 text-xl font-bold leading-snug text-[#1f1208] ${
@@ -256,6 +269,11 @@ export const CabinStationModal: React.FC<CabinStationModalProps> = ({
                 >
                   {displayOrder.townName}
                 </h2>
+                {displayOrder.houseLabel && (
+                  <div className="mt-0.5 text-xs font-bold text-[#4a2b14]">
+                    Ponto: {displayOrder.houseLabel}
+                  </div>
+                )}
                 <div className="mt-0.5 text-sm text-[#1f1208]">
                   Cliente: {displayOrder.recipient}
                 </div>
@@ -308,9 +326,12 @@ export const CabinStationModal: React.FC<CabinStationModalProps> = ({
             </div>
 
             <div className="mt-4 border-t border-[#4a2b14]/45 pt-3 text-sm font-bold text-[#1f1208]">
-              {(packedCount > 0 || looseCount > 0) && !displayOrder.delivered && (
+              {(carriedForThisOrder || (!hud.carriedParcels?.length && packedCount > 0) || looseCount > 0) &&
+                !displayOrder.delivered && (
                 <div className="mb-2 text-xs font-bold text-[#1f1208]">
-                  {packedCount > 0
+                  {carriedForThisOrder
+                    ? `Caixa lacrada (${carriedForThisOrder.slot === 'rack' ? 'Traseira' : 'Em Mãos'})`
+                    : !hud.carriedParcels?.length && packedCount > 0
                     ? `Caixa lacrada (${packedCount}x)`
                     : `Poção pronta (${looseCount}x)`}
                 </div>
@@ -335,7 +356,7 @@ export const CabinStationModal: React.FC<CabinStationModalProps> = ({
                       <button
                         type="button"
                         onClick={() => {
-                          onAbandonOrder();
+                          onAbandonOrder(displayOrder.id);
                           setConfirmAbandon(false);
                           setBoardWarning(null);
                         }}

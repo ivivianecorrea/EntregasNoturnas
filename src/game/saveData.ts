@@ -22,6 +22,7 @@ import {
   MAX_CABIN_OIL_CHARGES,
 } from './townCatalog';
 import type {
+  CarriedParcel,
   DeliveryOrder,
   GameSettings,
   GardenBedStatus,
@@ -84,6 +85,9 @@ export interface SerializableGameProgress {
   tutorialCompleted: boolean;
   tutorialReturnedToCabin: boolean;
   activeContractOrderId: string | null;
+  activeContractOrderIds?: string[];
+  carriedParcels?: CarriedParcel[];
+  nextOrderSequence?: number;
   deliveries: DeliveryOrder[];
   ingredients: IngredientInventory;
   seeds: PlantSeedInventory;
@@ -169,6 +173,7 @@ export function sanitizeSerializableProgress(
       3,
       intNonNeg(rawUpg.cameraWideAngleLevel, defaultUpgrades.cameraWideAngleLevel)
     ),
+    dragonflyDualCargo: Boolean(rawUpg.dragonflyDualCargo),
   };
 
   const defaultCons = createInitialConsumables();
@@ -208,6 +213,8 @@ export function sanitizeSerializableProgress(
             townId: item.townId ?? fallback.townId,
             townName: typeof item.townName === 'string' ? item.townName : fallback.townName,
             recipient: typeof item.recipient === 'string' ? item.recipient : fallback.recipient,
+            houseId: typeof item.houseId === 'string' ? item.houseId : fallback.houseId,
+            houseLabel: typeof item.houseLabel === 'string' ? item.houseLabel : fallback.houseLabel,
             potionId: asPotionOrNull(item.potionId) ?? fallback.potionId,
             potionName:
               typeof item.potionName === 'string' ? item.potionName : fallback.potionName,
@@ -226,6 +233,58 @@ export function sanitizeSerializableProgress(
     deliveries.some((d) => d.id === src.activeContractOrderId && !d.delivered)
       ? src.activeContractOrderId
       : null;
+
+  const maxContracts = upgrades.dragonflyDualCargo ? 2 : 1;
+  const rawActiveIds = Array.isArray(src.activeContractOrderIds)
+    ? src.activeContractOrderIds
+    : activeContractOrderId
+    ? [activeContractOrderId]
+    : [];
+  const activeContractOrderIds = Array.from(
+    new Set(
+      rawActiveIds.filter(
+        (id): id is string =>
+          typeof id === 'string' && deliveries.some((d) => d.id === id && !d.delivered)
+      )
+    )
+  ).slice(0, maxContracts);
+  const resolvedPrimaryContractId = activeContractOrderIds[0] ?? activeContractOrderId ?? null;
+
+  const rawCarriedParcels = Array.isArray(src.carriedParcels) ? src.carriedParcels : [];
+  const carriedParcels: CarriedParcel[] = [];
+  for (const rawP of rawCarriedParcels) {
+    if (carriedParcels.length >= maxContracts) break;
+    if (typeof rawP !== 'object' || rawP === null) continue;
+    const p = rawP as Partial<CarriedParcel>;
+    if (typeof p.orderId !== 'string') continue;
+    const matchingOrder = deliveries.find((d) => d.id === p.orderId && !d.delivered);
+    if (!matchingOrder) continue;
+    if (carriedParcels.some((existing) => existing.orderId === p.orderId)) continue;
+    const slot: 'hand' | 'rack' =
+      p.slot === 'rack' && upgrades.dragonflyDualCargo && carriedParcels.some((e) => e.slot === 'hand')
+        ? 'rack'
+        : carriedParcels.some((e) => e.slot === 'hand')
+        ? 'rack'
+        : 'hand';
+    carriedParcels.push({
+      orderId: matchingOrder.id,
+      townId: matchingOrder.townId,
+      townName: matchingOrder.townName,
+      recipient: matchingOrder.recipient,
+      houseId: matchingOrder.houseId,
+      houseLabel: matchingOrder.houseLabel,
+      potionId: matchingOrder.potionId,
+      potionName: matchingOrder.potionName,
+      reinforced: Boolean(p.reinforced),
+      slot,
+    });
+  }
+  const maxOrderNum = deliveries.reduce((m, d) => Math.max(m, d.orderNumber), 0);
+  const nextOrderSequence = Math.max(
+    maxOrderNum + 1,
+    completedDeliveriesCount + 1,
+    intNonNeg(src.nextOrderSequence, maxOrderNum + 1)
+  );
 
   const rawShelf = Array.isArray(src.shelfSlots) ? src.shelfSlots : createEmptyShelfSlots();
   const shelfSlots: (PotionId | null)[] = Array.from({ length: SHELF_SLOT_COUNT }, (_, idx) =>
@@ -295,7 +354,10 @@ export function sanitizeSerializableProgress(
     completedDeliveriesCount,
     tutorialCompleted: Boolean(src.tutorialCompleted),
     tutorialReturnedToCabin: Boolean(src.tutorialReturnedToCabin),
-    activeContractOrderId,
+    activeContractOrderId: resolvedPrimaryContractId,
+    activeContractOrderIds,
+    carriedParcels,
+    nextOrderSequence,
     deliveries,
     ingredients: clampRecordNumbers(src.ingredients, createEmptyIngredients()),
     seeds: clampRecordNumbers(src.seeds, createEmptySeeds()),

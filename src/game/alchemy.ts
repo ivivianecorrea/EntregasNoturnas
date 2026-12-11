@@ -1,5 +1,14 @@
 import { isNightPeriod } from './timeCycle';
+import {
+  TOWN_A,
+  TOWN_B,
+  TOWN_C,
+  TOWN_DELIVERY_SPOTS,
+  TOWN_NAMES,
+} from './townLayout';
+export { TOWN_A, TOWN_B, TOWN_C, TOWN_NAMES };
 import type {
+  CarriedParcel,
   DeliveryOrder,
   HudSnapshot,
   IngredientId,
@@ -178,6 +187,28 @@ export function getDeliveryHudStatus(
     contractLine: '',
     stepLine: '',
   };
+}
+
+export function shouldShowContractHudBlock(
+  hud: Pick<HudSnapshot, 'tutorialCompleted'>,
+  activeContractCount: number
+): boolean {
+  return Boolean(hud.tutorialCompleted) && activeContractCount > 0;
+}
+
+export function shouldShowNightRiskHudBlock(
+  hud: Pick<
+    HudSnapshot,
+    'tutorialCompleted' | 'inCrossroadsFog' | 'onSafeShortcut' | 'nightEscalation' | 'weatherState'
+  >
+): boolean {
+  return (
+    Boolean(hud.tutorialCompleted) &&
+    (hud.inCrossroadsFog ||
+      hud.onSafeShortcut ||
+      hud.nightEscalation > 0.1 ||
+      hud.weatherState !== 'clear')
+  );
 }
 
 export const TUTORIAL_COMPLETION_COIN_REWARD = 20;
@@ -975,6 +1006,280 @@ export function createOrdersPreservingActiveContract(
   };
 }
 
+export function selectOrderContracts(
+  orderId: string,
+  activeContractOrderIds: ReadonlyArray<string>,
+  deliveries: DeliveryOrder[],
+  carriedParcels: ReadonlyArray<CarriedParcel>,
+  droppedBoxTownId: TownId | null = null,
+  isNight = true,
+  maxContracts = 1
+): {
+  ok: boolean;
+  activeContractOrderIds: string[];
+  message: string;
+} {
+  const cap = Math.max(1, Math.min(2, Math.floor(maxContracts)));
+  const cleanActive = activeContractOrderIds.filter((id) =>
+    deliveries.some((d) => d.id === id && !d.delivered)
+  );
+
+  if (!isNight) {
+    return {
+      ok: false,
+      activeContractOrderIds: cleanActive,
+      message: 'Nenhum pedido disponível durante o dia. Volte ao anoitecer.',
+    };
+  }
+
+  const target = deliveries.find((d) => d.id === orderId);
+  if (!target) {
+    return {
+      ok: false,
+      activeContractOrderIds: cleanActive,
+      message: 'Pedido não encontrado no Mural.',
+    };
+  }
+  if (target.delivered) {
+    return {
+      ok: false,
+      activeContractOrderIds: cleanActive,
+      message: 'Esta entrega já foi concluída hoje!',
+    };
+  }
+
+  if (cleanActive.includes(target.id)) {
+    return {
+      ok: true,
+      activeContractOrderIds: cleanActive,
+      message: `Contrato ativo: Entrega #${target.orderNumber} (${target.townName}).`,
+    };
+  }
+
+  const occupiedCount = Math.max(
+    cleanActive.length,
+    carriedParcels.length + (droppedBoxTownId ? 1 : 0)
+  );
+  if (occupiedCount >= cap) {
+    return {
+      ok: false,
+      activeContractOrderIds: cleanActive,
+      message:
+        cap >= 2
+          ? 'Você já está com 2 encomendas/contratos ativos (mão + traseira da libélula).'
+          : 'Conclua ou embale sua entrega atual primeiro.',
+    };
+  }
+
+  const nextActive = [...cleanActive, target.id];
+  return {
+    ok: true,
+    activeContractOrderIds: nextActive,
+    message:
+      nextActive.length >= 2
+        ? `2º Contrato aceito: ${target.potionName} para ${target.townName}!`
+        : `Contrato aceito: ${target.potionName} para ${target.townName}!`,
+  };
+}
+
+export function derivePackedBoxesFromParcels(
+  parcels: ReadonlyArray<Pick<CarriedParcel, 'townId'>>
+): PackedBoxInventory {
+  const out = createEmptyPackedBoxes();
+  for (const p of parcels) {
+    out[p.townId] = (out[p.townId] ?? 0) + 1;
+  }
+  return out;
+}
+
+export function swapCarriedParcelSlots(
+  parcels: ReadonlyArray<CarriedParcel>
+): { ok: boolean; parcels: CarriedParcel[]; message: string } {
+  if (parcels.length <= 1) {
+    return {
+      ok: false,
+      parcels: [...parcels],
+      message: 'Você só está carregando 1 encomenda no momento.',
+    };
+  }
+  const swapped = parcels.map((p) => ({
+    ...p,
+    slot: p.slot === 'hand' ? ('rack' as const) : ('hand' as const),
+  }));
+  const handNow = swapped.find((p) => p.slot === 'hand') ?? swapped[0];
+  return {
+    ok: true,
+    parcels: swapped,
+    message: `Agora segurando na mão: ${handNow.potionName} -> ${handNow.recipient} (${handNow.townName}).`,
+  };
+}
+
+export function packOrderIntoCarriedParcels(
+  order: DeliveryOrder,
+  craftedPotions: PotionInventory,
+  carriedParcels: ReadonlyArray<CarriedParcel>,
+  activeContractOrderIds: ReadonlyArray<string>,
+  maxParcels = 1,
+  reinforced = false
+): {
+  ok: boolean;
+  craftedPotions: PotionInventory;
+  carriedParcels: CarriedParcel[];
+  packedBoxes: PackedBoxInventory;
+  packedSlot: 'hand' | 'rack' | null;
+  message: string;
+} {
+  const cap = Math.max(1, Math.min(2, Math.floor(maxParcels)));
+  if (activeContractOrderIds.length === 0) {
+    return {
+      ok: false,
+      craftedPotions,
+      carriedParcels: [...carriedParcels],
+      packedBoxes: derivePackedBoxesFromParcels(carriedParcels),
+      packedSlot: null,
+      message: 'Escolha primeiro um pedido ativo no Mural de Pedidos.',
+    };
+  }
+  if (!activeContractOrderIds.includes(order.id)) {
+    return {
+      ok: false,
+      craftedPotions,
+      carriedParcels: [...carriedParcels],
+      packedBoxes: derivePackedBoxesFromParcels(carriedParcels),
+      packedSlot: null,
+      message: 'Apenas a poção de um pedido selecionado no Mural pode ser embalada.',
+    };
+  }
+  if (carriedParcels.some((p) => p.orderId === order.id)) {
+    return {
+      ok: false,
+      craftedPotions,
+      carriedParcels: [...carriedParcels],
+      packedBoxes: derivePackedBoxesFromParcels(carriedParcels),
+      packedSlot: null,
+      message: `A encomenda do Pedido #${order.orderNumber} já está embalada!`,
+    };
+  }
+  if (carriedParcels.length >= cap) {
+    return {
+      ok: false,
+      craftedPotions,
+      carriedParcels: [...carriedParcels],
+      packedBoxes: derivePackedBoxesFromParcels(carriedParcels),
+      packedSlot: null,
+      message:
+        cap >= 2
+          ? 'Mão e traseira da libélula já estão ocupadas com 2 encomendas.'
+          : 'Conclua ou entregue sua encomenda atual antes de embalar outra.',
+    };
+  }
+  if ((craftedPotions[order.potionId] ?? 0) <= 0) {
+    return {
+      ok: false,
+      craftedPotions,
+      carriedParcels: [...carriedParcels],
+      packedBoxes: derivePackedBoxesFromParcels(carriedParcels),
+      packedSlot: null,
+      message: `Falta preparar ${order.potionName} solta no Caldeirão antes de embalar.`,
+    };
+  }
+
+  const hasHand = carriedParcels.some((p) => p.slot === 'hand');
+  const slot: 'hand' | 'rack' = hasHand ? 'rack' : 'hand';
+  const nextPotions: PotionInventory = {
+    ...craftedPotions,
+    [order.potionId]: craftedPotions[order.potionId] - 1,
+  };
+  const newParcel: CarriedParcel = {
+    orderId: order.id,
+    townId: order.townId,
+    townName: order.townName,
+    recipient: order.recipient,
+    houseId: order.houseId,
+    houseLabel: order.houseLabel,
+    potionId: order.potionId,
+    potionName: order.potionName,
+    reinforced,
+    slot,
+  };
+  const nextParcels = [...carriedParcels, newParcel];
+  return {
+    ok: true,
+    craftedPotions: nextPotions,
+    carriedParcels: nextParcels,
+    packedBoxes: derivePackedBoxesFromParcels(nextParcels),
+    packedSlot: slot,
+    message:
+      slot === 'rack'
+        ? `${getPackedBoxLabel(order.townName)} lacrada e acomodada na traseira de madeira da libélula!`
+        : `${getPackedBoxLabel(order.townName)} lacrada com palha, barbante e cera!`,
+  };
+}
+
+export function abandonOrderContract(
+  orderIdToAbandon: string | null,
+  activeContractOrderIds: ReadonlyArray<string>,
+  deliveries: DeliveryOrder[],
+  craftedPotions: PotionInventory,
+  carriedParcels: ReadonlyArray<CarriedParcel>,
+  droppedBoxTownId: TownId | null = null
+): {
+  ok: boolean;
+  activeContractOrderIds: string[];
+  craftedPotions: PotionInventory;
+  carriedParcels: CarriedParcel[];
+  packedBoxes: PackedBoxInventory;
+  droppedBoxTownId: TownId | null;
+  refundedPotion: boolean;
+  message: string;
+} {
+  const targetId = orderIdToAbandon ?? activeContractOrderIds[activeContractOrderIds.length - 1] ?? null;
+  const active = targetId
+    ? deliveries.find((d) => d.id === targetId && !d.delivered) ?? null
+    : null;
+
+  if (!active || !activeContractOrderIds.includes(active.id)) {
+    return {
+      ok: false,
+      activeContractOrderIds: [...activeContractOrderIds],
+      craftedPotions,
+      carriedParcels: [...carriedParcels],
+      packedBoxes: derivePackedBoxesFromParcels(carriedParcels),
+      droppedBoxTownId,
+      refundedPotion: false,
+      message: 'Nenhum contrato ativo para cancelar.',
+    };
+  }
+
+  const nextIds = activeContractOrderIds.filter((id) => id !== active.id);
+  const matchingParcels = carriedParcels.filter((p) => p.orderId === active.id);
+  let remainingParcels = carriedParcels.filter((p) => p.orderId !== active.id);
+  // If only a rack parcel remains, move it to hand for convenience
+  if (remainingParcels.length === 1 && remainingParcels[0].slot === 'rack') {
+    remainingParcels = [{ ...remainingParcels[0], slot: 'hand' }];
+  }
+
+  const nextPotions: PotionInventory = { ...craftedPotions };
+  if (matchingParcels.length > 0) {
+    nextPotions[active.potionId] = (nextPotions[active.potionId] ?? 0) + matchingParcels.length;
+  }
+  const nextDropped = droppedBoxTownId === active.townId ? null : droppedBoxTownId;
+
+  return {
+    ok: true,
+    activeContractOrderIds: nextIds,
+    craftedPotions: nextPotions,
+    carriedParcels: remainingParcels,
+    packedBoxes: derivePackedBoxesFromParcels(remainingParcels),
+    droppedBoxTownId: nextDropped,
+    refundedPotion: matchingParcels.length > 0,
+    message:
+      matchingParcels.length > 0
+        ? `Você desistiu do Pedido #${active.orderNumber}. A poção retornou solta para sua bolsa.`
+        : `Você desistiu do Pedido #${active.orderNumber}.`,
+  };
+}
+
 export function packPotionIntoBox(
   order: DeliveryOrder,
   craftedPotions: PotionInventory,
@@ -1476,14 +1781,28 @@ export function evaluateCauldronMix(items: IngredientId[]): CauldronMixEvaluatio
   };
 }
 
-export const TOWN_A = { x: -340, z: 360 };
-export const TOWN_B = { x: 355, z: 375 };
-export const TOWN_C = { x: 12, z: 485 };
+export const TOWN_IDS: readonly TownId[] = [
+  'mushroom_skylight',
+  'mirror_bridge',
+  'willow_root',
+];
 
-export const TOWN_NAMES: Record<TownId, string> = {
-  mushroom_skylight: 'Clarabóia dos Cogumelos',
-  mirror_bridge: "Ponte do Espelho d'Água",
-  willow_root: 'Raiz Oca do Salgueiro',
+const TOWN_COORDS_BY_ID: Record<TownId, { x: number; z: number }> = {
+  mushroom_skylight: TOWN_A,
+  mirror_bridge: TOWN_B,
+  willow_root: TOWN_C,
+};
+
+const TOWN_POTION_BY_ID: Record<TownId, PotionId> = {
+  mushroom_skylight: 'elixir_orvalho',
+  mirror_bridge: 'tonico_nevoa',
+  willow_root: 'essencia_cinzas',
+};
+
+const TOWN_RECIPE_LABEL_BY_ID: Record<TownId, string> = {
+  mushroom_skylight: 'Flor-de-Orvalho + Cogumelo Vidro',
+  mirror_bridge: 'Cogumelo Vidro + Folha de Cinza',
+  willow_root: 'Flor-de-Orvalho + Folha de Cinza',
 };
 
 const RECIPIENTS_A = ['Boticária Elara', 'Esporólogo Milo', 'Guardião Ivo'];
@@ -1491,9 +1810,134 @@ const RECIPIENTS_B = ['Faroleiro Orin', 'Barqueira Selene', 'Vidraceiro Bram'];
 const RECIPIENTS_C = ['Tecelã Nori', 'Escultor Tarek', 'Vigia Lira'];
 const TAG_POOL: OrderTag[] = ['frasco frágil', 'entrega urgente', 'receita pura', 'selo noturno'];
 
+function clampUnitRng(rng: () => number): number {
+  const v = rng();
+  if (!Number.isFinite(v)) return 0;
+  return Math.max(0, Math.min(0.9999999, v));
+}
+
+export function pickIndependentRandomTownId(rng: () => number = Math.random): TownId {
+  return TOWN_IDS[Math.floor(clampUnitRng(rng) * TOWN_IDS.length)];
+}
+
+export function generateRandomDeliveryOrder(
+  orderNumber: number,
+  rng: () => number = Math.random,
+  forcedTownId?: TownId
+): DeliveryOrder {
+  const townId = forcedTownId ?? pickIndependentRandomTownId(rng);
+  const spots = TOWN_DELIVERY_SPOTS[townId];
+  const spot = spots[Math.floor(clampUnitRng(rng) * spots.length)];
+  const center = TOWN_COORDS_BY_ID[townId];
+  const potionId = TOWN_POTION_BY_ID[townId];
+  const tag = TAG_POOL[Math.floor(clampUnitRng(rng) * TAG_POOL.length)];
+  const safeNum = Math.max(1, Math.floor(orderNumber));
+
+  return {
+    id: `order-${safeNum}-${spot.spotId}`,
+    orderNumber: safeNum,
+    townId,
+    townName: TOWN_NAMES[townId],
+    recipient: spot.recipientName,
+    houseId: spot.spotId,
+    houseLabel: spot.houseLabel,
+    potionId,
+    potionName: POTION_NAMES[potionId],
+    recipeLabel: TOWN_RECIPE_LABEL_BY_ID[townId],
+    tag,
+    x: center.x + spot.standX,
+    z: center.z + spot.standZ,
+    delivered: false,
+  };
+}
+
+export function createIndependentOrdersForNight(
+  count = 3,
+  startingOrderNumber = 1,
+  rng: () => number = Math.random
+): DeliveryOrder[] {
+  const base = Math.max(1, Math.floor(startingOrderNumber));
+  return Array.from({ length: count }, (_, idx) =>
+    generateRandomDeliveryOrder(base + idx, rng)
+  );
+}
+
+export function replenishDeliveredOrderSlot(
+  deliveries: ReadonlyArray<DeliveryOrder>,
+  deliveredOrderId: string,
+  nextOrderNumber: number,
+  rng: () => number = Math.random
+): { deliveries: DeliveryOrder[]; newOrder: DeliveryOrder } {
+  const newOrder = generateRandomDeliveryOrder(nextOrderNumber, rng);
+  const idx = deliveries.findIndex((d) => d.id === deliveredOrderId);
+  if (idx >= 0) {
+    const next = deliveries.map((d, i) => (i === idx ? newOrder : d));
+    return { deliveries: next, newOrder };
+  }
+  const next = [...deliveries];
+  if (next.length < 3) {
+    next.push(newOrder);
+  } else {
+    next[0] = newOrder;
+  }
+  return { deliveries: next, newOrder };
+}
+
+export function createOrdersPreservingActiveContracts(
+  day: number,
+  completedDeliveriesCount: number,
+  previousDeliveries: ReadonlyArray<DeliveryOrder>,
+  activeContractOrderIds: ReadonlyArray<string>,
+  rng: () => number = Math.random
+): {
+  deliveries: DeliveryOrder[];
+  activeContractOrderIds: string[];
+  nextOrderSequence: number;
+} {
+  const preserved: DeliveryOrder[] = [];
+  for (const id of activeContractOrderIds) {
+    const found = previousDeliveries.find((d) => d.id === id && !d.delivered);
+    if (found && !preserved.some((p) => p.id === found.id)) {
+      preserved.push({ ...found });
+    }
+  }
+
+  let seq = Math.max(
+    completedDeliveriesCount + 1,
+    previousDeliveries.reduce((m, o) => Math.max(m, o.orderNumber), 0) + 1
+  );
+  if (day <= 1 && preserved.length === 0 && previousDeliveries.length === 0) {
+    const initial = createOrdersForDay(1, 1);
+    return {
+      deliveries: initial,
+      activeContractOrderIds: [],
+      nextOrderSequence: 4,
+    };
+  }
+
+  const slots: DeliveryOrder[] = [];
+  for (let i = 0; i < 3; i++) {
+    if (i < preserved.length) {
+      slots.push(preserved[i]);
+    } else {
+      slots.push(generateRandomDeliveryOrder(seq, rng));
+      seq += 1;
+    }
+  }
+
+  return {
+    deliveries: slots,
+    activeContractOrderIds: preserved.map((p) => p.id),
+    nextOrderSequence: seq,
+  };
+}
+
 export function createOrdersForDay(day: number, startingOrderNumber?: number): DeliveryOrder[] {
   const idx = Math.max(0, day - 1);
   const baseOrder = startingOrderNumber ?? idx * 3 + 1;
+  const spotA = TOWN_DELIVERY_SPOTS.mushroom_skylight[idx % TOWN_DELIVERY_SPOTS.mushroom_skylight.length];
+  const spotB = TOWN_DELIVERY_SPOTS.mirror_bridge[idx % TOWN_DELIVERY_SPOTS.mirror_bridge.length];
+  const spotC = TOWN_DELIVERY_SPOTS.willow_root[idx % TOWN_DELIVERY_SPOTS.willow_root.length];
   return [
     {
       id: 'order-moss',
@@ -1501,12 +1945,14 @@ export function createOrdersForDay(day: number, startingOrderNumber?: number): D
       townId: 'mushroom_skylight',
       townName: TOWN_NAMES.mushroom_skylight,
       recipient: RECIPIENTS_A[idx % RECIPIENTS_A.length],
+      houseId: spotA.spotId,
+      houseLabel: spotA.houseLabel,
       potionId: 'elixir_orvalho',
       potionName: POTION_NAMES.elixir_orvalho,
-      recipeLabel: 'Flor-de-Orvalho + Cogumelo Vidro',
+      recipeLabel: TOWN_RECIPE_LABEL_BY_ID.mushroom_skylight,
       tag: TAG_POOL[idx % TAG_POOL.length],
-      x: TOWN_A.x,
-      z: TOWN_A.z - 1.5,
+      x: TOWN_A.x + spotA.standX,
+      z: TOWN_A.z + spotA.standZ,
       delivered: false,
     },
     {
@@ -1515,12 +1961,14 @@ export function createOrdersForDay(day: number, startingOrderNumber?: number): D
       townId: 'mirror_bridge',
       townName: TOWN_NAMES.mirror_bridge,
       recipient: RECIPIENTS_B[idx % RECIPIENTS_B.length],
+      houseId: spotB.spotId,
+      houseLabel: spotB.houseLabel,
       potionId: 'tonico_nevoa',
       potionName: POTION_NAMES.tonico_nevoa,
-      recipeLabel: 'Cogumelo Vidro + Folha de Cinza',
+      recipeLabel: TOWN_RECIPE_LABEL_BY_ID.mirror_bridge,
       tag: TAG_POOL[(idx + 1) % TAG_POOL.length],
-      x: TOWN_B.x,
-      z: TOWN_B.z - 1.5,
+      x: TOWN_B.x + spotB.standX,
+      z: TOWN_B.z + spotB.standZ,
       delivered: false,
     },
     {
@@ -1529,12 +1977,14 @@ export function createOrdersForDay(day: number, startingOrderNumber?: number): D
       townId: 'willow_root',
       townName: TOWN_NAMES.willow_root,
       recipient: RECIPIENTS_C[idx % RECIPIENTS_C.length],
+      houseId: spotC.spotId,
+      houseLabel: spotC.houseLabel,
       potionId: 'essencia_cinzas',
       potionName: POTION_NAMES.essencia_cinzas,
-      recipeLabel: 'Flor-de-Orvalho + Folha de Cinza',
+      recipeLabel: TOWN_RECIPE_LABEL_BY_ID.willow_root,
       tag: TAG_POOL[(idx + 2) % TAG_POOL.length],
-      x: TOWN_C.x,
-      z: TOWN_C.z - 1.5,
+      x: TOWN_C.x + spotC.standX,
+      z: TOWN_C.z + spotC.standZ,
       delivered: false,
     },
   ];

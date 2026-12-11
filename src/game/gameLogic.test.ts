@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { animateNightMonsterVisual, buildNightMonsters, type NightMonsterVisual } from './monsterBuilder';
 import {
   abandonActiveOrder,
+  abandonOrderContract,
   canStartHealPotion,
   CAULDRON_RECIPE_BOOK,
   countShelfPotions,
@@ -11,11 +12,14 @@ import {
   createEmptyPotions,
   createEmptySeeds,
   createEmptyShelfSlots,
+  createIndependentOrdersForNight,
   createOrdersForDay,
   createOrdersPreservingActiveContract,
+  createOrdersPreservingActiveContracts,
   evaluateCauldronMix,
   findFirstEmptyShelfSlot,
   formatDayDeliveriesHudLine,
+  generateRandomDeliveryOrder,
   getDeliveryHudStatus,
   getFirstDeliveryTutorialStep,
   getOrderBoardVisibleSlots,
@@ -24,17 +28,34 @@ import {
   HEAL_ANIM_DURATION,
   HEAL_POTION_AMOUNT,
   MAX_CAULDRON_INGREDIENTS,
+  packOrderIntoCarriedParcels,
   packPotionIntoBox,
+  pickIndependentRandomTownId,
   placePotionInShelfSlot,
   previewCraft,
+  replenishDeliveredOrderSlot,
   selectOrderContract,
+  selectOrderContracts,
   SHELF_SLOT_COUNT,
   stepHealingPotionAnim,
   storePotionInShelf,
+  swapCarriedParcelSlots,
   takePotionFromShelfInventory,
   takePotionFromShelfSlot,
+  TOWN_IDS,
   TUTORIAL_COMPLETION_COIN_REWARD,
 } from './alchemy';
+import {
+  getDeliverySpotById,
+  isPointInsideShopInterior,
+  isPointOnMirrorCityBridge,
+  MIRROR_BRIDGE_Z_CENTERS,
+  SHOP_INTERIOR_LAYOUTS,
+  TOWN_BLOCK_SLOTS,
+  TOWN_CENTER_BY_ID,
+  TOWN_DELIVERY_SPOTS,
+  TOWN_HALF_EXTENT,
+} from './townLayout';
 import {
   CAMPFIRE_COUNT,
   CAMPFIRE_PROXIMITY_IMMUNITY_CAP,
@@ -150,6 +171,7 @@ import {
 } from './parchmentAnim';
 import {
   CANOPY_LANDING_ZONES,
+  computeForestMapActorMarkers,
   distanceToAnyRoad,
   getRouteLength,
   NARROW_BRIDGES,
@@ -628,6 +650,7 @@ import {
   getCauldronExtraBottleChance,
   getDragonflyFlightModifiers,
   getLanternDrainMultiplier,
+  getMaxActiveParcels,
   getMaxHealthForUpgrade,
   getMaxIngredientStockForUpgrade,
   getMaxLanternOilForUpgrade,
@@ -5744,6 +5767,333 @@ test('forest campfires sit in safe clearings, relocate every night, and restore 
   });
   assert.equal(elixirRes.nextImmunity, 110);
 });
+
+test('expanded 3 towns span 16 blocks, 18 distributed house spots, solid colliders, and walkable enclosed shop interiors', () => {
+  assert.equal(TOWN_HALF_EXTENT, 31);
+  assert.equal(TOWN_BLOCK_SLOTS.length, 16);
+
+  // Every town has 6 distributed house spots inside distinct outer/mid neighborhood blocks
+  for (const townId of TOWN_IDS) {
+    const spots = TOWN_DELIVERY_SPOTS[townId];
+    assert.equal(spots.length, 6, `${townId} should have 6 delivery house spots`);
+    const seenIds = new Set(spots.map((s) => s.spotId));
+    assert.equal(seenIds.size, 6);
+    const center = TOWN_CENTER_BY_ID[townId];
+    for (const spot of spots) {
+      assert.ok(Math.abs(spot.porchX) <= TOWN_HALF_EXTENT && Math.abs(spot.porchZ) <= TOWN_HALF_EXTENT);
+      assert.equal(getDeliverySpotById(townId, spot.spotId).houseLabel, spot.houseLabel);
+      assert.equal(detectFootstepSurface(center.x + spot.standX, center.z + spot.standZ), 'stone');
+    }
+  }
+
+  // Mirror Bridge canal bridges register wooden footstep surface
+  for (const bz of MIRROR_BRIDGE_Z_CENTERS) {
+    assert.equal(isPointOnMirrorCityBridge(TOWN_B.x, TOWN_B.z + bz), true);
+    assert.equal(detectFootstepSurface(TOWN_B.x, TOWN_B.z + bz), 'wood');
+  }
+
+  // All 6 enclosed shops have walkable interior floors, wooden footsteps, open doorways, and solid counters/walls
+  const colliders = createStaticColliders();
+  const shopIds = Object.keys(SHOP_INTERIOR_LAYOUTS) as Array<keyof typeof SHOP_INTERIOR_LAYOUTS>;
+  assert.equal(shopIds.length, 6);
+
+  for (const shopId of shopIds) {
+    const layout = SHOP_INTERIOR_LAYOUTS[shopId];
+    const center = TOWN_CENTER_BY_ID[layout.townId];
+    const doorWorldX = center.x + layout.doorX;
+    const doorWorldZ = center.z + layout.doorZ;
+    const interiorWorldX = center.x + layout.keeperX;
+    const interiorWorldZ = center.z + layout.counterZ - 1.4;
+
+    assert.equal(isPointInsideShopInterior(interiorWorldX, interiorWorldZ)?.shopId, shopId);
+    assert.equal(detectFootstepSurface(interiorWorldX, interiorWorldZ), 'wood');
+
+    // Walk smoothly from outside avenue through open shop doorway onto wooden shop floor
+    const walker: PlayerBodyState = {
+      x: doorWorldX,
+      y: floorHeightAt(doorWorldX, doorWorldZ - 2.6),
+      z: doorWorldZ - 2.6,
+      vx: 0,
+      vy: 0,
+      vz: 0,
+      yaw: Math.PI, // facing +Z into shop entrance
+      pitch: 0,
+      grounded: true,
+      coyoteTimer: 0.1,
+      jumpBufferTimer: 0,
+      walkDistance: 0,
+      isMounted: false,
+    };
+    for (let step = 0; step < 30; step++) {
+      stepPlayerMovement(
+        walker,
+        { forward: 1, strafe: 0, sprint: false, jumpJustPressed: false, jumpHeld: false, ascend: 0 },
+        0.04,
+        colliders,
+        100
+      );
+    }
+    assert.ok(
+      walker.z > doorWorldZ + 1.2,
+      `Player should walk smoothly inside ${shopId} doorway (z=${walker.z.toFixed(2)}, door=${doorWorldZ.toFixed(2)})`
+    );
+    assert.equal(isPointInsideShopInterior(walker.x, walker.z)?.shopId, shopId);
+
+    // Continuing straight hits the solid shop counter and stops before crossing keeperZ
+    for (let step = 0; step < 35; step++) {
+      stepPlayerMovement(
+        walker,
+        { forward: 1, strafe: 0, sprint: false, jumpJustPressed: false, jumpHeld: false, ascend: 0 },
+        0.04,
+        colliders,
+        100
+      );
+    }
+    assert.ok(
+      walker.z < center.z + layout.counterZ,
+      `Solid shop counter in ${shopId} must block walking onto keeper`
+    );
+
+    // Side wall collider blocks clipping out through the side of the enclosed shop
+    const clearSideWallZ = center.z + layout.centerZ + 0.8;
+    const sideWallTest = resolveHorizontalCollision(
+      center.x + layout.interiorMaxX + 0.05,
+      walker.y,
+      clearSideWallZ,
+      PLAYER_RADIUS,
+      colliders
+    );
+    assert.ok(sideWallTest.x < center.x + layout.interiorMaxX);
+
+    // Strafing into the side wall keeps the player strictly inside the enclosed shop
+    for (let step = 0; step < 30; step++) {
+      stepPlayerMovement(
+        walker,
+        { forward: 0, strafe: 1, sprint: false, jumpJustPressed: false, jumpHeld: false, ascend: 0 },
+        0.04,
+        colliders,
+        100
+      );
+    }
+    assert.ok(
+      walker.x >= center.x + layout.interiorMinX && walker.x <= center.x + layout.interiorMaxX,
+      `Player strafing inside ${shopId} must stay inside side walls (x=${walker.x.toFixed(2)})`
+    );
+  }
+});
+
+test('dragonfly dual cargo upgrade enables 2 simultaneous contracts, wooden rear rack slot swapping, continuous orders, and independent 3-town draw', () => {
+  let upgrades = createInitialUpgrades();
+  let consumables = createInitialConsumables();
+  assert.equal(upgrades.dragonflyDualCargo, false);
+  assert.equal(getMaxActiveParcels(upgrades), 1);
+
+  // Create two orders deliberately targeting the SAME town at different houses to verify no collision
+  const sameTownOrder1 = generateRandomDeliveryOrder(10, () => 0.05, 'mushroom_skylight');
+  const sameTownOrder2 = generateRandomDeliveryOrder(11, () => 0.85, 'mushroom_skylight');
+  assert.equal(sameTownOrder1.townId, 'mushroom_skylight');
+  assert.equal(sameTownOrder2.townId, 'mushroom_skylight');
+  assert.notEqual(sameTownOrder1.houseId, sameTownOrder2.houseId);
+
+  const otherTownOrder = generateRandomDeliveryOrder(12, () => 0.4, 'mirror_bridge');
+  let deliveries = [sameTownOrder1, sameTownOrder2, otherTownOrder];
+
+  // Without upgrade, only 1 contract can be active
+  let sel1 = selectOrderContracts(sameTownOrder1.id, [], deliveries, [], null, true, getMaxActiveParcels(upgrades));
+  assert.equal(sel1.ok, true);
+  assert.deepEqual(sel1.activeContractOrderIds, [sameTownOrder1.id]);
+
+  const blockedSecond = selectOrderContracts(
+    sameTownOrder2.id,
+    sel1.activeContractOrderIds,
+    deliveries,
+    [],
+    null,
+    true,
+    getMaxActiveParcels(upgrades)
+  );
+  assert.equal(blockedSecond.ok, false);
+
+  // Purchase Traseira de Madeira na Libélula at dragonfly_workshop
+  const shopBuy = purchaseShopOffer('dragonfly_workshop', 'dragonfly_dual_cargo', 100, upgrades, consumables);
+  assert.equal(shopBuy.ok, true);
+  assert.equal(shopBuy.barkCoins, 35);
+  upgrades = shopBuy.upgrades;
+  consumables = shopBuy.consumables;
+  assert.equal(upgrades.dragonflyDualCargo, true);
+  assert.equal(getMaxActiveParcels(upgrades), 2);
+
+  // Duplicate purchase is blocked once installed
+  const shopDup = purchaseShopOffer('dragonfly_workshop', 'dragonfly_dual_cargo', 100, upgrades, consumables);
+  assert.equal(shopDup.ok, false);
+
+  // Now player can accept BOTH contracts simultaneously (even in the same town!)
+  const sel2 = selectOrderContracts(
+    sameTownOrder2.id,
+    sel1.activeContractOrderIds,
+    deliveries,
+    [],
+    null,
+    true,
+    getMaxActiveParcels(upgrades)
+  );
+  assert.equal(sel2.ok, true);
+  assert.deepEqual(sel2.activeContractOrderIds, [sameTownOrder1.id, sameTownOrder2.id]);
+
+  // Pack 1st order -> hand slot; pack 2nd order -> rear wooden rack slot ('rack')
+  let craftedPotions = { ...createEmptyPotions(), elixir_orvalho: 2 };
+  const pack1 = packOrderIntoCarriedParcels(
+    sameTownOrder1,
+    craftedPotions,
+    [],
+    sel2.activeContractOrderIds,
+    getMaxActiveParcels(upgrades),
+    false
+  );
+  assert.equal(pack1.ok, true);
+  assert.equal(pack1.packedSlot, 'hand');
+  assert.equal(pack1.carriedParcels.length, 1);
+  craftedPotions = pack1.craftedPotions;
+
+  const pack2 = packOrderIntoCarriedParcels(
+    sameTownOrder2,
+    craftedPotions,
+    pack1.carriedParcels,
+    sel2.activeContractOrderIds,
+    getMaxActiveParcels(upgrades),
+    true
+  );
+  assert.equal(pack2.ok, true);
+  assert.equal(pack2.packedSlot, 'rack');
+  assert.equal(pack2.carriedParcels.length, 2);
+  assert.equal(pack2.carriedParcels[0].orderId, sameTownOrder1.id);
+  assert.equal(pack2.carriedParcels[0].slot, 'hand');
+  assert.equal(pack2.carriedParcels[1].orderId, sameTownOrder2.id);
+  assert.equal(pack2.carriedParcels[1].slot, 'rack');
+  assert.equal(pack2.carriedParcels[1].reinforced, true);
+
+  // Swap hand <-> rear wooden rack parcels ([5])
+  const swapped = swapCarriedParcelSlots(pack2.carriedParcels);
+  assert.equal(swapped.ok, true);
+  assert.equal(swapped.parcels.find((p) => p.orderId === sameTownOrder2.id)?.slot, 'hand');
+  assert.equal(swapped.parcels.find((p) => p.orderId === sameTownOrder1.id)?.slot, 'rack');
+
+  // Abandoning one active order refunds only that order's sealed box and preserves the other contract
+  const partialAbandon = abandonOrderContract(
+    sameTownOrder1.id,
+    sel2.activeContractOrderIds,
+    deliveries,
+    createEmptyPotions(),
+    swapped.parcels,
+    null
+  );
+  assert.equal(partialAbandon.ok, true);
+  assert.equal(partialAbandon.refundedPotion, true);
+  assert.deepEqual(partialAbandon.activeContractOrderIds, [sameTownOrder2.id]);
+  assert.equal(partialAbandon.carriedParcels.length, 1);
+  assert.equal(partialAbandon.carriedParcels[0].slot, 'hand');
+
+  // Re-accept and complete delivery, then verify immediate continuous order replenishment
+  const rep = replenishDeliveredOrderSlot(deliveries, sameTownOrder2.id, 13, () => 0.12);
+  assert.equal(rep.deliveries.length, 3);
+  assert.equal(rep.newOrder.orderNumber, 13);
+  assert.equal(rep.newOrder.delivered, false);
+  assert.ok(rep.deliveries.some((d) => d.id === sameTownOrder1.id));
+  assert.ok(!rep.deliveries.some((d) => d.id === sameTownOrder2.id));
+
+  // Independent 3-town draw can select all 3 towns and also repeat the same town independently
+  let s = 77;
+  const rng = () => {
+    s = (s * 1664525 + 1013904223) >>> 0;
+    return s / 4294967296;
+  };
+  const drawnTowns = new Set<string>();
+  let consecutiveSame = false;
+  let prevTown: string | null = null;
+  for (let i = 0; i < 40; i++) {
+    const t = pickIndependentRandomTownId(rng);
+    drawnTowns.add(t);
+    if (t === prevTown) consecutiveSame = true;
+    prevTown = t;
+  }
+  assert.equal(drawnTowns.size, 3);
+  assert.equal(consecutiveSame, true, 'Independent random draw should allow consecutive deliveries to same town');
+
+  const nightBatch = createIndependentOrdersForNight(3, 20, rng);
+  assert.equal(nightBatch.length, 3);
+  assert.deepEqual(
+    nightBatch.map((o) => o.orderNumber),
+    [20, 21, 22]
+  );
+
+  // Sleeping preserves up to 2 active contracts across day transition
+  const rollover = createOrdersPreservingActiveContracts(
+    3,
+    12,
+    deliveries,
+    [sameTownOrder1.id, otherTownOrder.id],
+    rng
+  );
+  assert.deepEqual(rollover.activeContractOrderIds, [sameTownOrder1.id, otherTownOrder.id]);
+  assert.equal(rollover.deliveries.length, 3);
+
+  // Save & Firestore serialization preserve new multi-parcel & dual-cargo fields cleanly within <= 40 snapshot keys
+  const progress = sanitizeSerializableProgress({
+    day: 4,
+    hourFloat: 20.5,
+    score: 400,
+    bestScore: 500,
+    barkCoins: 90,
+    upgrades,
+    activeContractOrderIds: [sameTownOrder1.id, otherTownOrder.id],
+    carriedParcels: pack2.carriedParcels,
+    nextOrderSequence: 14,
+    deliveries,
+  });
+  assert.ok(progress);
+  assert.equal(progress.upgrades.dragonflyDualCargo, true);
+  assert.deepEqual(progress.activeContractOrderIds, [sameTownOrder1.id, otherTownOrder.id]);
+  assert.equal(progress.carriedParcels?.length, 2);
+  assert.equal(progress.carriedParcels?.[1].slot, 'rack');
+  assert.equal(progress.nextOrderSequence, 14);
+  assert.ok(progress.deliveries.every((d) => Boolean(d.houseId) && Boolean(d.houseLabel)));
+
+  const payload = buildFirestoreSavePayload('u-test', progress);
+  assert.ok(Object.keys(payload.snapshot).length <= 40);
+});
+
+test('forest map keeps player marker constant when mounted and toggles green dragonfly marker by mount state', () => {
+  const unmounted = computeForestMapActorMarkers({
+    playerX: 0,
+    playerZ: 0,
+    playerYaw: Math.PI,
+    dragonflyX: -85,
+    dragonflyZ: 140,
+    dragonflyYaw: Math.PI,
+    isMounted: false,
+    isRidingDragonfly: false,
+  });
+  assert.equal(unmounted.player.variant, 'arrow');
+  assert.equal(unmounted.player.colorHex, '#38bdf8');
+  assert.ok(unmounted.dragonfly !== null);
+  assert.equal(unmounted.dragonfly.colorHex, '#22c55e');
+  assert.equal(unmounted.dragonfly.angleDeg, 0);
+
+  const mounted = computeForestMapActorMarkers({
+    playerX: -85,
+    playerZ: 140,
+    playerYaw: 0,
+    dragonflyX: -85,
+    dragonflyZ: 140,
+    dragonflyYaw: Math.PI,
+    isMounted: true,
+    isRidingDragonfly: true,
+  });
+  assert.equal(mounted.player.variant, unmounted.player.variant);
+  assert.equal(mounted.player.colorHex, unmounted.player.colorHex);
+  assert.equal(mounted.dragonfly, null);
+});
+
 
 
 
