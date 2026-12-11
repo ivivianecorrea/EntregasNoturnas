@@ -100,6 +100,7 @@ import {
 } from './nightMonsters';
 import {
   CABIN_CENTER,
+  cabinCeilingMaxYAt,
   CAMERA_NEAR_PLANE,
   canSafelyDismount,
   computeMountedDragonflyPose,
@@ -127,6 +128,16 @@ import {
   type PlayerBodyState,
   WORLD_RADIUS,
 } from './physics';
+import {
+  BOARD_SCROLL_CLOSE_MS,
+  BOARD_SCROLL_OPEN_MS,
+  BOARD_SCROLL_STAGGER_MS,
+  computeCascadeScrollsState,
+  computeScrollRollPositions,
+  computeSingleScrollState,
+  LIST_SCROLL_CLOSE_MS,
+  LIST_SCROLL_OPEN_MS,
+} from './parchmentAnim';
 import {
   CANOPY_LANDING_ZONES,
   distanceToAnyRoad,
@@ -176,6 +187,7 @@ import {
   BACKPACK_BASE_FRONT_EXTENT,
   BACKPACK_BASE_HALF_WIDTH,
   BACKPACK_GROUND_CLEARANCE,
+  buildBackpackInventoryEntries,
   getBackpackBaseSampleOffsets,
   resolveBackpackSurfaceY,
 } from './backpack3d';
@@ -237,6 +249,7 @@ import {
 import {
   BESTIARY_CATEGORIES,
   BESTIARY_ENTRIES,
+  BESTIARY_ENTRY_BY_ID,
   BESTIARY_PAGE_CANVAS_HEIGHT,
   BESTIARY_PAGE_CANVAS_WIDTH,
   BESTIARY_PIXEL_FONT_FAMILY,
@@ -248,6 +261,7 @@ import {
   clampBestiarySpread,
   clampCameraZoom,
   computePhotoGallerySlotLayouts,
+  drawBestiarySpreadPages,
   drawCabinPhotoGalleryCanvas,
   ensureBestiaryPixelFontLoaded,
   evaluateCameraShotTargets,
@@ -260,9 +274,13 @@ import {
   PHOTO_GALLERY_CANVAS_HEIGHT,
   PHOTO_GALLERY_CANVAS_WIDTH,
   PHOTO_GALLERY_MAX_SLOTS,
+  RECIPIENT_BESTIARY_ID_BY_NAME,
   registerBestiaryPhotoSubjects,
   resolveIndexCategoryClick,
+  selectBestiaryCaptureTargets,
+  SHOPKEEPER_BESTIARY_ID_BY_SHOP,
   stepCameraZoom,
+  TOWN_BESTIARY_ID_BY_TOWN,
 } from './bestiary';
 import { evaluateStudyPickupChoreography } from './viewmodel';
 
@@ -3134,16 +3152,12 @@ test('adaptive input system auto-detects environment, honors manual overrides, a
     '[Toque em SOLTAR! repetidamente]'
   );
   assert.equal(
-    adaptControlPromptText('(ou Espaço · Luz Forte [F] ajuda a resistir)', 'touch'),
-    '(Luz Forte ajuda a resistir)'
+    adaptControlPromptText('(ou Espaço)', 'touch'),
+    '(ou Espaço)'
   );
   assert.equal(
     adaptControlPromptText('Aperte [5] para segurar a caixa e entregue na vila.', 'touch'),
     'Toque em Caixa para segurar a caixa e entregue na vila.'
-  );
-  assert.equal(
-    adaptControlPromptText('Está chovendo! Aperte [V] para vestir a capa de chuva.', 'touch'),
-    'Está chovendo! Toque em Capa para vestir a capa de chuva.'
   );
 });
 
@@ -4606,7 +4620,7 @@ test('computeRaincoatReminderMessage alerts outdoors in rain without raincoat an
     isTouchControl: false,
     cooldownRemaining: 0,
   });
-  assert.ok(pcWarn.message && pcWarn.message.includes('[V]'));
+  assert.ok(pcWarn.message && !pcWarn.message.includes('[V]') && !pcWarn.message.toLowerCase().includes('botão'));
 
   const touchWarn = computeRaincoatReminderMessage({
     rainIntensity: 0.5,
@@ -4616,7 +4630,7 @@ test('computeRaincoatReminderMessage alerts outdoors in rain without raincoat an
     isTouchControl: true,
     cooldownRemaining: 0,
   });
-  assert.ok(touchWarn.message && touchWarn.message.includes('Capa Amarela'));
+  assert.ok(touchWarn.message && !touchWarn.message.toLowerCase().includes('botão'));
 
   const rackWarn = computeRaincoatReminderMessage({
     rainIntensity: 0.5,
@@ -4688,14 +4702,14 @@ test('Polaroid camera lens upgrades, zoom stepping, and centered subject framing
   assert.equal(farZoom2.primaryTarget?.id, 'owl');
 });
 
-test('3D Bestiary covers all 22 forest/monster species, category index navigation, discovery registration, and headless audio', () => {
-  assert.equal(BESTIARY_CATEGORIES.length, 3);
-  assert.equal(BESTIARY_TOTAL_ENTRIES, 22);
-  assert.equal(BESTIARY_ENTRIES.length, 22);
-  assert.equal(BESTIARY_TOTAL_SPREADS, 23); // Spread 0 Index + 22 entries
+test('3D Bestiary covers all 40 species, towns, and residents across 5 categories, index navigation, and discovery registration', () => {
+  assert.equal(BESTIARY_CATEGORIES.length, 5);
+  assert.equal(BESTIARY_TOTAL_ENTRIES, 40);
+  assert.equal(BESTIARY_ENTRIES.length, 40);
+  assert.equal(BESTIARY_TOTAL_SPREADS, 41); // Spread 0 Index + 40 entries
 
   assert.equal(clampBestiarySpread(-3), 0);
-  assert.equal(clampBestiarySpread(999), 22);
+  assert.equal(clampBestiarySpread(999), 40);
   assert.equal(getBestiaryEntryForSpread(0), null);
   const firstEntry = getBestiaryEntryForSpread(1)!;
   assert.equal(firstEntry.category, 'hostile');
@@ -4708,11 +4722,17 @@ test('3D Bestiary covers all 22 forest/monster species, category index navigatio
   assert.ok(reg.nextIds.includes('fox') && reg.nextIds.includes('shadow_puller'));
 
   const rows = getBestiaryCategoryIndexRows(reg.nextIds);
-  assert.equal(rows.length, 3);
+  assert.equal(rows.length, 5);
   assert.equal(rows[0].startSpread, 1);
   assert.equal(rows[0].discoveredCount, 1);
   assert.equal(rows[2].discoveredCount, 1);
-  assert.equal(resolveIndexCategoryClick(rows[1].uvYMin + 0.05, reg.nextIds), rows[1].startSpread);
+  assert.equal(rows[3].category.id, 'towns');
+  assert.equal(rows[3].totalCount, 3);
+  assert.equal(rows[4].category.id, 'residents');
+  assert.equal(rows[4].totalCount, 15);
+  for (const row of rows) {
+    assert.equal(resolveIndexCategoryClick((row.uvYMin + row.uvYMax) * 0.5, reg.nextIds), row.startSpread);
+  }
   assert.equal(resolveIndexCategoryClick(0.05, reg.nextIds), null);
 
   // saveData preserves bestiary, telephoto cameraLensLevel, and wide-angle level within 40-key limit
@@ -4899,8 +4919,8 @@ test('3D Bestiary uses HUD Google Font (Silkscreen), awaits document.fonts safel
   }
 });
 
-test('cabin photo gallery board pins all discovered creature & scenic Polaroids inside crisp non-overlapping grid slots', () => {
-  assert.equal(PHOTO_GALLERY_MAX_SLOTS, 24);
+test('cabin photo gallery board pins all discovered creature, town, resident & scenic Polaroids inside crisp non-overlapping grid slots', () => {
+  assert.equal(PHOTO_GALLERY_MAX_SLOTS, 48);
   const slots = computePhotoGallerySlotLayouts(
     PHOTO_GALLERY_CANVAS_WIDTH,
     PHOTO_GALLERY_CANVAS_HEIGHT
@@ -4946,14 +4966,536 @@ test('cabin photo gallery board pins all discovered creature & scenic Polaroids 
     scenicCount: MAX_SCENIC_POLAROID_PHOTOS,
   });
 
-  // Full 22-entry Bestiary plus scenic caps cleanly at 24 corkboard slots without overflow
-  const allCreatureIds = BESTIARY_ENTRIES.map((e) => e.id);
-  const fullStats = drawCabinPhotoGalleryCanvas(fakeCanvas, allCreatureIds, {}, scenic);
-  assert.equal(fullStats.totalPinned, PHOTO_GALLERY_MAX_SLOTS);
+  // Full 40-entry Bestiary plus 6 scenic Polaroids fits cleanly within 48 corkboard slots
+  const allEntryIds = BESTIARY_ENTRIES.map((e) => e.id);
+  const fullStats = drawCabinPhotoGalleryCanvas(fakeCanvas, allEntryIds, {}, scenic);
+  assert.equal(fullStats.totalPinned, BESTIARY_TOTAL_ENTRIES + MAX_SCENIC_POLAROID_PHOTOS);
   assert.equal(fullStats.creatureCount, BESTIARY_TOTAL_ENTRIES);
-  assert.equal(fullStats.scenicCount, PHOTO_GALLERY_MAX_SLOTS - BESTIARY_TOTAL_ENTRIES);
+  assert.equal(fullStats.scenicCount, MAX_SCENIC_POLAROID_PHOTOS);
 });
 
+test('drawBestiarySpreadPages with drawText: false skips canvas text while preserving Polaroid card and silhouette', () => {
+  const createSpyCanvas = () => {
+    const texts: string[] = [];
+    let rects = 0;
+    const ctx = {
+      imageSmoothingEnabled: true,
+      fillStyle: '',
+      strokeStyle: '',
+      lineWidth: 1,
+      font: '',
+      textAlign: 'left',
+      letterSpacing: '0px',
+      fillRect: () => {
+        rects += 1;
+      },
+      strokeRect: () => {},
+      clearRect: () => {},
+      beginPath: () => {},
+      moveTo: () => {},
+      lineTo: () => {},
+      stroke: () => {},
+      save: () => {},
+      restore: () => {},
+      translate: () => {},
+      rotate: () => {},
+      scale: () => {},
+      fillText: (txt: string) => {
+        texts.push(txt);
+      },
+      measureText: (txt: string) => ({ width: txt.length * 10 }),
+      drawImage: () => {},
+      createLinearGradient: () => ({ addColorStop: () => {} }),
+    };
+    return {
+      canvas: {
+        width: BESTIARY_PAGE_CANVAS_WIDTH,
+        height: BESTIARY_PAGE_CANVAS_HEIGHT,
+        getContext: () => ctx,
+      } as unknown as HTMLCanvasElement,
+      texts,
+      getRectCount: () => rects,
+    };
+  };
+
+  // Spread 0 (Index): zero canvas fillText calls when drawText: false
+  const left0 = createSpyCanvas();
+  const right0 = createSpyCanvas();
+  drawBestiarySpreadPages(left0.canvas, right0.canvas, 0, [], {}, { drawText: false });
+  assert.equal(left0.texts.length, 0);
+  assert.equal(right0.texts.length, 0);
+
+  // Spread 1 (Undiscovered creature): Polaroid & black silhouette drawn on left, zero text on either page
+  const left1 = createSpyCanvas();
+  const right1 = createSpyCanvas();
+  drawBestiarySpreadPages(left1.canvas, right1.canvas, 1, [], {}, { drawText: false });
+  assert.equal(left1.texts.length, 0);
+  assert.equal(right1.texts.length, 0);
+  assert.ok(left1.getRectCount() > right1.getRectCount());
+
+  // Legacy default (drawText omitted / true) continues drawing canvas text
+  const leftDefault = createSpyCanvas();
+  const rightDefault = createSpyCanvas();
+  drawBestiarySpreadPages(leftDefault.canvas, rightDefault.canvas, 1, [], {});
+  assert.ok(leftDefault.texts.includes('???'));
+  assert.ok(rightDefault.texts.some((t) => t.includes('ESPÉCIE DESCONHECIDA')));
+});
+
+test('cabin bed is walkable, walls/ceiling block corner clipping, and photo gallery board is a solid collider', () => {
+  const colliders = createStaticColliders();
+  const makeBody = (x: number, y: number, z: number, yaw = 0): PlayerBodyState => ({
+    x,
+    y,
+    z,
+    vx: 0,
+    vy: 0,
+    vz: 0,
+    yaw,
+    pitch: 0,
+    grounded: true,
+    coyoteTimer: 0.1,
+    jumpBufferTimer: 0,
+    walkDistance: 0,
+    isMounted: false,
+  });
+
+  // 1. Jump from beside the bed (-1.25, 0, 2.2) onto the mattress (-X direction, yaw = Math.PI/2)
+  const bedBody = makeBody(-1.25, 0, 2.2, Math.PI / 2);
+  stepPlayerMovement(
+    bedBody,
+    { forward: 1, strafe: 0, sprint: false, jumpJustPressed: true, jumpHeld: true, ascend: 0 },
+    1 / 60,
+    colliders,
+    100
+  );
+  for (let i = 0; i < 60; i++) {
+    stepPlayerMovement(
+      bedBody,
+      { forward: 1, strafe: 0, sprint: false, jumpJustPressed: false, jumpHeld: true, ascend: 0 },
+      1 / 60,
+      colliders,
+      100
+    );
+  }
+  assert.equal(bedBody.grounded, true);
+  assert.ok(Math.abs(bedBody.y - 0.75) < 0.02, `Expected player standing on bed top y=0.75, got ${bedBody.y}`);
+  // Photo gallery board collider stops body from clipping into West wall/board at bed height
+  assert.ok(
+    bedBody.x >= -2.57 - 0.02,
+    `Expected bed + photo gallery board + West wall to keep player inside cabin, got x=${bedBody.x}`
+  );
+
+  // 2. Repeatedly sprint & jump directly into West/Front wall corner from top of bed: never escape cabin walls
+  const cornerBody = makeBody(-2.3, 0.75, 2.7, (3 * Math.PI) / 4); // facing (-X, +Z) wall corner
+  const ceilingCap = cabinCeilingMaxYAt(-2.3, 2.7);
+  for (let i = 0; i < 180; i++) {
+    stepPlayerMovement(
+      cornerBody,
+      {
+        forward: 1,
+        strafe: 0,
+        sprint: true,
+        jumpJustPressed: i % 25 === 0,
+        jumpHeld: true,
+        ascend: 0,
+        sprintBoostActive: true,
+      },
+      0.04,
+      colliders,
+      100
+    );
+    assert.ok(
+      cornerBody.y <= ceilingCap + 0.01,
+      `Expected player y=${cornerBody.y} clamped under cabin ceiling ${ceilingCap}`
+    );
+  }
+  assert.ok(
+    cornerBody.x >= -3.2 + PLAYER_RADIUS - 0.02 && cornerBody.z <= 3.2 - PLAYER_RADIUS + 0.02,
+    `Expected player trapped safely inside cabin walls, got (${cornerBody.x}, ${cornerBody.z})`
+  );
+
+  // 3. Photo gallery board solid collider blocks horizontal penetration at wall height (y=0.75)
+  const pushedFromBoard = resolveHorizontalCollision(-3.12, 0.75, 2.06, PLAYER_RADIUS, colliders);
+  assert.ok(
+    pushedFromBoard.x >= -3.02 + PLAYER_RADIUS - 0.01,
+    `Expected photo gallery board to push player out to x >= ${-3.02 + PLAYER_RADIUS}, got ${pushedFromBoard.x}`
+  );
+});
+
+test('cabin door solid OBB blocks sprint tunneling when closed and swings onto porch while staying solid', () => {
+  const doorCollider = createCabinDoorCollider();
+  const colliders = [...createStaticColliders(), doorCollider];
+
+  // Closed door blocks even high-speed sprint-boost at large frame dt (0.05s) without tunneling
+  syncCabinDoorCollider(doorCollider, 0);
+  const sprintBody: PlayerBodyState = {
+    x: 0,
+    y: 0,
+    z: 2.6,
+    vx: 0,
+    vy: 0,
+    vz: 0,
+    yaw: Math.PI,
+    pitch: 0,
+    grounded: true,
+    coyoteTimer: 0.1,
+    jumpBufferTimer: 0,
+    walkDistance: 0,
+    isMounted: false,
+  };
+  for (let i = 0; i < 40; i++) {
+    stepPlayerMovement(
+      sprintBody,
+      {
+        forward: 1,
+        strafe: 0,
+        sprint: true,
+        jumpJustPressed: false,
+        jumpHeld: false,
+        ascend: 0,
+        sprintBoostActive: true,
+      },
+      0.05,
+      colliders,
+      100
+    );
+  }
+  assert.ok(
+    sprintBody.z < 3.31 - PLAYER_RADIUS + 0.03,
+    `Expected closed door to prevent sprint tunneling, got z=${sprintBody.z}`
+  );
+
+  // Partially open (openProgress = 0.28) still blocks center doorway
+  syncCabinDoorCollider(doorCollider, 0.28);
+  const partialCheck = resolveHorizontalCollision(0, 0, 3.45, PLAYER_RADIUS, colliders);
+  assert.ok(
+    Math.hypot(partialCheck.x - 0, partialCheck.z - 3.45) > 0.15,
+    'Expected partially open door leaf to still obstruct doorway center'
+  );
+
+  // Fully open (openProgress = 1) clears doorway center (x=0.1, z=3.45) while swung-open door panel on porch remains solid
+  syncCabinDoorCollider(doorCollider, 1);
+  const centerClear = resolveHorizontalCollision(0.15, 0, 3.45, PLAYER_RADIUS, colliders);
+  assert.ok(
+    Math.abs(centerClear.x - 0.15) < 0.01 && Math.abs(centerClear.z - 3.45) < 0.01,
+    `Expected doorway center to be passable when open, got (${centerClear.x}, ${centerClear.z})`
+  );
+
+  // Open door leaf extends along x ≈ -0.79, z ≈ 3.45..4.97 on porch and stays physically solid
+  const openLeafPush = resolveHorizontalCollision(-0.78, 0, 4.25, PLAYER_RADIUS, colliders);
+  assert.ok(
+    Math.abs(openLeafPush.x - -0.78) > 0.3,
+    `Expected swung-open door panel to stay solid on porch, got x=${openLeafPush.x}`
+  );
+});
+
+test('parchment scroll animation unrolls from center cylinders, hides text until open, and rolls shut smoothly', () => {
+  // 1. Roll positions start with top and bottom cylinders meeting in center (0px exposed sheet) and end at outer edges
+  const closedRolls = computeScrollRollPositions(240, 17, 0);
+  assert.equal(closedRolls.openBodyHeight, 0);
+  assert.equal(closedRolls.topRollY + 17, closedRolls.bottomRollY);
+  assert.equal(closedRolls.bottomRollY, 120);
+
+  const openRolls = computeScrollRollPositions(240, 17, 1);
+  assert.equal(openRolls.topRollY, 0);
+  assert.equal(openRolls.bottomRollY, 240 - 17);
+  assert.equal(openRolls.openBodyHeight, 240 - 34);
+
+  // 2. Single scroll opening (Carta de Entregas): ease-out progress, text hidden until final instants
+  const openStart = computeSingleScrollState('opening', 0, LIST_SCROLL_OPEN_MS, LIST_SCROLL_CLOSE_MS, 0);
+  assert.equal(openStart.phase, 'opening');
+  assert.equal(openStart.progress, 0);
+  assert.equal(openStart.contentVisible, false);
+
+  const openMid = computeSingleScrollState('opening', LIST_SCROLL_OPEN_MS * 0.5, LIST_SCROLL_OPEN_MS, LIST_SCROLL_CLOSE_MS, 0);
+  assert.ok(openMid.progress > 0.75, `Expected ease-out progress > 0.75 at midpoint, got ${openMid.progress}`);
+  assert.equal(openMid.contentVisible, false);
+
+  const openEnd = computeSingleScrollState('opening', LIST_SCROLL_OPEN_MS, LIST_SCROLL_OPEN_MS, LIST_SCROLL_CLOSE_MS, 0);
+  assert.equal(openEnd.phase, 'open');
+  assert.equal(openEnd.progress, 1);
+  assert.equal(openEnd.contentVisible, true);
+
+  // 3. Closing: hides content immediately at 0ms and uses ease-in back to 0
+  const closeStart = computeSingleScrollState('closing', 0, LIST_SCROLL_OPEN_MS, LIST_SCROLL_CLOSE_MS, 1);
+  assert.equal(closeStart.phase, 'closing');
+  assert.equal(closeStart.contentVisible, false);
+  assert.equal(closeStart.progress, 1);
+
+  const closeMid = computeSingleScrollState('closing', LIST_SCROLL_CLOSE_MS * 0.5, LIST_SCROLL_OPEN_MS, LIST_SCROLL_CLOSE_MS, 1);
+  assert.equal(closeMid.contentVisible, false);
+  assert.ok(closeMid.progress > 0.7 && closeMid.progress < 0.8, `Expected ease-in closing curve near 0.75, got ${closeMid.progress}`);
+
+  const closeDone = computeSingleScrollState('closing', LIST_SCROLL_CLOSE_MS, LIST_SCROLL_OPEN_MS, LIST_SCROLL_CLOSE_MS, 1);
+  assert.equal(closeDone.phase, 'closed');
+  assert.equal(closeDone.progress, 0);
+  assert.equal(closeDone.contentVisible, false);
+
+  // 4. Rapid re-open mid-close resumes smoothly from current progress without snapping to 0
+  const rapidReopen = computeSingleScrollState('opening', 0, LIST_SCROLL_OPEN_MS, LIST_SCROLL_CLOSE_MS, 0.55);
+  assert.equal(rapidReopen.phase, 'opening');
+  assert.ok(Math.abs(rapidReopen.progress - 0.55) < 0.01);
+  assert.equal(rapidReopen.contentVisible, false);
+});
+
+test('order board 3 parchment scrolls open in 0.06s cascade and hide content immediately on close', () => {
+  assert.equal(BOARD_SCROLL_STAGGER_MS, 60);
+
+  // At t=0ms: all 3 scrolls start closed with hidden content
+  const t0 = computeCascadeScrollsState('opening', 0, 3, BOARD_SCROLL_OPEN_MS, BOARD_SCROLL_STAGGER_MS, BOARD_SCROLL_CLOSE_MS);
+  assert.equal(t0.phase, 'opening');
+  assert.deepEqual(
+    t0.items.map((it) => [it.progress, it.contentVisible]),
+    [
+      [0, false],
+      [0, false],
+      [0, false],
+    ]
+  );
+
+  // At t=90ms: scroll 0 > scroll 1 > scroll 2 === 0 (due to 120ms delay on 3rd scroll)
+  const t90 = computeCascadeScrollsState('opening', 90, 3, BOARD_SCROLL_OPEN_MS, BOARD_SCROLL_STAGGER_MS, BOARD_SCROLL_CLOSE_MS);
+  assert.ok(t90.items[0].progress > t90.items[1].progress);
+  assert.ok(t90.items[1].progress > 0);
+  assert.equal(t90.items[2].progress, 0);
+  assert.ok(t90.items.every((it) => !it.contentVisible));
+
+  // At t=390ms: scroll 0 finished opening & revealed content; scroll 1 & 2 still finishing
+  const t390 = computeCascadeScrollsState('opening', 390, 3, BOARD_SCROLL_OPEN_MS, BOARD_SCROLL_STAGGER_MS, BOARD_SCROLL_CLOSE_MS);
+  assert.equal(t390.phase, 'opening');
+  assert.equal(t390.items[0].contentVisible, true);
+  assert.equal(t390.items[1].contentVisible, false);
+  assert.equal(t390.items[2].contentVisible, false);
+
+  // At t=500ms (380 + 120): all 3 scrolls open and readable
+  const t500 = computeCascadeScrollsState('opening', 500, 3, BOARD_SCROLL_OPEN_MS, BOARD_SCROLL_STAGGER_MS, BOARD_SCROLL_CLOSE_MS);
+  assert.equal(t500.phase, 'open');
+  assert.ok(t500.items.every((it) => it.progress === 1 && it.contentVisible));
+
+  // On close: all 3 immediately hide text and finish rolling closed at BOARD_SCROLL_CLOSE_MS
+  const close0 = computeCascadeScrollsState('closing', 0, 3, BOARD_SCROLL_OPEN_MS, BOARD_SCROLL_STAGGER_MS, BOARD_SCROLL_CLOSE_MS);
+  assert.equal(close0.phase, 'closing');
+  assert.ok(close0.items.every((it) => !it.contentVisible && it.progress === 1));
+
+  const closeDone = computeCascadeScrollsState('closing', BOARD_SCROLL_CLOSE_MS, 3, BOARD_SCROLL_OPEN_MS, BOARD_SCROLL_STAGGER_MS, BOARD_SCROLL_CLOSE_MS);
+  assert.equal(closeDone.phase, 'closed');
+  assert.ok(closeDone.items.every((it) => !it.contentVisible && it.progress === 0));
+});
+
+test('backpack inventory exposes healing potions & raincoat toggles, while tutorial exclusively teaches RMB lantern and backpack usage', () => {
+  // 1. Backpack includes crimson healing potion and yellow raincoat (both stored and worn states)
+  const storedEntries = buildBackpackInventoryEntries({
+    craftedPotions: createEmptyPotions(),
+    healingPotions: 2,
+    emptyFlasks: 1,
+    ingredients: createEmptyIngredients(),
+    hasWateringCan: false,
+    hasBestiaryKit: false,
+    hasRaincoat: true,
+    wearingRaincoat: false,
+  });
+  const healEntry = storedEntries.find((e) => e.kind === 'healing_potion');
+  assert.ok(healEntry);
+  assert.equal(healEntry.count, 2);
+  const coatStored = storedEntries.find((e) => e.kind === 'raincoat');
+  assert.ok(coatStored);
+  assert.ok(coatStored.name.includes('Vestir'));
+
+  const wornEntries = buildBackpackInventoryEntries({
+    craftedPotions: createEmptyPotions(),
+    healingPotions: 0,
+    emptyFlasks: 0,
+    ingredients: createEmptyIngredients(),
+    hasWateringCan: true,
+    hasBestiaryKit: true,
+    hasRaincoat: true,
+    wearingRaincoat: true,
+  });
+  assert.equal(wornEntries.some((e) => e.kind === 'healing_potion'), false);
+  assert.equal(
+    wornEntries.some((e) => e.kind === 'raincoat'),
+    false,
+    'Equipped raincoat must be removed from backpack inventory slots while worn'
+  );
+
+  // 2. Coat rack pickup message omits [V] shortcut hint
+  const coatPickup = interactRaincoatRack(false, false);
+  assert.ok(!coatPickup.message.includes('[V]'));
+
+  // 3. Tutorial steps 7 and 8 teach RMB lantern control and backpack healing/raincoat
+  const deliveries = createOrdersForDay(1, 1);
+  const firstOrder = deliveries[0];
+  const step7 = getFirstDeliveryTutorialStep({
+    completedDeliveriesCount: 0,
+    deliveries,
+    activeContractOrderId: firstOrder.id,
+    hourFloat: 19.2,
+    hasBestiaryKit: true,
+    ingredients: createEmptyIngredients(),
+    craftedPotions: createEmptyPotions(),
+    shelfPotions: createEmptyPotions(),
+    packedBoxes: { ...createEmptyPackedBoxes(), [firstOrder.townId]: 1 },
+    cauldronIngredients: [],
+    packingBenchPotionId: null,
+    equippedIngredientId: null,
+    equippedPotionId: null,
+    holdingEmptyFlask: false,
+    isCarryingBox: true,
+    isMounted: false,
+  })!;
+  assert.ok(step7.tip.includes('Mochila') && step7.tip.includes('Cura') && step7.tip.includes('Capa'));
+
+  const step8 = getFirstDeliveryTutorialStep({
+    completedDeliveriesCount: 0,
+    deliveries,
+    activeContractOrderId: firstOrder.id,
+    hourFloat: 19.2,
+    hasBestiaryKit: true,
+    ingredients: createEmptyIngredients(),
+    craftedPotions: createEmptyPotions(),
+    shelfPotions: createEmptyPotions(),
+    packedBoxes: { ...createEmptyPackedBoxes(), [firstOrder.townId]: 1 },
+    cauldronIngredients: [],
+    packingBenchPotionId: null,
+    equippedIngredientId: null,
+    equippedPotionId: null,
+    holdingEmptyFlask: false,
+    isCarryingBox: true,
+    isMounted: true,
+  })!;
+  assert.ok(step8.tip.includes('Botão Direito') && !step8.tip.includes('[F]'));
+});
+
+test('Polaroid camera detects towns and residents into Cidades and Moradores Bestiary categories cleanly', () => {
+  // 1. All 3 towns and all 15 residents (6 shopkeepers + 9 delivery recipients) are mapped in Bestiary
+  assert.equal(Object.keys(TOWN_BESTIARY_ID_BY_TOWN).length, 3);
+  assert.equal(Object.keys(SHOPKEEPER_BESTIARY_ID_BY_SHOP).length, 6);
+  assert.equal(Object.keys(RECIPIENT_BESTIARY_ID_BY_NAME).length, 9);
+
+  for (const id of [
+    ...Object.values(TOWN_BESTIARY_ID_BY_TOWN),
+    ...Object.values(SHOPKEEPER_BESTIARY_ID_BY_SHOP),
+    ...Object.values(RECIPIENT_BESTIARY_ID_BY_NAME),
+  ]) {
+    const entry = BESTIARY_ENTRY_BY_ID[id];
+    assert.ok(entry, `Missing Bestiary entry ${id}`);
+    assert.ok(entry.kind === 'town' || entry.kind === 'resident');
+    assert.ok(entry.lockedHint && entry.lockedHint.length > 0);
+  }
+
+  // 2. Framing a resident closely at shop counter selects ONLY that resident (does not overwrite town photo)
+  const residentAndTownCandidates = [
+    { id: 'res_bolota' as const, x: -4.2, y: 1.05, z: 3.7, radius: 0.9, priorityWeight: 1.3, maxDistanceOverride: 20 },
+    { id: 'town_mushroom_skylight' as const, x: -7.5, y: 2.6, z: 7.5, radius: 4.4, priorityWeight: 1.05, maxDistanceOverride: 58 },
+    { id: 'town_mushroom_skylight' as const, x: 0, y: 2.1, z: 0, radius: 4.5, priorityWeight: 1.05, maxDistanceOverride: 58 },
+  ];
+  const residentShot = evaluateCameraShotTargets(
+    { x: -4.2, y: 1.7, z: 0.4 },
+    { x: 0, y: -0.1, z: 1 },
+    70,
+    1.0,
+    residentAndTownCandidates
+  );
+  const residentCaptured = selectBestiaryCaptureTargets(residentShot);
+  assert.deepEqual(residentCaptured, ['res_bolota']);
+
+  // 3. Framing the town entrance sign / skyline from outside (both 24m and 18m away) captures the town even with residents in plaza
+  const entranceAndPlazaCandidates = [
+    { id: 'town_mushroom_skylight' as const, x: -2.9, y: 1.8, z: -11.8, radius: 2.8, priorityWeight: 1.05, maxDistanceOverride: 58 },
+    { id: 'town_mushroom_skylight' as const, x: 0, y: 2.1, z: 0, radius: 4.5, priorityWeight: 1.05, maxDistanceOverride: 58 },
+    { id: 'res_elara' as const, x: 0, y: 1.05, z: -0.65, radius: 0.9, priorityWeight: 1.3, maxDistanceOverride: 20 },
+  ];
+  const townShot = evaluateCameraShotTargets(
+    { x: -2.9, y: 2.0, z: -24.0 },
+    { x: 0, y: 0, z: 1 },
+    70,
+    1.0,
+    entranceAndPlazaCandidates
+  );
+  const townCaptured = selectBestiaryCaptureTargets(townShot);
+  assert.deepEqual(townCaptured, ['town_mushroom_skylight']);
+
+  const closerTownShot = evaluateCameraShotTargets(
+    { x: -2.9, y: 2.0, z: -18.0 },
+    { x: 0, y: 0, z: 1 },
+    70,
+    1.0,
+    entranceAndPlazaCandidates
+  );
+  assert.deepEqual(selectBestiaryCaptureTargets(closerTownShot), ['town_mushroom_skylight']);
+
+  const townReg = registerBestiaryPhotoSubjects([], townCaptured);
+  assert.deepEqual(townReg.newlyDiscoveredIds, ['town_mushroom_skylight']);
+  assert.equal(townReg.alertMessage, 'Foto adicionada ao Bestiário');
+
+  // 4. Save serialization retains all 40 Bestiary entry IDs (including towns & residents) without capping at 32
+  const all40Ids = BESTIARY_ENTRIES.map((e) => e.id);
+  const savedAll = sanitizeSerializableProgress({
+    day: 4,
+    bestiary: {
+      unlocked: true,
+      discoveredIds: all40Ids,
+      lastPage: getBestiarySpreadForEntry('res_asa_verde'),
+    },
+  });
+  assert.ok(savedAll);
+  assert.equal(savedAll.bestiary?.discoveredIds.length, 40);
+  assert.equal(savedAll.bestiary?.lastPage, 40);
+
+  // 5. Locked spread labels distinguish Cidades and Moradores appropriately
+  const spy = {
+    texts: [] as string[],
+    ctx: {
+      imageSmoothingEnabled: true,
+      fillStyle: '',
+      strokeStyle: '',
+      lineWidth: 1,
+      font: '',
+      textAlign: 'left',
+      letterSpacing: '0px',
+      fillRect: () => {},
+      strokeRect: () => {},
+      clearRect: () => {},
+      beginPath: () => {},
+      moveTo: () => {},
+      lineTo: () => {},
+      stroke: () => {},
+      save: () => {},
+      restore: () => {},
+      translate: () => {},
+      rotate: () => {},
+      scale: () => {},
+      fillText: (txt: string) => spy.texts.push(txt),
+      measureText: (txt: string) => ({ width: txt.length * 10 }),
+      drawImage: () => {},
+      createLinearGradient: () => ({ addColorStop: () => {} }),
+    },
+  };
+  const fakeCanvas = {
+    width: BESTIARY_PAGE_CANVAS_WIDTH,
+    height: BESTIARY_PAGE_CANVAS_HEIGHT,
+    getContext: () => spy.ctx,
+  } as unknown as HTMLCanvasElement;
+
+  drawBestiarySpreadPages(
+    fakeCanvas,
+    fakeCanvas,
+    getBestiarySpreadForEntry('town_mirror_bridge'),
+    [],
+    {}
+  );
+  assert.ok(spy.texts.some((t) => t.includes('CIDADE DESCONHECIDA')));
+
+  spy.texts = [];
+  drawBestiarySpreadPages(
+    fakeCanvas,
+    fakeCanvas,
+    getBestiarySpreadForEntry('res_bolota'),
+    [],
+    {}
+  );
+  assert.ok(spy.texts.some((t) => t.includes('MORADOR DESCONHECIDO')));
+});
 
 
 

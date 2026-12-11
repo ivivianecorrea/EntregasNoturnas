@@ -323,7 +323,7 @@ export function sanitizeSerializableProgress(
       discoveredIds: Array.isArray(src.bestiary?.discoveredIds)
         ? Array.from(
             new Set(src.bestiary.discoveredIds.filter((id): id is BestiaryEntryId => isValidBestiaryEntryId(id)))
-          ).slice(0, 32)
+          ).slice(0, 64)
         : [],
       lastPage: clampBestiarySpread(src.bestiary?.lastPage ?? 0),
     },

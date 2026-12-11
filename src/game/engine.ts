@@ -34,6 +34,7 @@ import {
   clampCameraZoom,
   ensureBestiaryPixelFontLoaded,
   evaluateCameraShotTargets,
+  getBestiaryEntryForSpread,
   getCameraFovForZoom,
   getCameraZoomBounds,
   loadBestiaryPhotosCache,
@@ -42,11 +43,13 @@ import {
   registerBestiaryPhotoSubjects,
   saveBestiaryPhotosCache,
   saveScenicPolaroidsCache,
+  selectBestiaryCaptureTargets,
   stepCameraZoom,
   type BestiaryEntryId,
   type CameraSubjectCandidate,
   type ScenicPolaroidPhoto,
 } from './bestiary';
+import { syncTownRecipientsForDay } from './townBuilder';
 import { scareFaunaOnSneeze, updateForestFaunaAnimations } from './faunaBuilder';
 import {
   advanceGardenBedNight,
@@ -151,6 +154,7 @@ import type {
   ActiveOverlayScreen,
   ActiveStationModal,
   AudioVolumeSettings,
+  BestiarySpreadScreenBounds,
   DeliveryOrder,
   DifficultyId,
   GameMode,
@@ -257,9 +261,7 @@ export function computeRaincoatReminderMessage(input: {
   }
   if (input.hasRaincoat) {
     return {
-      message: input.isTouchControl
-        ? 'Está chovendo! Toque no botão da Capa Amarela para evitar friagem.'
-        : 'Está chovendo! Vista a capa de chuva amarela [V] para evitar friagem.',
+      message: 'Está chovendo! A chuva fria reduz sua energia sem proteção.',
       resetCooldown: false,
     };
   }
@@ -425,8 +427,10 @@ export class VesperaEngine {
   private bestiaryAlertText: string | null = null;
   private bestiaryAlertTimer = 0;
   private bestiaryPhotos: Partial<Record<BestiaryEntryId, string>> = {};
+  private bestiaryFallbackPhotoUrls: Partial<Record<BestiaryEntryId, string>> = {};
   private bestiaryPhotoImages: Partial<Record<BestiaryEntryId, HTMLCanvasElement | HTMLImageElement>> =
     {};
+  private bestiaryPageBounds: BestiarySpreadScreenBounds | null = null;
   private scenicPolaroidPhotos: ScenicPolaroidPhoto[] = [];
   private photoCaptureRT: THREE.WebGLRenderTarget;
   private photoCapturePixels = new Uint8Array(112 * 96 * 4);
@@ -550,7 +554,6 @@ export class VesperaEngine {
   private jumpJustPressed = false;
   private struggleJustPressed = false;
   private interactJustPressed = false;
-  private usePotionJustPressed = false;
   private useOilFlaskJustPressed = false;
   private useSoundFlaskJustPressed = false;
   private useSweetJustPressed = false;
@@ -847,6 +850,7 @@ export class VesperaEngine {
 
   public startNewGame() {
     this.day = 1;
+    syncTownRecipientsForDay(this.world.townResidents, this.day);
     this.score = 0;
     this.oilFlasks = 2;
     this.barkCoins = 35;
@@ -919,6 +923,7 @@ export class VesperaEngine {
     const gotTutorialReward = this.tutorialRewardGranted;
     this.tutorialRewardGranted = false;
     this.day += 1;
+    syncTownRecipientsForDay(this.world.townResidents, this.day);
     const coldTransition = resolveDayTransitionCold(this.coldState);
     this.sneezeCooldown = coldTransition.hasCold ? rollNextSneezeDelay() : 0;
     this.sneezeAnimTimer = 0;
@@ -973,6 +978,7 @@ export class VesperaEngine {
     }
     const snap = this.dayStartSnapshot;
     this.day = snap.day;
+    syncTownRecipientsForDay(this.world.townResidents, this.day);
     this.score = snap.score;
     this.barkCoins = snap.barkCoins;
     this.upgrades = { ...snap.upgrades };
@@ -1263,9 +1269,17 @@ export class VesperaEngine {
   }
 
   public closeStationModal() {
+    const wasOrderBoard = this.activeStation === 'order_board';
+    const hadBoardScrolls =
+      wasOrderBoard &&
+      isNightPeriod(this.hourFloat) &&
+      this.deliveries.some((d) => !d.delivered);
     this.activeStation = 'none';
     this.activeBedId = null;
     this.keysHeld.clear();
+    if (hadBoardScrolls) {
+      this.audio.playParchmentScroll(false, true);
+    }
     this.emitHud();
   }
 
@@ -1300,13 +1314,21 @@ export class VesperaEngine {
     if (document.pointerLockElement === this.renderer.domElement) {
       document.exitPointerLock?.();
     }
-    this.audio.playTone(320, 0.06, 'triangle', 0.05);
+    if (overlay === 'list') {
+      this.audio.playParchmentScroll(true, false);
+    } else {
+      this.audio.playTone(320, 0.06, 'triangle', 0.05);
+    }
     this.emitHud();
   }
 
-  public closeOverlay() {
+  public closeOverlay(playScrollSound = true) {
+    const wasList = this.activeOverlay === 'list';
     this.activeOverlay = 'none';
     this.keysHeld.clear();
+    if (wasList && playScrollSound) {
+      this.audio.playParchmentScroll(false, false);
+    }
     this.emitHud();
   }
 
@@ -1382,10 +1404,13 @@ export class VesperaEngine {
   private syncBackpackContents() {
     const entries = this.backpackRig.syncInventory({
       craftedPotions: this.craftedPotions,
+      healingPotions: this.potionsCarried,
       emptyFlasks: this.emptyFlasks,
       ingredients: this.ingredients,
       hasWateringCan: this.hasWateringCan,
       hasBestiaryKit: this.hasBestiaryKit,
+      hasRaincoat: this.hasRaincoat,
+      wearingRaincoat: this.wearingRaincoat,
     });
     this.backpackEmpty = entries.length === 0;
   }
@@ -1491,12 +1516,16 @@ export class VesperaEngine {
   private handleBackpackClickSelection() {
     if (this.backpackPhase !== 'open' || !this.backpackHoveredEntry) return;
     const entry = this.backpackHoveredEntry;
-    if (entry.kind === 'potion' && entry.potionId) {
+    if (entry.kind === 'healing_potion') {
+      this.useHealingPotion();
+    } else if (entry.kind === 'potion' && entry.potionId) {
       this.equipPotionInHand(entry.potionId);
     } else if (entry.kind === 'ingredient' && entry.ingredientId) {
       this.equipIngredientInHand(entry.ingredientId);
     } else if (entry.kind === 'empty_flask') {
       this.equipEmptyFlaskInHand();
+    } else if (entry.kind === 'raincoat') {
+      this.equipRaincoatFromInventory();
     } else if (entry.kind === 'watering_can') {
       if (this.hasWateringCan) {
         this.leftHandItem = 'watering_can';
@@ -2180,17 +2209,22 @@ export class VesperaEngine {
     this.emitHud();
   }
 
-  public toggleRaincoat() {
-    if (this.mode !== 'playing') return;
-    if (!this.hasRaincoat) {
-      this.audio.playHurt();
-      this.showToast('Pegue a capa de chuva amarela no cabideiro da cabana primeiro!');
-      this.emitHud();
-      return;
-    }
-    this.wearingRaincoat = !this.wearingRaincoat;
+  public equipRaincoatFromInventory() {
+    if (this.mode !== 'playing' || !this.hasRaincoat || this.wearingRaincoat) return;
+    this.wearingRaincoat = true;
     this.persistRaincoatState();
-    this.audio.playRaincoatToggle(this.wearingRaincoat);
+    this.syncBackpackContents();
+    this.audio.playRaincoatToggle(true);
+    this.notifyProgressChanged(false);
+    this.emitHud();
+  }
+
+  public unequipRaincoat() {
+    if (this.mode !== 'playing' || !this.hasRaincoat || !this.wearingRaincoat) return;
+    this.wearingRaincoat = false;
+    this.persistRaincoatState();
+    this.syncBackpackContents();
+    this.audio.playRaincoatToggle(false);
     this.notifyProgressChanged(false);
     this.emitHud();
   }
@@ -2381,6 +2415,7 @@ export class VesperaEngine {
       }
       this.showToast(`${res.title} engarrafado! (${res.description})`);
     }
+    this.syncBackpackContents();
     this.emitHud();
   }
 
@@ -2619,6 +2654,7 @@ export class VesperaEngine {
     if (!snap) return;
 
     this.day = snap.day;
+    syncTownRecipientsForDay(this.world.townResidents, this.day);
     this.score = snap.score;
     this.bestScore = Math.max(this.bestScore, snap.bestScore);
     try {
@@ -2881,7 +2917,7 @@ export class VesperaEngine {
     }
   }
 
-  public triggerSecondaryLanternOrEmptyAction() {
+  public triggerSecondaryEmptyAction() {
     if (this.mode !== 'playing' || this.wakeCutscene.active) return;
     if (
       !this.body.isMounted &&
@@ -2895,8 +2931,6 @@ export class VesperaEngine {
       this.packingBenchPotionId !== null
     ) {
       this.retrievePotionFromPackingCrate();
-    } else {
-      this.toggleLanternMode();
     }
   }
 
@@ -2940,7 +2974,7 @@ export class VesperaEngine {
     this.lastTouchEventTime = performance.now();
     this.notifyControlActivity('touch');
     this.audio.startAmbience();
-    this.triggerSecondaryLanternOrEmptyAction();
+    this.triggerSecondaryEmptyAction();
   }
 
   public equipLeftHand(item: LeftHandItem) {
@@ -3022,6 +3056,42 @@ export class VesperaEngine {
     this.bestiaryBookOpenProgress = 0;
     this.bestiaryPendingCloseUnequip = false;
     this.bestiaryFlipProgress = 0;
+    this.bestiaryPageBounds = null;
+  }
+
+  private areBestiaryBoundsEqual(
+    a: BestiarySpreadScreenBounds | null,
+    b: BestiarySpreadScreenBounds | null
+  ): boolean {
+    if (a === b) return true;
+    if (!a || !b) return false;
+    return (
+      a.left.leftPct === b.left.leftPct &&
+      a.left.topPct === b.left.topPct &&
+      a.left.widthPct === b.left.widthPct &&
+      a.left.heightPct === b.left.heightPct &&
+      a.right.leftPct === b.right.leftPct &&
+      a.right.topPct === b.right.topPct &&
+      a.right.widthPct === b.right.widthPct &&
+      a.right.heightPct === b.right.heightPct
+    );
+  }
+
+  private syncBestiaryPageBounds(emitIfChanged = true) {
+    const canShowDom =
+      this.mode === 'playing' &&
+      !this.wakeCutscene.active &&
+      this.backpackPhase === 'closed' &&
+      !this.polaroidViewfinderActive &&
+      this.leftHandItem === 'bestiary' &&
+      this.bestiaryBookPhase === 'open';
+    const nextBounds = canShowDom ? this.viewmodel.getBestiaryOpenPageBounds() : null;
+    if (!this.areBestiaryBoundsEqual(this.bestiaryPageBounds, nextBounds)) {
+      this.bestiaryPageBounds = nextBounds;
+      if (emitIfChanged) {
+        this.emitHud();
+      }
+    }
   }
 
   private hydrateBestiaryPhotoImages() {
@@ -3180,6 +3250,7 @@ export class VesperaEngine {
       return;
     }
     this.bestiaryPendingCloseUnequip = unequipAfterClose;
+    this.bestiaryPageBounds = null;
     if (this.bestiaryBookPhase !== 'closing') {
       this.bestiaryBookPhase = 'closing';
       this.audio.playBestiaryBookToggle(false);
@@ -3322,7 +3393,33 @@ export class VesperaEngine {
         y: this._v1.y + 0.42,
         z: this._v1.z,
         radius: 0.72,
-        priorityWeight: 1.0,
+        priorityWeight: 1.05,
+      });
+    }
+
+    for (const res of this.world.townResidents) {
+      if (!res.group.visible) continue;
+      res.group.getWorldPosition(this._v1);
+      candidates.push({
+        id: res.id,
+        x: this._v1.x,
+        y: this._v1.y + 1.05,
+        z: this._v1.z,
+        radius: 0.9,
+        priorityWeight: 1.3,
+        maxDistanceOverride: 20,
+      });
+    }
+
+    for (const landmark of this.world.townPhotoLandmarks) {
+      candidates.push({
+        id: landmark.id,
+        x: landmark.x,
+        y: landmark.y,
+        z: landmark.z,
+        radius: landmark.radius,
+        priorityWeight: 1.05,
+        maxDistanceOverride: 58,
       });
     }
 
@@ -3407,8 +3504,8 @@ export class VesperaEngine {
 
     this.viewmodel.setPolaroidCapturedImage(snapCanvas);
 
-    if (shotEval.allTargets.length > 0) {
-      const capturedIds = Array.from(new Set(shotEval.allTargets.map((t) => t.id)));
+    const capturedIds = selectBestiaryCaptureTargets(shotEval);
+    if (capturedIds.length > 0) {
       const reg = registerBestiaryPhotoSubjects(this.bestiaryDiscoveredIds, capturedIds);
       this.bestiaryDiscoveredIds = reg.nextIds;
       for (const id of reg.updatedPhotoIds) {
@@ -3592,6 +3689,7 @@ export class VesperaEngine {
     this.camera.updateProjectionMatrix();
     this.viewmodel.camera.aspect = w / h;
     this.viewmodel.camera.updateProjectionMatrix();
+    this.syncBestiaryPageBounds(true);
   };
 
   private handleGlobalPointerDown = (e: PointerEvent) => {
@@ -3680,12 +3778,12 @@ export class VesperaEngine {
       if (code === 'Escape' || code === 'KeyE') {
         if (!e.repeat) {
           e.preventDefault();
-          this.closeOverlay();
+          this.closeOverlay(true);
         }
       } else if (code === 'Digit1') {
         if (!e.repeat) {
           e.preventDefault();
-          this.closeOverlay();
+          this.closeOverlay(false);
           this.toggleBackpack3D();
         }
       } else if (code === 'Digit2') {
@@ -3701,7 +3799,7 @@ export class VesperaEngine {
       } else if (code === 'KeyZ') {
         if (!e.repeat) {
           e.preventDefault();
-          this.closeOverlay();
+          this.closeOverlay(false);
           this.toggleBestiaryInHand(true);
         }
       }
@@ -3746,9 +3844,8 @@ export class VesperaEngine {
     if (!this.keysHeld.has(code)) {
       if (code === 'Space') this.jumpJustPressed = true;
       if (code === 'KeyE') this.triggerPrimaryAction();
-      if (code === 'KeyF') this.triggerSecondaryLanternOrEmptyAction();
+      if (code === 'KeyF') this.triggerSecondaryEmptyAction();
       if (code === 'KeyR') this.useOilFlaskJustPressed = true;
-      if (code === 'KeyQ') this.usePotionJustPressed = true;
       if (code === 'Digit1') this.toggleBackpack3D();
       if (code === 'KeyG') this.useSoundFlaskJustPressed = true;
       if (code === 'KeyT') this.useSweetJustPressed = true;
@@ -3758,7 +3855,7 @@ export class VesperaEngine {
       if (code === 'Equal' || code === 'NumpadAdd') this.adjustPolaroidZoom(1);
       if (code === 'Minus' || code === 'NumpadSubtract') this.adjustPolaroidZoom(-1);
       if (code === 'KeyH') this.useHotTeaJustPressed = true;
-      if (code === 'KeyV') this.toggleRaincoat();
+      if (code === 'KeyV' && this.hasRaincoat && this.wearingRaincoat) this.unequipRaincoat();
       if (code === 'Digit2') this.toggleOverlay('list');
       if (code === 'Digit3') this.toggleOverlay('map');
       if (code === 'Digit4') this.equipLeftHand('watering_can');
@@ -4525,7 +4622,6 @@ export class VesperaEngine {
     this.keysHeld.clear();
     this.jumpJustPressed = false;
     this.interactJustPressed = false;
-    this.usePotionJustPressed = false;
     this.useOilFlaskJustPressed = false;
     this.useSoundFlaskJustPressed = false;
     this.useSweetJustPressed = false;
@@ -4895,6 +4991,7 @@ export class VesperaEngine {
         );
         if (this.bestiaryFlipProgress >= 1) {
           this.bestiaryFlipProgress = 0;
+          this.emitHud();
         }
       }
     }
@@ -4943,6 +5040,7 @@ export class VesperaEngine {
         this.showToast('Madrugada: volte à cabana para dormir até o próximo dia.');
       } else if (nextAtmo.phase === 'Manhã' && prevPhase === 'Madrugada') {
         this.day += 1;
+        syncTownRecipientsForDay(this.world.townResidents, this.day);
         this.recordAchievementUpdate((s) => {
           s.daysCompleted += 1;
           return true;
@@ -5031,6 +5129,10 @@ export class VesperaEngine {
       this.weatherState.rainIntensity,
       inCabinBefore,
       this.wearingRaincoat
+    );
+    syncCabinDoorCollider(
+      this.cabinDoorCollider,
+      this.world.cabinDecor.getDoorOpenProgress()
     );
     const moveRes = stepPlayerMovement(
       this.body,
@@ -5209,11 +5311,6 @@ export class VesperaEngine {
       this.useHotTea();
     }
 
-    if (this.usePotionJustPressed) {
-      this.usePotionJustPressed = false;
-      this.useHealingPotion();
-    }
-
     if (this.healAnimTimer > 0) {
       const prevHealth = this.health;
       const healStep = stepHealingPotionAnim(
@@ -5228,6 +5325,7 @@ export class VesperaEngine {
         this.potionsCarried = healStep.nextPotions;
         this.health = healStep.nextHealth;
         const gained = Math.max(0, Math.round(this.health - prevHealth));
+        this.syncBackpackContents();
         this.showToast(`Poção de cura bebida (+${gained} Vitalidade · restam ${this.potionsCarried})!`);
         this.emitHud();
       }
@@ -5404,6 +5502,7 @@ export class VesperaEngine {
       polaroidDevelopProgress,
       studyPickupProgress
     );
+    this.syncBestiaryPageBounds(true);
 
     this.world.oilLevelMesh.scale.y = Math.max(0.06, this.cabinOilCharges / MAX_CABIN_OIL_CHARGES);
     this.world.dragonflyOilBarrelGroup.visible = this.carryingPurchasedOilBarrel;
@@ -7078,6 +7177,7 @@ export class VesperaEngine {
         this.wearingRaincoat = res.wearingRaincoat;
         this.world.syncRaincoatRack(res.rackHasRaincoat);
         this.persistRaincoatState();
+        this.syncBackpackContents();
         if (res.action === 'picked_up') {
           this.audio.playItemCollect('tool');
           this.showToast(res.message);
@@ -7366,7 +7466,15 @@ export class VesperaEngine {
     if (document.pointerLockElement === this.renderer.domElement) {
       document.exitPointerLock?.();
     }
-    this.audio.playInteract();
+    const hasOrderBoardScrolls =
+      station === 'order_board' &&
+      isNightPeriod(this.hourFloat) &&
+      this.deliveries.some((d) => !d.delivered);
+    if (hasOrderBoardScrolls) {
+      this.audio.playParchmentScroll(true, true);
+    } else {
+      this.audio.playInteract();
+    }
     this.emitHud();
   }
 
@@ -7412,9 +7520,11 @@ export class VesperaEngine {
         rect.height || window.innerHeight
       );
       if (pos) {
+        const k = this.backpackHoveredEntry.kind;
         backpackHoveredItem = {
           name: this.backpackHoveredEntry.name,
           count: this.backpackHoveredEntry.count,
+          showCount: k !== 'raincoat' && k !== 'watering_can' && k !== 'bestiary',
           screenX: Math.round(rect.left + pos.x),
           screenY: Math.round(rect.top + pos.y),
         };
@@ -7425,6 +7535,27 @@ export class VesperaEngine {
       this.jumpscareTimer > 0
         ? Math.min(1, Math.max(0, 1 - this.jumpscareTimer / this.jumpscareDuration))
         : 0;
+
+    const activeBestiaryEntry =
+      this.leftHandItem === 'bestiary' && this.bestiaryBookPhase === 'open'
+        ? getBestiaryEntryForSpread(this.bestiaryLastSpread)
+        : null;
+    const activeBestiaryDiscovered =
+      activeBestiaryEntry !== null && this.bestiaryDiscoveredIds.includes(activeBestiaryEntry.id);
+    let bestiaryCurrentPhotoDataUrl: string | null = null;
+    if (activeBestiaryEntry && activeBestiaryDiscovered) {
+      bestiaryCurrentPhotoDataUrl = this.bestiaryPhotos[activeBestiaryEntry.id] ?? null;
+      if (!bestiaryCurrentPhotoDataUrl) {
+        let cachedFallback = this.bestiaryFallbackPhotoUrls[activeBestiaryEntry.id];
+        if (!cachedFallback) {
+          cachedFallback = buildFallbackBestiaryPortraitDataUrl(activeBestiaryEntry);
+          if (cachedFallback) {
+            this.bestiaryFallbackPhotoUrls[activeBestiaryEntry.id] = cachedFallback;
+          }
+        }
+        bestiaryCurrentPhotoDataUrl = cachedFallback || null;
+      }
+    }
 
     this.onHudUpdate({
       mode: this.mode,
@@ -7493,6 +7624,10 @@ export class VesperaEngine {
       bestiaryBookTotalSpreads: BESTIARY_TOTAL_SPREADS,
       bestiaryDiscoveredCount: this.bestiaryDiscoveredIds.length,
       bestiaryTotalCount: BESTIARY_TOTAL_ENTRIES,
+      bestiaryDiscoveredIds: [...this.bestiaryDiscoveredIds],
+      bestiaryPageBounds: this.bestiaryPageBounds,
+      bestiaryFlipping: this.bestiaryFlipProgress > 0,
+      bestiaryCurrentPhotoDataUrl,
       bestiaryAlertText: this.bestiaryAlertText,
       backpackOpen: this.backpackPhase === 'opening' || this.backpackPhase === 'open',
       backpackEmpty: this.backpackEmpty,

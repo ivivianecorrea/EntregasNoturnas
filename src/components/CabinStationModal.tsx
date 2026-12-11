@@ -1,11 +1,18 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
-  getPackedBoxLabel,
   INGREDIENT_NAMES,
   PLANT_IDS,
-  POTION_NAMES,
   POTION_RECIPES,
 } from '../game/alchemy';
+import {
+  BOARD_SCROLL_CLOSE_MS,
+  BOARD_SCROLL_COUNT,
+  BOARD_SCROLL_OPEN_MS,
+  BOARD_SCROLL_STAGGER_MS,
+  computeCascadeScrollsState,
+  type CascadeScrollItemState,
+  type ParchmentAnimPhase,
+} from '../game/parchmentAnim';
 import { isNightPeriod } from '../game/timeCycle';
 import { computeDeliveryReward } from '../game/townCatalog';
 import type {
@@ -13,7 +20,6 @@ import type {
   PlantIngredientId,
 } from '../game/types';
 import { ParchmentScrollFrame } from './ParchmentScrollFrame';
-import { PixelPotionIcon } from './PixelPotionIcon';
 
 interface CabinStationModalProps {
   hud: HudSnapshot;
@@ -21,6 +27,20 @@ interface CabinStationModalProps {
   onSelectOrder: (orderId: string) => { ok: boolean; message: string } | void;
   onAbandonOrder: () => void;
   onPlantSeed: (seedId: PlantIngredientId) => void;
+}
+
+interface BoardScrollsAnimState {
+  phase: ParchmentAnimPhase;
+  items: CascadeScrollItemState[];
+  hadScrolls: boolean;
+}
+
+function makeClosedItems(count: number): CascadeScrollItemState[] {
+  return Array.from({ length: count }, () => ({ progress: 0, contentVisible: false }));
+}
+
+function makeOpenItems(count: number): CascadeScrollItemState[] {
+  return Array.from({ length: count }, () => ({ progress: 1, contentVisible: true }));
 }
 
 export const CabinStationModal: React.FC<CabinStationModalProps> = ({
@@ -33,11 +53,35 @@ export const CabinStationModal: React.FC<CabinStationModalProps> = ({
   const [boardWarning, setBoardWarning] = useState<string | null>(null);
   const [confirmAbandon, setConfirmAbandon] = useState(false);
   const [hoveredOrderId, setHoveredOrderId] = useState<string | null>(null);
+  const backdropPointerDownRef = useRef(false);
+  const rafRef = useRef<number | null>(null);
+
+  const isPlaying = hud.mode === 'playing';
+  const isOrderBoardOpen = isPlaying && hud.activeStation === 'order_board';
+  const isPlantBedOpen = isPlaying && hud.activeStation === 'plant_bed';
+  const isNight = isNightPeriod(hud.hourFloat);
+  const openOrders = hud.deliveries.filter((d) => !d.delivered);
+  const hasOrderBoardScrolls = isNight && openOrders.length > 0;
+  const scrollCount = Math.max(BOARD_SCROLL_COUNT, hud.deliveries.length);
+
+  const boardAnimRef = useRef<BoardScrollsAnimState>({
+    phase: 'closed',
+    items: makeClosedItems(scrollCount),
+    hadScrolls: false,
+  });
+
+  const [boardAnim, setBoardAnim] = useState<BoardScrollsAnimState>(() => boardAnimRef.current);
+
+  const commitBoardAnim = (next: BoardScrollsAnimState) => {
+    boardAnimRef.current = next;
+    setBoardAnim(next);
+  };
 
   useEffect(() => {
     if (hud.activeStation !== 'order_board') {
       setConfirmAbandon(false);
       setBoardWarning(null);
+      setHoveredOrderId(null);
     }
   }, [hud.activeStation]);
 
@@ -45,23 +89,168 @@ export const CabinStationModal: React.FC<CabinStationModalProps> = ({
     setConfirmAbandon(false);
   }, [hud.activeContractOrderId]);
 
-  if (hud.activeStation === 'none') return null;
+  useEffect(() => {
+    const stopRaf = () => {
+      if (rafRef.current !== null) {
+        cancelAnimationFrame(rafRef.current);
+        rafRef.current = null;
+      }
+    };
+
+    if (!isPlaying || isPlantBedOpen) {
+      stopRaf();
+      if (boardAnimRef.current.phase !== 'closed') {
+        commitBoardAnim({
+          phase: 'closed',
+          items: makeClosedItems(scrollCount),
+          hadScrolls: false,
+        });
+      }
+      return stopRaf;
+    }
+
+    const reducedMotion =
+      typeof window !== 'undefined' &&
+      typeof window.matchMedia === 'function' &&
+      window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+
+    if (isOrderBoardOpen) {
+      const cur = boardAnimRef.current;
+      if (cur.phase === 'opening' && rafRef.current !== null) {
+        return stopRaf;
+      }
+      if (cur.phase === 'open') {
+        return stopRaf;
+      }
+
+      if (!hasOrderBoardScrolls) {
+        stopRaf();
+        commitBoardAnim({
+          phase: 'open',
+          items: makeOpenItems(scrollCount),
+          hadScrolls: false,
+        });
+        return stopRaf;
+      }
+
+      if (reducedMotion) {
+        stopRaf();
+        commitBoardAnim({
+          phase: 'open',
+          items: makeOpenItems(scrollCount),
+          hadScrolls: true,
+        });
+        return stopRaf;
+      }
+
+      stopRaf();
+      const startProgresses =
+        cur.phase === 'closing'
+          ? cur.items.map((it) => it.progress)
+          : Array.from({ length: scrollCount }, () => 0);
+      const startTime = performance.now();
+      const initialCascade = computeCascadeScrollsState(
+        'opening',
+        0,
+        scrollCount,
+        BOARD_SCROLL_OPEN_MS,
+        BOARD_SCROLL_STAGGER_MS,
+        BOARD_SCROLL_CLOSE_MS,
+        startProgresses
+      );
+      commitBoardAnim({
+        phase: initialCascade.phase,
+        items: initialCascade.items,
+        hadScrolls: true,
+      });
+
+      const tick = (now: number) => {
+        const next = computeCascadeScrollsState(
+          'opening',
+          now - startTime,
+          scrollCount,
+          BOARD_SCROLL_OPEN_MS,
+          BOARD_SCROLL_STAGGER_MS,
+          BOARD_SCROLL_CLOSE_MS,
+          startProgresses
+        );
+        commitBoardAnim({
+          phase: next.phase,
+          items: next.items,
+          hadScrolls: true,
+        });
+        if (next.phase === 'opening') {
+          rafRef.current = requestAnimationFrame(tick);
+        } else {
+          rafRef.current = null;
+        }
+      };
+      rafRef.current = requestAnimationFrame(tick);
+      return stopRaf;
+    }
+
+    // Closing Mural de Pedidos: immediately hide all internal texts and roll all 3 scrolls shut
+    const cur = boardAnimRef.current;
+    if (cur.phase === 'closed' || (cur.phase === 'closing' && rafRef.current !== null)) {
+      return stopRaf;
+    }
+    if (!cur.hadScrolls || reducedMotion) {
+      stopRaf();
+      commitBoardAnim({
+        phase: 'closed',
+        items: makeClosedItems(scrollCount),
+        hadScrolls: false,
+      });
+      return stopRaf;
+    }
+
+    stopRaf();
+    const startProgresses = cur.items.map((it) => it.progress);
+    const startTime = performance.now();
+    commitBoardAnim({
+      phase: 'closing',
+      items: startProgresses.map((p) => ({ progress: p, contentVisible: false })),
+      hadScrolls: true,
+    });
+
+    const tick = (now: number) => {
+      const next = computeCascadeScrollsState(
+        'closing',
+        now - startTime,
+        scrollCount,
+        BOARD_SCROLL_OPEN_MS,
+        BOARD_SCROLL_STAGGER_MS,
+        BOARD_SCROLL_CLOSE_MS,
+        startProgresses
+      );
+      commitBoardAnim({
+        phase: next.phase,
+        items: next.items,
+        hadScrolls: next.phase !== 'closed',
+      });
+      if (next.phase === 'closing') {
+        rafRef.current = requestAnimationFrame(tick);
+      } else {
+        rafRef.current = null;
+      }
+    };
+    rafRef.current = requestAnimationFrame(tick);
+    return stopRaf;
+  }, [hasOrderBoardScrolls, isOrderBoardOpen, isPlantBedOpen, isPlaying, scrollCount]);
+
+  if (!isPlaying) return null;
 
   const isTouch = hud.activeControlMode === 'touch';
 
-  const totalPackedBoxes = (Object.values(hud.packedBoxes) as number[]).reduce(
-    (a, b) => a + b,
-    0
-  );
-  const openOrders = hud.deliveries.filter((d) => !d.delivered);
   const activeContract = hud.activeContractOrderId
     ? openOrders.find((d) => d.id === hud.activeContractOrderId) ?? null
     : null;
 
-  // 1. MURAL DE PEDIDOS — Quadro de madeira escura com pergaminhos de pedidos noturnos
-  if (hud.activeStation === 'order_board') {
-    const isNight = isNightPeriod(hud.hourFloat);
+  // 1. MURAL DE PEDIDOS — Quadro de madeira escura com 3 pergaminhos com abertura/fechamento em rolo
+  if (isOrderBoardOpen || boardAnim.phase !== 'closed') {
+    const isClosing = boardAnim.phase === 'closing';
     const handlePickOrder = (orderId: string) => {
+      if (isClosing) return;
       const res = onSelectOrder(orderId);
       if (res && !res.ok) {
         setBoardWarning(res.message);
@@ -71,11 +260,27 @@ export const CabinStationModal: React.FC<CabinStationModalProps> = ({
     };
 
     return (
-      <div className="fixed inset-0 z-30 flex items-center justify-center bg-black/75 p-4">
+      <div
+        className={`fixed inset-0 z-30 flex items-center justify-center p-4 transition-colors duration-200 ${
+          isClosing ? 'pointer-events-none bg-black/35' : 'bg-black/75'
+        }`}
+        onPointerDown={(e) => {
+          if (isClosing) return;
+          backdropPointerDownRef.current = e.target === e.currentTarget;
+        }}
+        onClick={(e) => {
+          if (isClosing) return;
+          if (e.target === e.currentTarget && backdropPointerDownRef.current) {
+            onClose();
+          }
+          backdropPointerDownRef.current = false;
+        }}
+      >
         <div
           role="dialog"
           aria-modal="true"
           aria-labelledby="mural-title"
+          onClick={(e) => e.stopPropagation()}
           className="ps1-wood-panel font-pixel max-h-[94vh] w-full max-w-5xl overflow-y-auto touch-pan-y p-6 sm:p-7"
         >
           <div className="ps1-wood-divider flex flex-wrap items-start justify-between gap-4 border-b-2 pb-3">
@@ -97,6 +302,7 @@ export const CabinStationModal: React.FC<CabinStationModalProps> = ({
             <button
               type="button"
               onClick={onClose}
+              disabled={isClosing}
               className="ps1-wood-btn shrink-0 cursor-pointer whitespace-nowrap px-4 py-2 text-base font-bold"
             >
               {isTouch ? 'Fechar' : 'Fechar [E / Esc]'}
@@ -112,7 +318,7 @@ export const CabinStationModal: React.FC<CabinStationModalProps> = ({
             </div>
           )}
 
-          {!isNight ? (
+          {!isNight && !isClosing ? (
             <div className="ps1-wood-box mt-5 p-6 text-center text-white [text-shadow:2px_2px_0px_#000000]">
               <div className="text-lg font-bold">
                 Nenhum pedido disponível durante o dia. Volte ao anoitecer.
@@ -123,15 +329,23 @@ export const CabinStationModal: React.FC<CabinStationModalProps> = ({
                   : 'Use o dia para coletar ingredientes na floresta, cuidar dos canteiros e preparar suprimentos. Descanse na cama para avançar ao anoitecer.'}
               </p>
             </div>
-          ) : openOrders.length === 0 ? (
+          ) : openOrders.length === 0 && !isClosing ? (
             <div className="ps1-wood-box mt-5 p-6 text-center text-lg font-bold text-white">
               Todos os pedidos deste turno foram entregues. Descanse na cama até amanhã.
             </div>
           ) : (
             <div className="mt-5 grid grid-cols-1 items-stretch gap-4 md:grid-cols-3">
-              {hud.deliveries.map((order) => {
+              {hud.deliveries.map((order, idx) => {
+                const itemAnim = boardAnim.items[idx] ?? {
+                  progress: 1,
+                  contentVisible: true,
+                };
                 const isSelected = activeContract?.id === order.id;
-                const isHovered = hoveredOrderId === order.id && !order.delivered;
+                const isHovered =
+                  !isClosing &&
+                  itemAnim.contentVisible &&
+                  hoveredOrderId === order.id &&
+                  !order.delivered;
                 const reward = computeDeliveryReward(order, hud.upgrades);
                 const packedCount = hud.packedBoxes[order.townId];
                 const looseCount = hud.craftedPotions[order.potionId];
@@ -141,14 +355,20 @@ export const CabinStationModal: React.FC<CabinStationModalProps> = ({
                   <div
                     key={order.id}
                     onClick={
-                      !isSelected && !order.delivered ? () => handlePickOrder(order.id) : undefined
+                      !isClosing && itemAnim.contentVisible && !isSelected && !order.delivered
+                        ? () => handlePickOrder(order.id)
+                        : undefined
                     }
-                    onMouseEnter={() => setHoveredOrderId(order.id)}
-                    onMouseLeave={() => setHoveredOrderId((prev) => (prev === order.id ? null : prev))}
+                    onMouseEnter={() => {
+                      if (!isClosing && itemAnim.contentVisible) setHoveredOrderId(order.id);
+                    }}
+                    onMouseLeave={() =>
+                      setHoveredOrderId((prev) => (prev === order.id ? null : prev))
+                    }
                     className={`group flex h-full w-full flex-col bg-transparent p-0 text-center ${
                       order.delivered
                         ? 'cursor-not-allowed opacity-70'
-                        : isSelected
+                        : isSelected || !itemAnim.contentVisible || isClosing
                         ? ''
                         : 'cursor-pointer'
                     }`}
@@ -157,6 +377,8 @@ export const CabinStationModal: React.FC<CabinStationModalProps> = ({
                       pxWidth={150}
                       pinVariant="wax_seal"
                       highlight={isSelected ? 'selected' : isHovered ? 'hover' : 'none'}
+                      openProgress={itemAnim.progress}
+                      contentVisible={itemAnim.contentVisible}
                       className="flex h-full w-full flex-1 flex-col"
                       contentClassName="font-pixel flex h-full flex-1 flex-col justify-between px-[14%] pb-12 pt-14 text-center text-[#1f1208] [text-shadow:none]"
                     >
@@ -290,7 +512,7 @@ export const CabinStationModal: React.FC<CabinStationModalProps> = ({
   }
 
   // 2. PLANTIO NO CANTEIRO
-  if (hud.activeStation === 'plant_bed') {
+  if (isPlantBedOpen) {
     return (
       <div className="fixed inset-0 z-30 flex items-center justify-center bg-black/75 p-4">
         <div

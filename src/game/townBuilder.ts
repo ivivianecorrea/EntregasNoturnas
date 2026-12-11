@@ -1,14 +1,65 @@
 import * as THREE from 'three';
+import {
+  BESTIARY_ENTRY_BY_ID,
+  SHOPKEEPER_BESTIARY_ID_BY_SHOP,
+  TOWN_BESTIARY_ID_BY_TOWN,
+  type ResidentBestiaryEntryId,
+  type TownBestiaryEntryId,
+} from './bestiary';
 import { groundHeightAt } from './physics';
 import type { Ps1MaterialSet } from './ps1Materials';
 import { SHORTCUT_TRAIL_POINTS } from './routes';
 import { SHOP_CATALOG, TOWN_METADATA } from './townCatalog';
 import type { InteractableInfo, ShopId, TownId } from './types';
 
+export interface TownResidentVisual {
+  id: ResidentBestiaryEntryId;
+  townId: TownId;
+  name: string;
+  role: 'shopkeeper' | 'recipient';
+  recipientIndex?: number;
+  group: THREE.Group;
+  baseY: number;
+  phase: number;
+}
+
+export interface TownPhotoLandmark {
+  id: TownBestiaryEntryId;
+  townId: TownId;
+  label: string;
+  x: number;
+  y: number;
+  z: number;
+  radius: number;
+}
+
 export interface TownAnimatedRefs {
   deliveryVisuals: Map<string, { beacon: THREE.Mesh; parcel: THREE.Object3D }>;
   npcGroups: Array<{ group: THREE.Group; baseY: number; phase: number }>;
+  townResidents: TownResidentVisual[];
+  townPhotoLandmarks: TownPhotoLandmark[];
   shortcutMarkersGroup: THREE.Group;
+}
+
+const RECIPIENT_PLAZA_SLOTS: ReadonlyArray<{ x: number; z: number; rotY: number }> = [
+  { x: 0, z: -0.65, rotY: Math.PI },
+  { x: -3.8, z: -5.2, rotY: Math.PI * 0.25 },
+  { x: 3.9, z: 0.25, rotY: -Math.PI * 0.5 },
+];
+
+export function syncTownRecipientsForDay(
+  townResidents: ReadonlyArray<TownResidentVisual>,
+  day: number
+) {
+  const dayOffset = Math.max(0, Math.floor(day) - 1) % 3;
+  for (const res of townResidents) {
+    if (res.role !== 'recipient' || res.recipientIndex === undefined) continue;
+    const slotIdx = (res.recipientIndex - dayOffset + 3) % 3;
+    const slot = RECIPIENT_PLAZA_SLOTS[slotIdx];
+    res.group.position.x = slot.x;
+    res.group.position.z = slot.z;
+    res.group.rotation.y = slot.rotY;
+  }
 }
 
 export function buildThreeTowns(
@@ -26,6 +77,8 @@ export function buildThreeTowns(
 ): TownAnimatedRefs {
   const deliveryVisuals = new Map<string, { beacon: THREE.Mesh; parcel: THREE.Object3D }>();
   const npcGroups: Array<{ group: THREE.Group; baseY: number; phase: number }> = [];
+  const townResidents: TownResidentVisual[] = [];
+  const townPhotoLandmarks: TownPhotoLandmark[] = [];
 
   // Shared PS1 Gouraud + affine-mapped materials for town architectural flavor
   const sporeGlowMat = mats.makeMat({
@@ -269,6 +322,16 @@ export function buildThreeTowns(
     const keeper = makeNpcFigure(cloakMat, shop.accentHex, shop.localX * 0.7);
     keeper.position.set(0, 0, -0.78);
     sg.add(keeper);
+    const keeperId = SHOPKEEPER_BESTIARY_ID_BY_SHOP[shop.id];
+    townResidents.push({
+      id: keeperId,
+      townId: shop.townId,
+      name: shop.keeperName,
+      role: 'shopkeeper',
+      group: keeper,
+      baseY: 0,
+      phase: shop.localX * 0.7,
+    });
 
     // Raycast hit proxy
     const proxy = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(2.6, 2.5, 1.8)), hitProxyMat);
@@ -300,29 +363,48 @@ export function buildThreeTowns(
     orderId: string;
     shops: [ShopId, ShopId];
     cloakMat: THREE.Material;
+    recipients: Array<{
+      id: ResidentBestiaryEntryId;
+      hatHex: number;
+    }>;
   }> = [
     {
       meta: TOWN_METADATA[0],
       orderId: 'order-moss',
       shops: ['lantern_atelier', 'pocket_warehouse'],
       cloakMat: npcCloakMatA,
+      recipients: [
+        { id: 'res_elara', hatHex: 0x62f5c0 },
+        { id: 'res_milo', hatHex: 0x68d8ff },
+        { id: 'res_ivo', hatHex: 0x9fe88d },
+      ],
     },
     {
       meta: TOWN_METADATA[1],
       orderId: 'order-violet',
       shops: ['flask_cork_shop', 'map_stall'],
       cloakMat: npcCloakMatB,
+      recipients: [
+        { id: 'res_orin', hatHex: 0x99b8ff },
+        { id: 'res_selene', hatHex: 0x7de2d1 },
+        { id: 'res_bram', hatHex: 0xd4dcff },
+      ],
     },
     {
       meta: TOWN_METADATA[2],
       orderId: 'order-ash',
       shops: ['travel_apothecary', 'dragonfly_workshop'],
       cloakMat: npcCloakMatC,
+      recipients: [
+        { id: 'res_nori', hatHex: 0xffb869 },
+        { id: 'res_tarek', hatHex: 0xe68c5c },
+        { id: 'res_lira', hatHex: 0xedd377 },
+      ],
     },
   ];
 
   for (const spec of townSpecs) {
-    const { meta, orderId, shops, cloakMat } = spec;
+    const { meta, orderId, shops, cloakMat, recipients } = spec;
     const townGroup = new THREE.Group();
     const ty = groundHeightAt(meta.center.x, meta.center.z);
     townGroup.position.set(meta.center.x, ty, meta.center.z);
@@ -521,17 +603,31 @@ export function buildThreeTowns(
       radius: 4.2,
     });
 
-    // Central Delivery Post + Recipient NPC in the Town Square (0, -1.5)
+    // Central Delivery Post + 3 Town Recipient NPCs in the Town Square
     const postGroup = new THREE.Group();
     postGroup.position.set(0, 0, -1.5);
     const postStand = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(1.55, 1.15, 1.15)), mats.cabinWallMat);
     postStand.position.y = 0.58;
     postGroup.add(postStand);
 
-    const recipientNpc = makeNpcFigure(cloakMat, meta.accentHex, meta.center.x * 0.1);
-    recipientNpc.position.set(0, 0, 0.85);
-    recipientNpc.rotation.y = Math.PI;
-    postGroup.add(recipientNpc);
+    recipients.forEach((rec, recIdx) => {
+      const slot = RECIPIENT_PLAZA_SLOTS[recIdx];
+      const phase = meta.center.x * 0.1 + recIdx * 1.4;
+      const npc = makeNpcFigure(cloakMat, rec.hatHex, phase);
+      npc.position.set(slot.x, 0, slot.z);
+      npc.rotation.y = slot.rotY;
+      townGroup.add(npc);
+      townResidents.push({
+        id: rec.id,
+        townId: meta.id,
+        name: BESTIARY_ENTRY_BY_ID[rec.id].name,
+        role: 'recipient',
+        recipientIndex: recIdx,
+        group: npc,
+        baseY: 0,
+        phase,
+      });
+    });
 
     const beaconMat = mats.makeMat({
       color: meta.accentHex,
@@ -591,6 +687,64 @@ export function buildThreeTowns(
     townGroup.add(plazaLight, southStreetLight, shopAlleyLight);
     ambientLights.push(plazaLight, southStreetLight, shopAlleyLight);
 
+    const townBestiaryId = TOWN_BESTIARY_ID_BY_TOWN[meta.id];
+    townPhotoLandmarks.push(
+      {
+        id: townBestiaryId,
+        townId: meta.id,
+        label: `Placa · ${meta.name}`,
+        x: meta.center.x - 2.9,
+        y: ty + 1.8,
+        z: meta.center.z - 11.8,
+        radius: 2.8,
+      },
+      {
+        id: townBestiaryId,
+        townId: meta.id,
+        label: `Praça · ${meta.name}`,
+        x: meta.center.x,
+        y: ty + 2.1,
+        z: meta.center.z,
+        radius: 4.5,
+      },
+      {
+        id: townBestiaryId,
+        townId: meta.id,
+        label: meta.name,
+        x: meta.center.x - 7.5,
+        y: ty + 2.6,
+        z: meta.center.z - 7.5,
+        radius: 4.4,
+      },
+      {
+        id: townBestiaryId,
+        townId: meta.id,
+        label: meta.name,
+        x: meta.center.x + 7.5,
+        y: ty + 2.6,
+        z: meta.center.z - 7.5,
+        radius: 4.4,
+      },
+      {
+        id: townBestiaryId,
+        townId: meta.id,
+        label: meta.name,
+        x: meta.center.x - 7.5,
+        y: ty + 2.6,
+        z: meta.center.z + 7.5,
+        radius: 4.4,
+      },
+      {
+        id: townBestiaryId,
+        townId: meta.id,
+        label: meta.name,
+        x: meta.center.x + 7.5,
+        y: ty + 2.6,
+        z: meta.center.z + 7.5,
+        radius: 4.4,
+      }
+    );
+
     root.add(townGroup);
   }
 
@@ -615,6 +769,8 @@ export function buildThreeTowns(
   return {
     deliveryVisuals,
     npcGroups,
+    townResidents,
+    townPhotoLandmarks,
     shortcutMarkersGroup,
   };
 }

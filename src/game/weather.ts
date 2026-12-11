@@ -282,7 +282,7 @@ export function interactRaincoatRack(
       rackHasRaincoat: false,
       action: 'picked_up',
       wasWearing: false,
-      message: 'Você pegou a Capa de Chuva Amarela! Aperte [V] para vestir ou tirar.',
+      message: 'Você pegou a Capa de Chuva Amarela!',
     };
   }
   const wasWearing = Boolean(wearingRaincoat);

@@ -156,6 +156,15 @@ export interface AabbCollider {
   maxZ: number;
   maxY: number;
   minY?: number;
+  walkableTopY?: number;
+  isWall?: boolean;
+  obb?: {
+    centerX: number;
+    centerZ: number;
+    halfW: number;
+    halfD: number;
+    angleY: number;
+  };
 }
 
 export type InteractableKind =
@@ -238,6 +247,18 @@ export type ActiveDialogue =
       deliveredLine: string;
     };
 
+export interface BestiaryPageScreenRect {
+  leftPct: number;
+  topPct: number;
+  widthPct: number;
+  heightPct: number;
+}
+
+export interface BestiarySpreadScreenBounds {
+  left: BestiaryPageScreenRect;
+  right: BestiaryPageScreenRect;
+}
+
 export interface HudSnapshot {
   mode: GameMode;
   outcome: GameOutcome;
@@ -299,12 +320,17 @@ export interface HudSnapshot {
   bestiaryBookTotalSpreads: number;
   bestiaryDiscoveredCount: number;
   bestiaryTotalCount: number;
+  bestiaryDiscoveredIds: string[];
+  bestiaryPageBounds: BestiarySpreadScreenBounds | null;
+  bestiaryFlipping: boolean;
+  bestiaryCurrentPhotoDataUrl: string | null;
   bestiaryAlertText: string | null;
   backpackOpen: boolean;
   backpackEmpty: boolean;
   backpackHoveredItem: {
     name: string;
     count: number;
+    showCount?: boolean;
     screenX: number;
     screenY: number;
   } | null;

@@ -49,7 +49,12 @@ import {
   TOWN_ROUTES,
   TRUNK_PATH,
 } from './routes';
-import { buildThreeTowns } from './townBuilder';
+import {
+  buildThreeTowns,
+  type TownPhotoLandmark,
+  type TownResidentVisual,
+} from './townBuilder';
+export type { TownPhotoLandmark, TownResidentVisual } from './townBuilder';
 import {
   buildForestFauna,
   FAUNA_HABITAT_ZONES,
@@ -121,6 +126,8 @@ export interface WorldRefs {
   critters: ForestCritterRig[];
   deliveryVisuals: Map<string, { beacon: THREE.Mesh; parcel: THREE.Object3D }>;
   npcGroups: Array<{ group: THREE.Group; baseY: number; phase: number }>;
+  townResidents: TownResidentVisual[];
+  townPhotoLandmarks: TownPhotoLandmark[];
   shortcutMarkersGroup: THREE.Group;
   dragonflyGroup: THREE.Group;
   dragonflyWings: THREE.Mesh[];
@@ -2064,7 +2071,13 @@ export function buildWorld(mats: Ps1MaterialSet): WorldRefs {
   );
 
   // 8. Three Modular 4-Block Towns (Clarabóia dos Cogumelos, Ponte do Espelho d'Água, Raiz Oca do Salgueiro)
-  const { deliveryVisuals, npcGroups, shortcutMarkersGroup } = buildThreeTowns(
+  const {
+    deliveryVisuals,
+    npcGroups,
+    townResidents,
+    townPhotoLandmarks,
+    shortcutMarkersGroup,
+  } = buildThreeTowns(
     root,
     mats,
     interactables,
@@ -2660,6 +2673,8 @@ export function buildWorld(mats: Ps1MaterialSet): WorldRefs {
     critters,
     deliveryVisuals,
     npcGroups,
+    townResidents,
+    townPhotoLandmarks,
     shortcutMarkersGroup,
     dragonflyGroup,
     dragonflyWings,

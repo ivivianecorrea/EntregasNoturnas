@@ -184,8 +184,8 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
 
       <div className="ps1-hud-text mt-4 max-w-5xl self-start text-xs font-bold sm:text-base">
         {isTouch
-          ? 'Analógico Mover/Voar · Arraste a tela Olhar · Interagir · Pular/Subir · Lampião, Cura, Óleo, Mochila, Lista e Mapa nos cantos'
-          : 'WASD Mover · Shift Correr · Espaço Pular · E Interagir · F/Dir. Lampião · R Óleo · Q Cura · 1 Mochila · 2 Lista · 3 Mapa · 5 Caixa · Esc Pausar'}
+          ? 'Analógico Mover/Voar · Arraste a tela Olhar · Interagir · Pular/Subir · Óleo, Mochila, Lista e Mapa nos cantos'
+          : 'WASD Mover · Shift Correr · Espaço Pular · E Interagir · R Óleo · 1 Mochila · 2 Lista · 3 Mapa · 5 Caixa · Esc Pausar'}
       </div>
     </div>
   );

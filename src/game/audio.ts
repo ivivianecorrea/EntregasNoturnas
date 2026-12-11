@@ -3524,6 +3524,78 @@ export class GameAudio {
     this.scheduleDisconnect(gain, 240);
   }
 
+  public playParchmentScroll(opening: boolean, cascade = false) {
+    const ctx = this.ensureContext();
+    if (!ctx || this.muted) return;
+    const now = ctx.currentTime;
+
+    const triggerRustle = (
+      offsetSec: number,
+      durSec: number,
+      freqStart: number,
+      freqEnd: number,
+      peakGain: number
+    ) => {
+      const start = now + offsetSec;
+      const src = ctx.createBufferSource();
+      src.buffer = this.createPinkNoiseBuffer(ctx, durSec + 0.08);
+      const bp = ctx.createBiquadFilter();
+      bp.type = 'bandpass';
+      bp.frequency.setValueAtTime(freqStart, start);
+      bp.frequency.exponentialRampToValueAtTime(freqEnd, start + durSec * 0.88);
+      bp.Q.value = opening ? 1.15 : 1.28;
+
+      const hs = ctx.createBiquadFilter();
+      hs.type = 'lowpass';
+      hs.frequency.setValueAtTime(opening ? 3400 : 2800, start);
+
+      const gain = ctx.createGain();
+      gain.gain.setValueAtTime(0.0005, start);
+      gain.gain.linearRampToValueAtTime(peakGain, start + Math.min(0.045, durSec * 0.2));
+      gain.gain.exponentialRampToValueAtTime(0.0005, start + durSec);
+
+      src.connect(bp);
+      bp.connect(hs);
+      hs.connect(gain);
+      gain.connect(this.getBus(ctx, 'sfx'));
+      src.start(start);
+      src.stop(start + durSec + 0.03);
+      this.scheduleDisconnect(gain, (offsetSec + durSec) * 1000 + 120);
+    };
+
+    if (opening) {
+      if (cascade) {
+        triggerRustle(0, 0.34, 680, 1780, 0.038);
+        triggerRustle(0.06, 0.34, 780, 1940, 0.032);
+        triggerRustle(0.12, 0.35, 860, 2100, 0.03);
+      } else {
+        triggerRustle(0, 0.39, 620, 1880, 0.046);
+      }
+      return;
+    }
+
+    // Closing: soft descending paper roll + subtle wooden cylinder settle
+    triggerRustle(0, cascade ? 0.28 : 0.29, 1760, 560, cascade ? 0.044 : 0.04);
+    if (cascade) {
+      triggerRustle(0.045, 0.24, 1540, 520, 0.028);
+    }
+
+    const settleAt = now + 0.21;
+    const osc = ctx.createOscillator();
+    osc.type = 'triangle';
+    osc.frequency.setValueAtTime(145, settleAt);
+    osc.frequency.exponentialRampToValueAtTime(92, settleAt + 0.065);
+    const oscGain = ctx.createGain();
+    oscGain.gain.setValueAtTime(0.0005, settleAt);
+    oscGain.gain.linearRampToValueAtTime(0.022, settleAt + 0.012);
+    oscGain.gain.exponentialRampToValueAtTime(0.0005, settleAt + 0.075);
+    osc.connect(oscGain);
+    oscGain.connect(this.getBus(ctx, 'sfx'));
+    osc.start(settleAt);
+    osc.stop(settleAt + 0.085);
+    this.scheduleDisconnect(oscGain, 380);
+  }
+
   public isJumpscareAudioPlaying(): boolean {
     return this.jumpscareActive;
   }

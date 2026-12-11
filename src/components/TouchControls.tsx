@@ -10,8 +10,8 @@ interface TouchControlsProps {
   onSecondaryAction: () => void;
   onJumpChange: (held: boolean) => void;
   onDescendChange: (held: boolean) => void;
-  onToggleRaincoat: () => void;
   onUseHotTea: () => void;
+  onUnequipRaincoat: () => void;
   onTogglePolaroid: () => void;
   onShootPolaroid: () => void;
   onAdjustPolaroidZoom: (deltaSteps: number) => void;
@@ -33,8 +33,8 @@ export const TouchControls: React.FC<TouchControlsProps> = ({
   onSecondaryAction,
   onJumpChange,
   onDescendChange,
-  onToggleRaincoat,
   onUseHotTea,
+  onUnequipRaincoat,
   onTogglePolaroid,
   onShootPolaroid,
   onAdjustPolaroidZoom,
@@ -351,24 +351,20 @@ export const TouchControls: React.FC<TouchControlsProps> = ({
               <span>Chá ({hud.consumables.hotTeas})</span>
             </button>
           )}
-          {hud.hasRaincoat && (
+          {hud.hasRaincoat && hud.wearingRaincoat && (
             <button
               type="button"
               tabIndex={-1}
-              aria-label={hud.wearingRaincoat ? 'Tirar capa de chuva' : 'Vestir capa de chuva'}
+              aria-label="Tirar capa de chuva"
               onPointerDown={(e) => {
                 e.stopPropagation();
                 e.preventDefault();
-                onToggleRaincoat();
+                onUnequipRaincoat();
               }}
-              className={`font-pixel ps1-hud-text inline-flex min-h-[42px] touch-none cursor-pointer items-center gap-1.5 border-2 px-3 py-2 text-sm font-bold uppercase shadow-[2px_2px_0px_#000000] active:scale-95 ${
-                hud.wearingRaincoat
-                  ? 'border-[#ffe047] bg-[#5c4308]/75 text-[#fff08a]'
-                  : 'border-white/90 bg-black/50 text-white'
-              }`}
+              className="font-pixel ps1-hud-text inline-flex min-h-[42px] touch-none cursor-pointer items-center gap-1.5 border-2 border-[#ffe047] bg-[#5c4308]/75 px-3 py-2 text-sm font-bold uppercase text-[#fff08a] shadow-[2px_2px_0px_#000000] active:scale-95"
             >
-              <PixelRaincoatIcon size={18} worn={hud.wearingRaincoat} />
-              <span>Capa</span>
+              <PixelRaincoatIcon size={18} worn />
+              <span>Tirar Capa</span>
             </button>
           )}
           {showSecondaryAction && (

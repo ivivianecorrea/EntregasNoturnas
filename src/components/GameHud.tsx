@@ -9,6 +9,7 @@ import {
 import { getCameraZoomBounds } from '../game/bestiary';
 import { adaptControlPromptText } from '../game/inputMode';
 import type { HudSnapshot } from '../game/types';
+import { BestiaryBookOverlay } from './BestiaryBookOverlay';
 import { PixelBadgeIcon, PixelTrophyIcon } from './PixelBadgeIcon';
 import { PixelCelestialIcon } from './PixelCelestialIcon';
 import { PixelRaincoatIcon } from './PixelRaincoatIcon';
@@ -23,14 +24,12 @@ interface GameHudProps {
   onToggleOverlay: (overlay: 'list' | 'map' | 'backpack') => void;
   onToggleWateringCan: () => void;
   onToggleCarryBox: () => void;
-  onUseHealingPotion: () => void;
-  onToggleLanternMode: () => void;
   onUseOilFlask: () => void;
   onUseSoundFlask: () => void;
   onUseFairySweet: () => void;
   onUseSprintTonic: () => void;
   onUseHotTea: () => void;
-  onToggleRaincoat: () => void;
+  onUnequipRaincoat: () => void;
   onTogglePolaroid: () => void;
   onShootPolaroid: () => void;
   onAdjustPolaroidZoom: (deltaSteps: number) => void;
@@ -38,6 +37,7 @@ interface GameHudProps {
   onBestiaryPrevPage: () => void;
   onBestiaryNextPage: () => void;
   onBestiaryIndex: () => void;
+  onBestiaryJumpToSpread: (spread: number) => void;
   onBestiaryCloseBook: () => void;
   onRequestLock: () => void;
   onSkipWakeCutscene: () => void;
@@ -205,14 +205,12 @@ export const GameHud: React.FC<GameHudProps> = ({
   onToggleOverlay,
   onToggleWateringCan,
   onToggleCarryBox,
-  onUseHealingPotion,
-  onToggleLanternMode,
   onUseOilFlask,
   onUseSoundFlask,
   onUseFairySweet,
   onUseSprintTonic,
   onUseHotTea,
-  onToggleRaincoat,
+  onUnequipRaincoat,
   onTogglePolaroid,
   onShootPolaroid,
   onAdjustPolaroidZoom,
@@ -220,6 +218,7 @@ export const GameHud: React.FC<GameHudProps> = ({
   onBestiaryPrevPage,
   onBestiaryNextPage,
   onBestiaryIndex,
+  onBestiaryJumpToSpread,
   onBestiaryCloseBook,
   onRequestLock,
   onSkipWakeCutscene,
@@ -634,7 +633,7 @@ export const GameHud: React.FC<GameHudProps> = ({
               {adaptControlPromptText('[Aperte E repetidamente para se soltar]', hud.activeControlMode)}
             </div>
             <div className="mt-1">
-              {adaptControlPromptText('(ou Espaço · Luz Forte [F] ajuda a resistir)', hud.activeControlMode)}
+              {adaptControlPromptText('(ou Espaço)', hud.activeControlMode)}
             </div>
           </div>
         </div>
@@ -805,20 +804,8 @@ export const GameHud: React.FC<GameHudProps> = ({
         </div>
       </div>
 
-      {/* TOP-CENTER: Contextual Rain Warning, Mounted Flight Controls, Toast & Pointer Lock Prompt */}
+      {/* TOP-CENTER: Mounted Flight Controls, Toast & Pointer Lock Prompt */}
       <div className="pointer-events-none fixed inset-x-0 top-4 z-20 flex flex-col items-center gap-1.5 px-4 text-center sm:top-6">
-        {(hud.weatherState !== 'clear' || hud.rainIntensity >= 0.15) &&
-          !hud.wearingRaincoat &&
-          !modalOpen && (
-            <div className="ps1-hud-text max-w-xl text-sm font-bold leading-snug text-[#ffe885] sm:text-base">
-              {adaptControlPromptText(
-                hud.hasRaincoat
-                  ? 'Está chovendo! Aperte [V] para vestir a capa de chuva.'
-                  : 'Está chovendo! Pegue a capa de chuva no cabideiro da cabana e aperte [V] para vesti-la.',
-                hud.activeControlMode
-              )}
-            </div>
-          )}
         {hud.isMounted && !hud.isBeingDragged && !isTouch && (
           <div className="ps1-hud-text text-base font-bold leading-snug">
             [E] DESMONTAR · [ESPAÇO] SUBIR · [CTRL] DESCER
@@ -899,9 +886,27 @@ export const GameHud: React.FC<GameHudProps> = ({
         </div>
       )}
 
+      {/* CRISP UI TYPOGRAPHY OVERLAY FOR OPEN 3D BESTIARY BOOK */}
+      {hud.holdingBestiary &&
+        hud.bestiaryBookPhase === 'open' &&
+        !modalOpen &&
+        !hud.polaroidViewfinderActive && (
+          <BestiaryBookOverlay
+            hud={hud}
+            onBestiaryPrevPage={onBestiaryPrevPage}
+            onBestiaryNextPage={onBestiaryNextPage}
+            onBestiaryIndex={onBestiaryIndex}
+            onBestiaryJumpToSpread={onBestiaryJumpToSpread}
+            onBestiaryCloseBook={onBestiaryCloseBook}
+          />
+        )}
+
       {/* DIEGETIC 3D BESTIARY PAGE NAVIGATION BAR (No 2D Pop-up!) */}
-      {hud.holdingBestiary && !modalOpen && !hud.polaroidViewfinderActive && (
-        <div className="pointer-events-auto fixed bottom-24 left-1/2 z-20 flex -translate-x-1/2 flex-wrap items-center justify-center gap-2 sm:bottom-24">
+      {hud.holdingBestiary &&
+        !modalOpen &&
+        !hud.polaroidViewfinderActive &&
+        !(isTouch && hud.bestiaryBookPhase === 'open') && (
+        <div className="pointer-events-auto fixed bottom-16 left-1/2 z-20 flex -translate-x-1/2 flex-wrap items-center justify-center gap-2 sm:bottom-20">
           {hud.bestiaryBookPhase === 'open' ? (
             <>
               <button
@@ -971,7 +976,8 @@ export const GameHud: React.FC<GameHudProps> = ({
             top: `${Math.round(hud.backpackHoveredItem.screenY)}px`,
           }}
         >
-          {hud.backpackHoveredItem.name} (x{hud.backpackHoveredItem.count})
+          {hud.backpackHoveredItem.name}
+          {hud.backpackHoveredItem.showCount !== false ? ` (x${hud.backpackHoveredItem.count})` : ''}
         </div>
       )}
 
@@ -982,38 +988,22 @@ export const GameHud: React.FC<GameHudProps> = ({
               ? 'Mochila vazia · Toque em Mochila para fechar'
               : 'Mochila vazia · [1 / Esc] Fechar'
             : isTouch
-            ? 'Toque no item para equipar · Toque em Mochila para fechar'
-            : '[Clique] Equipar item · [1 / Esc] Fechar'}
+            ? 'Toque no item para usar ou equipar · Toque em Mochila para fechar'
+            : '[Clique] Usar / Equipar item · [1 / Esc] Fechar'}
         </div>
       )}
 
       {/* BOTTOM CLUSTER (Totally Transparent, White Text + Hard Shadow) */}
       <div className="flex items-end justify-between gap-6">
-        {/* Bottom-Left: Line 1 (Vida Bar + [Q] Cura) -> Line 2 (Energia Bar) -> Line 3 ([1] Mochila, [2] Lista & [3] Mapa) */}
+        {/* Bottom-Left: Line 1 (Vida Bar) -> Line 2 (Energia Bar) -> Line 3 ([1] Mochila, [2] Lista & [3] Mapa) */}
         <div className="flex flex-col gap-2">
-          {/* Linha 1: Barra de Vida + [Q] Cura ao lado direito na mesma linha */}
-          <div className="flex items-end gap-3">
-            <PixelStatBar
-              label="Vida"
-              percent={displayedHealthPct}
-              tone="health"
-              widthClass="w-48 sm:w-56"
-            />
-
-            <button
-              type="button"
-              tabIndex={-1}
-              onClick={(e) => {
-                e.currentTarget.blur();
-                onUseHealingPotion();
-              }}
-              className={`ps1-hud-btn pointer-events-auto cursor-pointer whitespace-nowrap pb-0.5 text-base font-bold leading-none ${
-                isTouch ? 'py-1' : ''
-              }`}
-            >
-              {keyTag('[Q]')}Cura ({hud.potionsCarried}/{hud.maxPotions})
-            </button>
-          </div>
+          {/* Linha 1: Barra de Vida */}
+          <PixelStatBar
+            label="Vida"
+            percent={displayedHealthPct}
+            tone="health"
+            widthClass="w-48 sm:w-56"
+          />
 
           {/* Linha 2: Barra de Energia (mais curta que a de Vida: ~71% a 75%) */}
           <PixelStatBar
@@ -1067,7 +1057,7 @@ export const GameHud: React.FC<GameHudProps> = ({
           </div>
         </div>
 
-        {/* Bottom-Right: Line 1 ([F] Lampião (estado) + Barra de Óleo) -> Line 2 ([R] Óleo (x/2)) */}
+        {/* Bottom-Right: Line 1 (Barra de Óleo) -> Line 2 ([R] Óleo (x/2)) */}
         <div className="pointer-events-auto flex flex-col items-end gap-1.5">
           {hud.sprintBoostTimer > 0 && (
             <div className="ps1-hud-text text-base font-bold">
@@ -1081,7 +1071,7 @@ export const GameHud: React.FC<GameHudProps> = ({
             hud.consumables.hotTeas > 0 ||
             hud.hasWateringCan ||
             hud.hasBestiaryKit ||
-            hud.hasRaincoat ||
+            (hud.hasRaincoat && hud.wearingRaincoat) ||
             hud.equippedPotionId !== null ||
             hud.equippedIngredientId !== null ||
             hud.holdingEmptyFlask ||
@@ -1203,27 +1193,6 @@ export const GameHud: React.FC<GameHudProps> = ({
                   {keyTag('[T]')}Doces ({hud.consumables.fairySweets})
                 </button>
               )}
-              {hud.hasRaincoat && (
-                <button
-                  type="button"
-                  tabIndex={-1}
-                  onClick={(e) => {
-                    e.currentTarget.blur();
-                    onToggleRaincoat();
-                  }}
-                  className={`ps1-hud-btn inline-flex cursor-pointer items-center gap-1.5 whitespace-nowrap text-base font-bold ${
-                    hud.wearingRaincoat
-                      ? 'text-[#ffe885] underline decoration-2 underline-offset-4'
-                      : ''
-                  } ${isTouch ? 'py-1' : ''}`}
-                >
-                  <PixelRaincoatIcon size={18} worn={hud.wearingRaincoat} />
-                  <span>
-                    {hud.wearingRaincoat ? '> ' : ''}
-                    {keyTag('[V]')}Capa
-                  </span>
-                </button>
-              )}
               {hud.consumables.sprintTonics > 0 && (
                 <button
                   type="button"
@@ -1259,25 +1228,27 @@ export const GameHud: React.FC<GameHudProps> = ({
                   </span>
                 </button>
               )}
+              {hud.hasRaincoat && hud.wearingRaincoat && (
+                <button
+                  type="button"
+                  tabIndex={-1}
+                  onClick={(e) => {
+                    e.currentTarget.blur();
+                    onUnequipRaincoat();
+                  }}
+                  className={`ps1-hud-btn inline-flex cursor-pointer items-center gap-1.5 whitespace-nowrap text-base font-bold text-[#ffe885] underline decoration-2 underline-offset-4 ${
+                    isTouch ? 'py-1' : ''
+                  }`}
+                >
+                  <PixelRaincoatIcon size={18} worn />
+                  <span>{keyTag('[V]')}Tirar Capa</span>
+                </button>
+              )}
             </div>
           )}
 
-          {/* Linha 1: [F] Lampião ao lado esquerdo da Barra de Óleo */}
-          <div className="flex items-end justify-end gap-3">
-            <button
-              type="button"
-              tabIndex={-1}
-              onClick={(e) => {
-                e.currentTarget.blur();
-                onToggleLanternMode();
-              }}
-              className={`ps1-hud-btn cursor-pointer whitespace-nowrap pb-0.5 text-base font-bold leading-none ${
-                isTouch ? 'py-1' : ''
-              }`}
-            >
-              {keyTag('[F]')}Lampião
-            </button>
-
+          {/* Linha 1: Barra de Óleo */}
+          <div className="flex items-end justify-end">
             <PixelStatBar
               label="Óleo"
               percent={oilPct}

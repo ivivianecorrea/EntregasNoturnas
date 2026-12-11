@@ -1,4 +1,5 @@
 import React, { useEffect, useRef } from 'react';
+import { computeScrollRollPositions } from '../game/parchmentAnim';
 
 export type ScrollPinVariant = 'none' | 'wax_seal';
 export type ScrollHighlightState = 'none' | 'hover' | 'selected';
@@ -7,9 +8,20 @@ interface DrawPixelScrollOptions {
   pxWidth: number;
   pinVariant: ScrollPinVariant;
   highlight: ScrollHighlightState;
+  openProgress?: number;
+}
+
+interface CachedScrollSprites {
+  key: string;
+  pxW: number;
+  pxH: number;
+  paperCanvas: HTMLCanvasElement;
+  topRollCanvas: HTMLCanvasElement;
+  bottomRollCanvas: HTMLCanvasElement;
 }
 
 const ROLL_H = 17;
+const scrollSpriteCache = new WeakMap<HTMLCanvasElement, CachedScrollSprites>();
 
 function hash2d(x: number, y: number): number {
   let n = (x * 374761393 + y * 668265263) ^ 0x5bf03635;
@@ -17,86 +29,75 @@ function hash2d(x: number, y: number): number {
   return ((n ^ (n >> 16)) >>> 0) / 4294967296;
 }
 
-export function drawPixelScroll(
-  canvas: HTMLCanvasElement,
-  cssWidth: number,
-  cssHeight: number,
-  options: DrawPixelScrollOptions
-) {
-  const pxW = options.pxWidth;
-  const pxH = Math.max(150, Math.round((cssHeight / Math.max(1, cssWidth)) * pxW));
-  if (canvas.width !== pxW || canvas.height !== pxH) {
-    canvas.width = pxW;
-    canvas.height = pxH;
-  }
-  const ctx = canvas.getContext('2d');
-  if (!ctx) return;
+function makeOffscreenCanvas(w: number, h: number): HTMLCanvasElement {
+  const c = document.createElement('canvas');
+  c.width = w;
+  c.height = h;
+  return c;
+}
 
-  ctx.imageSmoothingEnabled = false;
-  ctx.clearRect(0, 0, pxW, pxH);
-
-  const px = (x: number, y: number, w: number, h: number, color: string) => {
-    ctx.fillStyle = color;
-    ctx.fillRect(x, y, w, h);
-  };
+function buildScrollSprites(
+  pxW: number,
+  pxH: number,
+  pinVariant: ScrollPinVariant,
+  highlight: ScrollHighlightState
+): CachedScrollSprites {
+  const key = `${pxW}x${pxH}-${pinVariant}-${highlight}`;
+  const paperCanvas = makeOffscreenCanvas(pxW, pxH);
+  const topRollH = pinVariant === 'wax_seal' ? ROLL_H + 4 : ROLL_H;
+  const topRollCanvas = makeOffscreenCanvas(pxW, topRollH);
+  const bottomRollCanvas = makeOffscreenCanvas(pxW, ROLL_H);
 
   const outlineColor =
-    options.highlight === 'selected'
+    highlight === 'selected'
       ? '#ffdf78'
-      : options.highlight === 'hover'
+      : highlight === 'hover'
       ? '#f0c458'
       : '#2b180b';
   const paperEdgeColor =
-    options.highlight === 'selected'
+    highlight === 'selected'
       ? '#ffdf78'
-      : options.highlight === 'hover'
+      : highlight === 'hover'
       ? '#e8b948'
       : '#3d2412';
 
-  // 1. Paper body between the two rolls (narrower than the rolls, wavy torn edges)
-  const baseLeft = Math.max(14, Math.round(pxW * 0.092));
-  const baseRight = pxW - baseLeft - 1;
-  const bodyTop = ROLL_H;
-  const bodyBottom = pxH - ROLL_H - 1;
+  // 1. Pre-render full parchment body texture (stationary wavy edges & aged grain)
+  const pCtx = paperCanvas.getContext('2d');
+  if (pCtx) {
+    pCtx.imageSmoothingEnabled = false;
+    const baseLeft = Math.max(14, Math.round(pxW * 0.092));
+    const baseRight = pxW - baseLeft - 1;
+    const bodyTop = ROLL_H;
+    const bodyBottom = pxH - ROLL_H - 1;
 
-  for (let y = bodyTop; y <= bodyBottom; y++) {
-    const waveL =
-      Math.round(Math.sin(y * 0.16) * 1.4 + Math.cos(y * 0.43) * 0.8) +
-      (hash2d(1, y) < 0.16 ? 2 : hash2d(2, y) < 0.14 ? 1 : 0);
-    const waveR =
-      Math.round(Math.cos(y * 0.15 + 1.1) * 1.4 + Math.sin(y * 0.41) * 0.8) +
-      (hash2d(3, y) < 0.16 ? 2 : hash2d(4, y) < 0.14 ? 1 : 0);
+    for (let y = bodyTop; y <= bodyBottom; y++) {
+      const waveL =
+        Math.round(Math.sin(y * 0.16) * 1.4 + Math.cos(y * 0.43) * 0.8) +
+        (hash2d(1, y) < 0.16 ? 2 : hash2d(2, y) < 0.14 ? 1 : 0);
+      const waveR =
+        Math.round(Math.cos(y * 0.15 + 1.1) * 1.4 + Math.sin(y * 0.41) * 0.8) +
+        (hash2d(3, y) < 0.16 ? 2 : hash2d(4, y) < 0.14 ? 1 : 0);
 
-    const edgeL = baseLeft + Math.max(0, waveL);
-    const edgeR = baseRight - Math.max(0, waveR);
+      const edgeL = baseLeft + Math.max(0, waveL);
+      const edgeR = baseRight - Math.max(0, waveR);
 
-    for (let x = edgeL; x <= edgeR; x++) {
-      const distTop = y - bodyTop;
-      const distBot = bodyBottom - y;
-      const rollShadowDist = Math.min(distTop, distBot);
-
-      if (x === edgeL || x === edgeR) {
-        px(x, y, 1, 1, paperEdgeColor);
-        continue;
-      }
-      if (x === edgeL + 1 || x === edgeR - 1) {
-        if (options.highlight !== 'none') {
-          px(x, y, 1, 1, options.highlight === 'selected' ? '#d49a2a' : '#8a5d22');
-        } else {
-          px(x, y, 1, 1, rollShadowDist < 3 ? '#7c5832' : '#c6a268');
+      for (let x = edgeL; x <= edgeR; x++) {
+        if (x === edgeL || x === edgeR) {
+          pCtx.fillStyle = paperEdgeColor;
+          pCtx.fillRect(x, y, 1, 1);
+          continue;
         }
-        continue;
-      }
+        if (x === edgeL + 1 || x === edgeR - 1) {
+          pCtx.fillStyle =
+            highlight !== 'none'
+              ? highlight === 'selected'
+                ? '#d49a2a'
+                : '#8a5d22'
+              : '#c6a268';
+          pCtx.fillRect(x, y, 1, 1);
+          continue;
+        }
 
-      if (rollShadowDist === 0) {
-        px(x, y, 1, 1, '#614122');
-      } else if (rollShadowDist === 1 || rollShadowDist === 2) {
-        px(x, y, 1, 1, '#875f36');
-      } else if (rollShadowDist === 3 || rollShadowDist === 4) {
-        px(x, y, 1, 1, '#ac824e');
-      } else if (rollShadowDist <= 7) {
-        px(x, y, 1, 1, '#c9a66d');
-      } else {
         const blob =
           Math.sin(x * 0.14 + Math.cos(y * 0.11) * 1.8) +
           Math.cos(y * 0.13 - Math.sin(x * 0.09) * 1.4);
@@ -107,13 +108,20 @@ export function drawPixelScroll(
         else if (blob < -0.3) shade = '#e1ca98';
         if (speck < 0.035) shade = '#cfb17a';
         else if (speck > 0.975) shade = '#f5ead0';
-        px(x, y, 1, 1, shade);
+        pCtx.fillStyle = shade;
+        pCtx.fillRect(x, y, 1, 1);
       }
     }
   }
 
-  // 2. Rolled top and bottom horizontal cylinders with spiral ends & dark arabesques
-  const drawRoll = (startY: number, isTop: boolean) => {
+  // 2. Helper to draw a rolled horizontal cylinder with spiral ends & dark arabesques
+  const drawRollTo = (ctx: CanvasRenderingContext2D, isTop: boolean) => {
+    ctx.imageSmoothingEnabled = false;
+    const px = (x: number, y: number, w: number, h: number, color: string) => {
+      ctx.fillStyle = color;
+      ctx.fillRect(x, y, w, h);
+    };
+
     const rLeft = 3;
     const rRight = pxW - 4;
     const rWidth = rRight - rLeft + 1;
@@ -159,20 +167,19 @@ export function drawPixelScroll(
         ];
 
     for (let dy = 0; dy < ROLL_H; dy++) {
-      const y = startY + dy;
       const trim = dy === 0 || dy === ROLL_H - 1 ? 2 : dy === 1 || dy === ROLL_H - 2 ? 1 : 0;
-      px(rLeft + trim, y, rWidth - trim * 2, 1, bandColors[dy]);
-      px(rLeft + trim, y, 1, 1, outlineColor);
-      px(rRight - trim, y, 1, 1, outlineColor);
+      px(rLeft + trim, dy, rWidth - trim * 2, 1, bandColors[dy]);
+      px(rLeft + trim, dy, 1, 1, outlineColor);
+      px(rRight - trim, dy, 1, 1, outlineColor);
     }
 
     for (let x = rLeft + 16; x < rRight - 16; x += 9) {
-      px(x, startY + 5, 3, 1, '#dec28d');
-      px(x + 4, startY + 10, 4, 1, '#9c723d');
+      px(x, 5, 3, 1, '#dec28d');
+      px(x + 4, 10, 4, 1, '#9c723d');
     }
 
     const drawSpiralEnd = (cx: number, flip: 1 | -1) => {
-      const cy = startY + 8;
+      const cy = 8;
       for (let dy = -5; dy <= 5; dy++) {
         for (let dx = -5; dx <= 5; dx++) {
           if (dx * dx + dy * dy <= 26) {
@@ -226,7 +233,7 @@ export function drawPixelScroll(
         px(cx + ox * flip, cy + oy, 1, 1, '#2b180b');
       }
       const capX = cx + 6 * flip;
-      px(capX, startY + 2, 1, ROLL_H - 4, '#3d2412');
+      px(capX, 2, 1, ROLL_H - 4, '#3d2412');
     };
 
     drawSpiralEnd(rLeft + 6, 1);
@@ -250,42 +257,127 @@ export function drawPixelScroll(
     };
 
     const centerX = Math.floor(pxW / 2);
-    const midY = startY + Math.floor(ROLL_H / 2);
-    if (options.pinVariant === 'none' || !isTop) {
+    const midY = Math.floor(ROLL_H / 2);
+    if (pinVariant === 'none' || !isTop) {
       drawArabesque(centerX, midY);
     }
     drawArabesque(rLeft + 24, midY);
     drawArabesque(rRight - 24, midY);
+
+    if (isTop && pinVariant === 'wax_seal') {
+      const sx = centerX;
+      const sy = 12;
+      for (let dy = -6; dy <= 7; dy++) {
+        for (let dx = -6; dx <= 6; dx++) {
+          const distSq = dx * dx + dy * dy;
+          const drip = dy === 7 && Math.abs(dx) <= 1;
+          if (distSq <= 34 || drip) {
+            let col = '#8c1b15';
+            if (distSq >= 25 || drip) col = '#4a0c09';
+            else if (dx <= -1 && dy <= -1 && distSq <= 16) col = '#c93a2e';
+            else if (distSq <= 12) col = '#a6231b';
+            px(sx + dx, sy + dy, 1, 1, col);
+          }
+        }
+      }
+      px(sx - 2, sy - 2, 5, 5, '#2b180b');
+      px(sx - 1, sy - 1, 3, 3, '#6e655f');
+      px(sx - 1, sy - 1, 1, 1, '#b5aba2');
+    }
   };
 
-  drawRoll(0, true);
-  drawRoll(pxH - ROLL_H, false);
+  const tCtx = topRollCanvas.getContext('2d');
+  if (tCtx) drawRollTo(tCtx, true);
 
-  // 3. Optional red wax seal + dark nail pin at top center (for Mural de Pedidos)
-  if (options.pinVariant === 'wax_seal') {
-    const sx = Math.floor(pxW / 2);
-    const sy = 12;
+  const bCtx = bottomRollCanvas.getContext('2d');
+  if (bCtx) drawRollTo(bCtx, false);
 
-    // Outer dark crimson edge + irregular wax drips
-    for (let dy = -6; dy <= 7; dy++) {
-      for (let dx = -6; dx <= 6; dx++) {
-        const distSq = dx * dx + dy * dy;
-        const drip = dy === 7 && Math.abs(dx) <= 1;
-        if (distSq <= 34 || drip) {
-          let col = '#8c1b15';
-          if (distSq >= 25 || drip) col = '#4a0c09';
-          else if (dx <= -1 && dy <= -1 && distSq <= 16) col = '#c93a2e';
-          else if (distSq <= 12) col = '#a6231b';
-          px(sx + dx, sy + dy, 1, 1, col);
+  return {
+    key,
+    pxW,
+    pxH,
+    paperCanvas,
+    topRollCanvas,
+    bottomRollCanvas,
+  };
+}
+
+export function drawPixelScroll(
+  canvas: HTMLCanvasElement,
+  cssWidth: number,
+  cssHeight: number,
+  options: DrawPixelScrollOptions
+) {
+  const pxW = options.pxWidth;
+  const pxH = Math.max(150, Math.round((cssHeight / Math.max(1, cssWidth)) * pxW));
+  if (canvas.width !== pxW || canvas.height !== pxH) {
+    canvas.width = pxW;
+    canvas.height = pxH;
+  }
+  const ctx = canvas.getContext('2d');
+  if (!ctx || typeof document === 'undefined') return;
+
+  ctx.imageSmoothingEnabled = false;
+  ctx.clearRect(0, 0, pxW, pxH);
+
+  const key = `${pxW}x${pxH}-${options.pinVariant}-${options.highlight}`;
+  let sprites = scrollSpriteCache.get(canvas);
+  if (!sprites || sprites.key !== key) {
+    sprites = buildScrollSprites(pxW, pxH, options.pinVariant, options.highlight);
+    scrollSpriteCache.set(canvas, sprites);
+  }
+
+  const { topRollY, bottomRollY, bodyTop, openBodyHeight } = computeScrollRollPositions(
+    pxH,
+    ROLL_H,
+    options.openProgress ?? 1
+  );
+
+  // 1. Draw only the unrolled portion of the parchment body between the two rolls
+  if (openBodyHeight > 0) {
+    ctx.drawImage(
+      sprites.paperCanvas,
+      0,
+      bodyTop,
+      pxW,
+      openBodyHeight,
+      0,
+      bodyTop,
+      pxW,
+      openBodyHeight
+    );
+
+    // Subtle curled shadows right beneath the moving top & bottom cylinders, masked cleanly inside wavy edges
+    ctx.save();
+    ctx.globalCompositeOperation = 'source-atop';
+    const shadowSteps = [
+      { dist: 0, h: 1, color: 'rgba(58, 34, 15, 0.56)' },
+      { dist: 1, h: 2, color: 'rgba(84, 52, 24, 0.42)' },
+      { dist: 3, h: 2, color: 'rgba(116, 76, 36, 0.25)' },
+      { dist: 5, h: 3, color: 'rgba(148, 102, 52, 0.12)' },
+    ];
+    for (const band of shadowSteps) {
+      if (band.dist < openBodyHeight) {
+        const h = Math.min(band.h, openBodyHeight - band.dist);
+        ctx.fillStyle = band.color;
+        ctx.fillRect(0, bodyTop + band.dist, pxW, h);
+      }
+      const botOffset = openBodyHeight - 1 - band.dist;
+      if (botOffset >= 0) {
+        const yStart = Math.max(bodyTop, bodyTop + botOffset - (band.h - 1));
+        const h = bodyTop + botOffset - yStart + 1;
+        if (h > 0) {
+          ctx.fillStyle = band.color;
+          ctx.fillRect(0, yStart, pxW, h);
         }
       }
     }
-
-    // Small dark iron pin/nail head in the center of the wax seal
-    px(sx - 2, sy - 2, 5, 5, '#2b180b');
-    px(sx - 1, sy - 1, 3, 3, '#6e655f');
-    px(sx - 1, sy - 1, 1, 1, '#b5aba2');
+    ctx.restore();
   }
+
+  // 2. Draw moving rolled top and bottom cylinders
+  ctx.drawImage(sprites.topRollCanvas, 0, topRollY);
+  ctx.drawImage(sprites.bottomRollCanvas, 0, bottomRollY);
 }
 
 interface ParchmentScrollFrameProps {
@@ -295,6 +387,8 @@ interface ParchmentScrollFrameProps {
   pxWidth?: number;
   pinVariant?: ScrollPinVariant;
   highlight?: ScrollHighlightState;
+  openProgress?: number;
+  contentVisible?: boolean;
   className?: string;
   contentClassName?: string;
 }
@@ -306,11 +400,15 @@ export const ParchmentScrollFrame: React.FC<ParchmentScrollFrameProps> = ({
   pxWidth = 196,
   pinVariant = 'none',
   highlight = 'none',
+  openProgress = 1,
+  contentVisible = true,
   className = '',
   contentClassName = 'px-[13%] pb-16 pt-16 text-center text-[#1f1208] sm:px-[14%] sm:pb-20 sm:pt-20',
 }) => {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const progressRef = useRef(openProgress);
+  progressRef.current = openProgress;
 
   useEffect(() => {
     const container = containerRef.current;
@@ -324,6 +422,7 @@ export const ParchmentScrollFrame: React.FC<ParchmentScrollFrameProps> = ({
           pxWidth,
           pinVariant,
           highlight,
+          openProgress: progressRef.current,
         });
       }
     };
@@ -336,7 +435,7 @@ export const ParchmentScrollFrame: React.FC<ParchmentScrollFrameProps> = ({
     }
     window.addEventListener('resize', redraw);
     return () => window.removeEventListener('resize', redraw);
-  }, [pxWidth, pinVariant, highlight]);
+  }, [pxWidth, pinVariant, highlight, openProgress]);
 
   const shadowClass =
     highlight === 'selected'
@@ -358,7 +457,16 @@ export const ParchmentScrollFrame: React.FC<ParchmentScrollFrameProps> = ({
         aria-hidden="true"
         className={`pointer-events-none absolute inset-0 h-full w-full [image-rendering:pixelated] transition-[filter] duration-150 ${shadowClass}`}
       />
-      <div className={`relative z-10 ${contentClassName}`}>{children}</div>
+      <div
+        aria-hidden={!contentVisible || undefined}
+        className={`relative z-10 ${contentClassName} ${
+          contentVisible
+            ? 'opacity-100 transition-opacity duration-100 ease-out'
+            : 'pointer-events-none invisible opacity-0 transition-none select-none'
+        }`}
+      >
+        {children}
+      </div>
     </div>
   );
 };

@@ -1,8 +1,34 @@
 import * as THREE from 'three';
-import type { FaunaSpecies, MonsterArchetype } from './types';
+import type { FaunaSpecies, MonsterArchetype, ShopId, TownId } from './types';
 
-export type BestiaryCategoryId = 'hostile' | 'furtive' | 'nature';
-export type BestiaryEntryId = MonsterArchetype | FaunaSpecies;
+export type TownBestiaryEntryId =
+  | 'town_mushroom_skylight'
+  | 'town_mirror_bridge'
+  | 'town_willow_root';
+
+export type ResidentBestiaryEntryId =
+  | 'res_elara'
+  | 'res_milo'
+  | 'res_ivo'
+  | 'res_bolota'
+  | 'res_trapo'
+  | 'res_orin'
+  | 'res_selene'
+  | 'res_bram'
+  | 'res_rolha'
+  | 'res_tinta'
+  | 'res_nori'
+  | 'res_tarek'
+  | 'res_lira'
+  | 'res_salvia'
+  | 'res_asa_verde';
+
+export type BestiaryCategoryId = 'hostile' | 'furtive' | 'nature' | 'towns' | 'residents';
+export type BestiaryEntryId =
+  | MonsterArchetype
+  | FaunaSpecies
+  | TownBestiaryEntryId
+  | ResidentBestiaryEntryId;
 
 export interface BestiaryCategoryMeta {
   id: BestiaryCategoryId;
@@ -34,15 +60,30 @@ export const BESTIARY_CATEGORIES: BestiaryCategoryMeta[] = [
     subtitle: 'Animais silvestres que fornecem ingredientes e essências.',
     accentHex: '#2f6a3c',
   },
+  {
+    id: 'towns',
+    title: 'Cidades',
+    shortTitle: 'Cidades',
+    subtitle: 'As 3 vilas do vale, suas atmosferas e encomendas.',
+    accentHex: '#255c78',
+  },
+  {
+    id: 'residents',
+    title: 'Moradores',
+    shortTitle: 'Moradores',
+    subtitle: 'Clientes, artesãos e mercadores das três cidades.',
+    accentHex: '#693b6e',
+  },
 ];
 
 export interface BestiaryEntryDef {
   id: BestiaryEntryId;
   number: number;
   category: BestiaryCategoryId;
-  kind: 'monster' | 'fauna';
+  kind: 'monster' | 'fauna' | 'town' | 'resident';
   name: string;
   habitat: string;
+  lockedHint?: string;
   lore: string;
   survivalTitle: string;
   survivalTip: string;
@@ -68,7 +109,11 @@ export interface BestiaryEntryDef {
     | 'deer'
     | 'beetle'
     | 'squirrel'
-    | 'owl';
+    | 'owl'
+    | 'town_mushroom'
+    | 'town_bridge'
+    | 'town_willow'
+    | 'resident';
   portraitColors: [string, string, string];
 }
 
@@ -112,7 +157,7 @@ export const BESTIARY_ENTRIES: BestiaryEntryDef[] = [
     lore: 'Predador cego ao silêncio, mas atraído por clarões fortes e passos apressados.',
     survivalTitle: 'COMO SOBREVIVER',
     survivalTip:
-      'Fique imóvel e apague ou reduza o lampião [F] por alguns segundos até ele passar sem notar você.',
+      'Fique imóvel e apague ou reduza o lampião por alguns segundos até ele passar sem notar você.',
     silhouetteKind: 'crawler_low',
     portraitColors: ['#101b24', '#2b475a', '#7de2d1'],
   },
@@ -168,7 +213,7 @@ export const BESTIARY_ENTRIES: BestiaryEntryDef[] = [
     lore: 'Desce devagar dos galhos altos e pende sobre o caminho procurando o brilho de lampiões.',
     survivalTitle: 'COMO SOBREVIVER',
     survivalTip:
-      'Apague o lampião [F] imediatamente quando ele descer dos galhos. No escuro ou na brasa ele não consegue puxar você.',
+      'Apague o lampião imediatamente quando ele descer dos galhos. No escuro ou na brasa ele não consegue puxar você.',
     silhouetteKind: 'hanging',
     portraitColors: ['#131810', '#334029', '#a9b574'],
   },
@@ -182,7 +227,7 @@ export const BESTIARY_ENTRIES: BestiaryEntryDef[] = [
     lore: 'Entidade implacável das entregas mais tardias. Seu rosto pálido aparece onde a luz falha.',
     survivalTitle: 'COMO SOBREVIVER',
     survivalTip:
-      'Ilumine-o com o lampião forte [F] para desacelerá-lo e fuja correndo ou voando alto. Nunca ande no escuro quando surgir.',
+      'Ilumine-o com o lampião forte para desacelerá-lo e fuja correndo ou voando alto. Nunca ande no escuro quando surgir.',
     silhouetteKind: 'pale_stalker',
     portraitColors: ['#0a0a0e', '#32323d', '#e4e0d8'],
   },
@@ -198,7 +243,7 @@ export const BESTIARY_ENTRIES: BestiaryEntryDef[] = [
     lore: 'Pequenas ladras aladas que se aproximam apenas quando o viajante apaga a chama do lampião.',
     survivalTitle: 'COMO SOBREVIVER',
     survivalTip:
-      'Acenda o lampião forte [F] e olhe na direção dela para espantá-la com a luz. Doces das Fadas também afastam ataques.',
+      'Acenda o lampião forte e olhe na direção dela para espantá-la com a luz. Doces das Fadas também afastam ataques.',
     silhouetteKind: 'winged_fairy',
     portraitColors: ['#1b1530', '#4f4685', '#b9d9ff'],
   },
@@ -386,7 +431,308 @@ export const BESTIARY_ENTRIES: BestiaryEntryDef[] = [
     silhouetteKind: 'owl',
     portraitColors: ['#1a171c', '#635345', '#e6c973'],
   },
+
+  // ================= CIDADES (3) =================
+  {
+    id: 'town_mushroom_skylight',
+    number: 23,
+    category: 'towns',
+    kind: 'town',
+    name: 'Clarabóia dos Cogumelos',
+    habitat: 'Vale Noroeste · Estrada dos Esporos',
+    lockedHint: 'Vila noroeste iluminada por cogumelos gigantes e esporos ciano',
+    lore: 'Casas-cogumelo de chapéus vibrantes banhadas por lampiões de esporos ciano e becos de madeira.',
+    survivalTitle: 'ENCOMENDAS & POÇÕES',
+    survivalTip:
+      'Pede principalmente Elixir de Orvalho (Flor-de-Orvalho + Cogumelo Vidro). Vende Esporo Dourado, lanternas e alforjes.',
+    silhouetteKind: 'town_mushroom',
+    portraitColors: ['#131b26', '#28595b', '#62f5c0'],
+  },
+  {
+    id: 'town_mirror_bridge',
+    number: 24,
+    category: 'towns',
+    kind: 'town',
+    name: "Ponte do Espelho d'Água",
+    habitat: 'Vale Nordeste · Canal Reflexivo',
+    lockedHint: 'Vila nordeste de sobrados de pedra ligados por pontes sobre canal escuro',
+    lore: 'Sobrados de pedra e madeira erguidos às margens de um canal espelhado cruzado por pontes de tábuas.',
+    survivalTitle: 'ENCOMENDAS & POÇÕES',
+    survivalTip:
+      'Costuma encomendar Tônico de Névoa (Cogumelo Vidro + Folha de Cinza). Fornece Lágrima do Espelho, caldeirões e lentes.',
+    silhouetteKind: 'town_bridge',
+    portraitColors: ['#0f1724', '#2c4166', '#99b8ff'],
+  },
+  {
+    id: 'town_willow_root',
+    number: 25,
+    category: 'towns',
+    kind: 'town',
+    name: 'Raiz Oca do Salgueiro',
+    habitat: 'Extremo Sul · Bosques Profundos',
+    lockedHint: 'Vila ao sul escavada sob raízes gigantes e cortinas de cipós',
+    lore: 'Cabanas entalhadas sob raízes monumentais de salgueiro, cortinas de cipós e luz âmbar nas vielas.',
+    survivalTitle: 'ENCOMENDAS & POÇÕES',
+    survivalTip:
+      'Encomenda Essência de Cinzas (Flor-de-Orvalho + Folha de Cinza). Lar da Seiva de Salgueiro e da oficina da libélula.',
+    silhouetteKind: 'town_willow',
+    portraitColors: ['#1c1411', '#543825', '#ffb869'],
+  },
+
+  // ================= MORADORES (15) =================
+  {
+    id: 'res_elara',
+    number: 26,
+    category: 'residents',
+    kind: 'resident',
+    name: 'Boticária Elara',
+    habitat: 'Clarabóia dos Cogumelos',
+    lockedHint: 'Cliente da praça central de Clarabóia dos Cogumelos',
+    lore: 'Herborista metódica que cultiva cogumelos de estimação na varanda e anota cada gota de chuva.',
+    survivalTitle: 'PREFERÊNCIAS & ROTINA',
+    survivalTip:
+      'Recebe encomendas de Elixir de Orvalho na praça. Detesta frascos agitados e guarda moedas secas em latas de chá.',
+    silhouetteKind: 'resident',
+    portraitColors: ['#14201f', '#3a6e5b', '#7ef7d4'],
+  },
+  {
+    id: 'res_milo',
+    number: 27,
+    category: 'residents',
+    kind: 'resident',
+    name: 'Esporólogo Milo',
+    habitat: 'Clarabóia dos Cogumelos',
+    lockedHint: 'Pesquisador visto na praça de Clarabóia dos Cogumelos',
+    lore: 'Estuda o brilho dos esporos até tarde da noite e sempre carrega um caderno manchado de pó ciano.',
+    survivalTitle: 'PREFERÊNCIAS & ROTINA',
+    survivalTip:
+      'Encomenda Elixir de Orvalho para preservar amostras raras. Costuma passear perto das casas-cogumelo ao cair da tarde.',
+    silhouetteKind: 'resident',
+    portraitColors: ['#151e29', '#31546b', '#68d8ff'],
+  },
+  {
+    id: 'res_ivo',
+    number: 28,
+    category: 'residents',
+    kind: 'resident',
+    name: 'Guardião Ivo',
+    habitat: 'Clarabóia dos Cogumelos',
+    lockedHint: 'Vigia visto nos bancos da praça de Clarabóia dos Cogumelos',
+    lore: 'Observador calmo que mantém os lampiões da vila acesos e conhece o canto de cada coruja do norte.',
+    survivalTitle: 'PREFERÊNCIAS & ROTINA',
+    survivalTip:
+      'Cliente fiel de remédios leves após turnos noturnos. Sempre confere o selo de cera antes de agradecer o carteiro.',
+    silhouetteKind: 'resident',
+    portraitColors: ['#17211a', '#3c6148', '#9fe88d'],
+  },
+  {
+    id: 'res_bolota',
+    number: 29,
+    category: 'residents',
+    kind: 'resident',
+    name: 'Mestre Bolota',
+    habitat: 'Clarabóia dos Cogumelos (Ateliê)',
+    lockedHint: 'Artesão atrás do balcão do Ateliê de Lanternas',
+    lore: 'Ferreiro-vidreiro bem-humorado que calibra pavios com esporos dourados para afastar sombras na estrada.',
+    survivalTitle: 'PREFERÊNCIAS & ROTINA',
+    survivalTip:
+      'Vende Lampião Aprimorado, Óleo, Barril e Esporo Dourado. Admira viajantes que nunca deixam a chama apagar.',
+    silhouetteKind: 'resident',
+    portraitColors: ['#21160f', '#6b4724', '#ffb34d'],
+  },
+  {
+    id: 'res_trapo',
+    number: 30,
+    category: 'residents',
+    kind: 'resident',
+    name: 'Alfaiate Trapo',
+    habitat: 'Clarabóia dos Cogumelos (Armazém)',
+    lockedHint: 'Mercador atrás do balcão do Armazém de Bolsos',
+    lore: 'Costura alforjes de libélula e capas forradas com musgo espesso enquanto cantarola músicas antigas.',
+    survivalTitle: 'PREFERÊNCIAS & ROTINA',
+    survivalTip:
+      'Especialista em Alforjes da Libélula e Capas Reforçadas. Gosta de clientes organizados que viajam preparados.',
+    silhouetteKind: 'resident',
+    portraitColors: ['#12211c', '#2c6652', '#62f5c0'],
+  },
+  {
+    id: 'res_orin',
+    number: 31,
+    category: 'residents',
+    kind: 'resident',
+    name: 'Faroleiro Orin',
+    habitat: "Ponte do Espelho d'Água",
+    lockedHint: "Cliente na praça central de Ponte do Espelho d'Água",
+    lore: 'Vigía as lanternas das três pontes do canal e confia no reflexo da água para prever neblinas densas.',
+    survivalTitle: 'PREFERÊNCIAS & ROTINA',
+    survivalTip:
+      'Solicita Tônico de Névoa para clarear a vista na madrugada. Reconhece a luz do seu lampião antes mesmo da ponte.',
+    silhouetteKind: 'resident',
+    portraitColors: ['#111829', '#344c78', '#99b8ff'],
+  },
+  {
+    id: 'res_selene',
+    number: 32,
+    category: 'residents',
+    kind: 'resident',
+    name: 'Barqueira Selene',
+    habitat: "Ponte do Espelho d'Água",
+    lockedHint: "Moradora próxima ao canal de Ponte do Espelho d'Água",
+    lore: 'Conduz pequenos botes silenciosos pelo canal sombrio e coleciona vidros polidos pela correnteza.',
+    survivalTitle: 'PREFERÊNCIAS & ROTINA',
+    survivalTip:
+      'Encomenda Tônico de Névoa nas noites sem lua. Adora o brilho azulado dos frascos sobre a água escura.',
+    silhouetteKind: 'resident',
+    portraitColors: ['#131b2b', '#3f517a', '#a3c9ff'],
+  },
+  {
+    id: 'res_bram',
+    number: 33,
+    category: 'residents',
+    kind: 'resident',
+    name: 'Vidraceiro Bram',
+    habitat: "Ponte do Espelho d'Água",
+    lockedHint: "Artesão visto junto às pontes de Espelho d'Água",
+    lore: 'Passa horas soprando ampolas e espelhos finos nas oficinas dos sobrados à beira do canal.',
+    survivalTitle: 'PREFERÊNCIAS & ROTINA',
+    survivalTip:
+      'Pede Tônico de Névoa para resfriar o fôlego perto das fornalhas. Valoriza lacres bem feitos em frascos frágeis.',
+    silhouetteKind: 'resident',
+    portraitColors: ['#171928', '#464d6e', '#c2d4ff'],
+  },
+  {
+    id: 'res_rolha',
+    number: 34,
+    category: 'residents',
+    kind: 'resident',
+    name: 'Velha Rolha',
+    habitat: "Ponte do Espelho d'Água (Loja)",
+    lockedHint: 'Vendedora atrás do balcão da Loja de Frascos e Rolhas',
+    lore: 'Alquimista veterana de ouvido afiado que martela caldeirões de cobre e guarda lágrimas do espelho.',
+    survivalTitle: 'PREFERÊNCIAS & ROTINA',
+    survivalTip:
+      'Vende Caldeirão de Cobre, Lágrima do Espelho, Frasco de Som e Lacres de Breu. Aprecia entregas pontuais.',
+    silhouetteKind: 'resident',
+    portraitColors: ['#161c2e', '#3a4f82', '#99b8ff'],
+  },
+  {
+    id: 'res_tinta',
+    number: 35,
+    category: 'residents',
+    kind: 'resident',
+    name: 'Cartógrafo Tinta',
+    habitat: "Ponte do Espelho d'Água (Banca)",
+    lockedHint: 'Cartógrafo atrás do balcão da Banca de Mapas',
+    lore: 'Desenha rotas secretas entre a névoa da encruzilhada e ajusta lentes de precisão para fotógrafos do vale.',
+    survivalTitle: 'PREFERÊNCIAS & ROTINA',
+    survivalTip:
+      'Vende Carta dos Atalhos e lentes Teleobjetiva e Grande-Angular. Adora ver o Bestiário cheio de boas fotos.',
+    silhouetteKind: 'resident',
+    portraitColors: ['#1d162c', '#584182', '#c29eff'],
+  },
+  {
+    id: 'res_nori',
+    number: 36,
+    category: 'residents',
+    kind: 'resident',
+    name: 'Tecelã Nori',
+    habitat: 'Raiz Oca do Salgueiro',
+    lockedHint: 'Cliente na praça central de Raiz Oca do Salgueiro',
+    lore: 'Trança cortinas de cipó seco que sussurram com o vento sul e conhece as trilhas sob as raízes.',
+    survivalTitle: 'PREFERÊNCIAS & ROTINA',
+    survivalTip:
+      'Costuma encomendar Essência de Cinzas para tingir fibras noturnas. Gosta de encomendas entregues ainda mornas.',
+    silhouetteKind: 'resident',
+    portraitColors: ['#211512', '#663c2d', '#ffb869'],
+  },
+  {
+    id: 'res_tarek',
+    number: 37,
+    category: 'residents',
+    kind: 'resident',
+    name: 'Escultor Tarek',
+    habitat: 'Raiz Oca do Salgueiro',
+    lockedHint: 'Morador visto próximo aos bancos de Raiz Oca do Salgueiro',
+    lore: 'Entalha máscaras protetoras e placas de madeira diretamente nos troncos antigos sem ferir as árvores.',
+    survivalTitle: 'PREFERÊNCIAS & ROTINA',
+    survivalTip:
+      'Pede Essência de Cinzas para selar vernizes de madeira. Gosta do cheiro de cinza fresca e resina de pinho.',
+    silhouetteKind: 'resident',
+    portraitColors: ['#241714', '#6e4738', '#e69d6c'],
+  },
+  {
+    id: 'res_lira',
+    number: 38,
+    category: 'residents',
+    kind: 'resident',
+    name: 'Vigia Lira',
+    habitat: 'Raiz Oca do Salgueiro',
+    lockedHint: 'Vigia vista nas vielas de Raiz Oca do Salgueiro',
+    lore: 'Escuta o farfalhar dos cipós altos para avisar quando o Enforcado desce das copas do sul.',
+    survivalTitle: 'PREFERÊNCIAS & ROTINA',
+    survivalTip:
+      'Encomenda Essência de Cinzas para manter o alerta nas rondas noturnas. Recomenda apagar o lampião ao ouvir cipós.',
+    silhouetteKind: 'resident',
+    portraitColors: ['#1c1812', '#5c4b32', '#d9c479'],
+  },
+  {
+    id: 'res_salvia',
+    number: 39,
+    category: 'residents',
+    kind: 'resident',
+    name: 'Vovó Sálvia',
+    habitat: 'Raiz Oca do Salgueiro (Botica)',
+    lockedHint: 'Boticária atrás do balcão da Botica de Viagem',
+    lore: 'Curandeira acolhedora que prepara chás quentes, doces brilhantes e tônicos para corredores noturnos.',
+    survivalTitle: 'PREFERÊNCIAS & ROTINA',
+    survivalTip:
+      'Vende Seiva de Salgueiro, Doces [T], Tônico [K], Chá Quente e Óleo. Sempre lembra os viajantes de usar capa.',
+    silhouetteKind: 'resident',
+    portraitColors: ['#26141d', '#75334f', '#ff82a9'],
+  },
+  {
+    id: 'res_asa_verde',
+    number: 40,
+    category: 'residents',
+    kind: 'resident',
+    name: 'Mecânica Asa-Verde',
+    habitat: 'Raiz Oca do Salgueiro (Oficina)',
+    lockedHint: 'Mecânica atrás do balcão da Oficina da Libélula',
+    lore: 'Engenhosa construtora de arneses de couro e cipó que conhece cada batida de asa das libélulas gigantes.',
+    survivalTitle: 'PREFERÊNCIAS & ROTINA',
+    survivalTip:
+      'Vende melhorias do Arnês de Voo da libélula. Adora ver entregas cruzando o vale sob chuva pesada sem atraso.',
+    silhouetteKind: 'resident',
+    portraitColors: ['#10241b', '#276b4c', '#5df2a2'],
+  },
 ];
+
+export const TOWN_BESTIARY_ID_BY_TOWN: Record<TownId, TownBestiaryEntryId> = {
+  mushroom_skylight: 'town_mushroom_skylight',
+  mirror_bridge: 'town_mirror_bridge',
+  willow_root: 'town_willow_root',
+};
+
+export const SHOPKEEPER_BESTIARY_ID_BY_SHOP: Record<ShopId, ResidentBestiaryEntryId> = {
+  lantern_atelier: 'res_bolota',
+  pocket_warehouse: 'res_trapo',
+  flask_cork_shop: 'res_rolha',
+  map_stall: 'res_tinta',
+  travel_apothecary: 'res_salvia',
+  dragonfly_workshop: 'res_asa_verde',
+};
+
+export const RECIPIENT_BESTIARY_ID_BY_NAME: Record<string, ResidentBestiaryEntryId> = {
+  'Boticária Elara': 'res_elara',
+  'Esporólogo Milo': 'res_milo',
+  'Guardião Ivo': 'res_ivo',
+  'Faroleiro Orin': 'res_orin',
+  'Barqueira Selene': 'res_selene',
+  'Vidraceiro Bram': 'res_bram',
+  'Tecelã Nori': 'res_nori',
+  'Escultor Tarek': 'res_tarek',
+  'Vigia Lira': 'res_lira',
+};
 
 export const BESTIARY_ENTRY_BY_ID: Record<BestiaryEntryId, BestiaryEntryDef> =
   BESTIARY_ENTRIES.reduce(
@@ -542,6 +888,11 @@ export function getBestiaryCategoryIndexRows(
 ): BestiaryCategoryIndexRow[] {
   const set = new Set(discoveredIds);
   const rows: BestiaryCategoryIndexRow[] = [];
+  const totalCats = Math.max(1, BESTIARY_CATEGORIES.length);
+  const topStart = 0.22;
+  const totalBand = 0.68;
+  const step = totalBand / totalCats;
+  const height = step * 0.9;
   let cursor = 1;
   BESTIARY_CATEGORIES.forEach((category, idx) => {
     const entries = BESTIARY_ENTRIES.filter((e) => e.category === category.id);
@@ -549,8 +900,8 @@ export function getBestiaryCategoryIndexRows(
     const endSpread = cursor + entries.length - 1;
     cursor += entries.length;
     const discoveredCount = entries.filter((e) => set.has(e.id)).length;
-    const uvYMin = 0.25 + idx * 0.21;
-    const uvYMax = uvYMin + 0.19;
+    const uvYMin = Number((topStart + idx * step).toFixed(3));
+    const uvYMax = Number((uvYMin + height).toFixed(3));
     rows.push({
       category,
       startSpread,
@@ -742,6 +1093,7 @@ export interface CameraSubjectCandidate {
   z: number;
   radius: number;
   priorityWeight?: number;
+  maxDistanceOverride?: number;
 }
 
 export interface CameraShotTargetMatch {
@@ -770,7 +1122,7 @@ export function evaluateCameraShotTargets(
   const effFovRad = ((baseFovDeg / safeZoom) * Math.PI) / 180;
   // Slightly generous angular envelope around viewfinder center + Polaroid crop square
   const halfAngleMax = Math.max(0.11, effFovRad * 0.56);
-  const maxDistance = 38 * Math.sqrt(Math.max(1.0, safeZoom));
+  const defaultMaxDistance = 38 * Math.sqrt(Math.max(1.0, safeZoom));
 
   const matches: CameraShotTargetMatch[] = [];
 
@@ -779,6 +1131,10 @@ export function evaluateCameraShotTargets(
     const dy = cand.y - cameraPos.y;
     const dz = cand.z - cameraPos.z;
     const dist = Math.hypot(dx, dy, dz);
+    const maxDistance =
+      cand.maxDistanceOverride !== undefined
+        ? cand.maxDistanceOverride * Math.sqrt(Math.max(1.0, safeZoom))
+        : defaultMaxDistance;
     if (dist < 0.35 || dist > maxDistance) continue;
 
     const invD = 1 / dist;
@@ -805,6 +1161,42 @@ export function evaluateCameraShotTargets(
     primaryTarget: matches[0] ?? null,
     allTargets: matches,
   };
+}
+
+/**
+ * Resolves which Bestiary entries a Polaroid photo should unlock/update without letting
+ * close-up NPC/creature shots overwrite town entries or wide town shots mistarget distant townsfolk.
+ */
+export function selectBestiaryCaptureTargets(shotEval: {
+  primaryTarget: CameraShotTargetMatch | null;
+  allTargets: CameraShotTargetMatch[];
+}): BestiaryEntryId[] {
+  if (!shotEval.primaryTarget || shotEval.allTargets.length === 0) {
+    return [];
+  }
+  const primaryEntry = BESTIARY_ENTRY_BY_ID[shotEval.primaryTarget.id];
+  const specificIds = Array.from(
+    new Set(
+      shotEval.allTargets
+        .filter((t) => BESTIARY_ENTRY_BY_ID[t.id]?.kind !== 'town')
+        .map((t) => t.id)
+    )
+  );
+
+  if (primaryEntry?.kind === 'town') {
+    const closeFocusedSpecific = shotEval.allTargets.find(
+      (t) =>
+        BESTIARY_ENTRY_BY_ID[t.id]?.kind !== 'town' &&
+        t.distance <= 12 &&
+        t.centerAlignment >= 0.62
+    );
+    if (closeFocusedSpecific) {
+      return [closeFocusedSpecific.id];
+    }
+    return [shotEval.primaryTarget.id];
+  }
+
+  return specificIds.length > 0 ? specificIds : [shotEval.primaryTarget.id];
 }
 
 // =========================================================================
@@ -987,6 +1379,47 @@ function drawSilhouetteShape(
       ctx.fillRect(-8, 22, 6, 10);
       ctx.fillRect(2, 22, 6, 10);
       break;
+    case 'town_mushroom':
+      // Giant mushroom cottage + tall side spire + wooden sign
+      ctx.fillRect(-34, 24, 68, 12);
+      ctx.fillRect(-20, -6, 22, 30);
+      ctx.fillRect(-34, -22, 50, 16);
+      ctx.fillRect(-24, -36, 30, 14);
+      ctx.fillRect(12, 2, 16, 22);
+      ctx.fillRect(6, -12, 28, 14);
+      ctx.fillRect(-36, 6, 6, 18);
+      break;
+    case 'town_bridge':
+      // Two-story sobrado + bridge deck + canal reflection
+      ctx.fillRect(-38, 18, 76, 8);
+      ctx.fillRect(-30, -18, 28, 36);
+      ctx.fillRect(-34, -32, 36, 14);
+      ctx.fillRect(-22, -44, 12, 12);
+      ctx.fillRect(8, -10, 24, 28);
+      ctx.fillRect(4, -22, 32, 12);
+      ctx.fillRect(-10, 26, 20, 12);
+      break;
+    case 'town_willow':
+      // Cottage nestled beneath overarching willow roots & hanging vines
+      ctx.fillRect(-36, 24, 72, 12);
+      ctx.fillRect(-18, -4, 36, 28);
+      ctx.fillRect(-24, -18, 48, 14);
+      ctx.fillRect(-36, -34, 12, 58);
+      ctx.fillRect(24, -34, 12, 58);
+      ctx.fillRect(-30, -44, 60, 12);
+      ctx.fillRect(-10, -32, 6, 20);
+      ctx.fillRect(8, -32, 6, 22);
+      break;
+    case 'resident':
+      // Cloaked town villager wearing a brimmed conical hat
+      ctx.fillRect(-6, -46, 12, 16);
+      ctx.fillRect(-18, -30, 36, 6);
+      ctx.fillRect(-10, -24, 20, 18);
+      ctx.fillRect(-15, -4, 30, 38);
+      ctx.fillRect(-20, 12, 40, 22);
+      ctx.fillRect(-12, 34, 8, 10);
+      ctx.fillRect(4, 34, 8, 10);
+      break;
   }
 
   ctx.restore();
@@ -1011,7 +1444,7 @@ export function buildFallbackBestiaryPortraitDataUrl(entry: BestiaryEntryDef): s
   ctx.fillStyle = bg;
   ctx.fillRect(0, 0, w, h);
 
-  // Forest tree trunks in foggy depth
+  // Atmospheric framing in foggy depth
   ctx.fillStyle = mid;
   ctx.fillRect(6, 0, 10, h);
   ctx.fillRect(92, 0, 12, h);
@@ -1021,10 +1454,13 @@ export function buildFallbackBestiaryPortraitDataUrl(entry: BestiaryEntryDef): s
   ctx.fillStyle = 'rgba(255,244,216,0.10)';
   ctx.fillRect(18, 12, w - 36, h - 24);
 
-  // Subject silhouette + signature eye/detail accent
+  // Subject silhouette + signature eye/window accent
   drawSilhouetteShape(ctx, entry.silhouetteKind, w * 0.5, h * 0.54, 0.72, '#070709');
   ctx.fillStyle = hi;
-  if (entry.category === 'nature') {
+  if (entry.kind === 'town') {
+    ctx.fillRect(Math.round(w * 0.36), Math.round(h * 0.48), 5, 6);
+    ctx.fillRect(Math.round(w * 0.58), Math.round(h * 0.48), 5, 6);
+  } else if (entry.kind === 'resident' || entry.category === 'nature') {
     ctx.fillRect(Math.round(w * 0.45), Math.round(h * 0.44), 3, 3);
   } else {
     ctx.fillRect(Math.round(w * 0.44), Math.round(h * 0.34), 4, 4);
@@ -1244,13 +1680,19 @@ export function createBestiaryCoverTexture(): THREE.CanvasTexture {
   return tex;
 }
 
+export interface DrawBestiarySpreadOptions {
+  drawText?: boolean;
+}
+
 export function drawBestiarySpreadPages(
   leftCanvas: HTMLCanvasElement,
   rightCanvas: HTMLCanvasElement,
   spread: number,
   discoveredIds: ReadonlyArray<string>,
-  photoImages: Partial<Record<BestiaryEntryId, CanvasImageSource>>
+  photoImages: Partial<Record<BestiaryEntryId, CanvasImageSource>>,
+  options: DrawBestiarySpreadOptions = {}
 ) {
+  const drawText = options.drawText ?? true;
   const w = leftCanvas.width;
   const h = leftCanvas.height;
   const sx = w / BESTIARY_PAGE_CANVAS_WIDTH;
@@ -1314,6 +1756,10 @@ export function drawBestiarySpreadPages(
   // SPREAD 0: ÍNDICE DE CATEGORIAS
   // =========================================================================
   if (safeSpread === 0) {
+    if (!drawText) {
+      return;
+    }
+
     const totalFound = BESTIARY_ENTRIES.filter((e) => discoveredSet.has(e.id)).length;
 
     // LEFT PAGE: Cover frontispiece & tally
@@ -1332,19 +1778,12 @@ export function drawBestiarySpreadPages(
     lCtx.lineTo(w - px(88), py(282));
     lCtx.stroke();
 
-    // Central tally card
-    lCtx.fillStyle = PAPER_CARD;
-    lCtx.fillRect(px(96), py(342), w - px(192), py(286));
-    lCtx.strokeStyle = '#3b2412';
-    lCtx.lineWidth = Math.max(2, ps(6));
-    lCtx.strokeRect(px(96), py(342), w - px(192), py(286));
-
     lCtx.fillStyle = INK_SOLID;
     lCtx.font = pixelFont(700, 86);
     lCtx.fillText(`${totalFound} / ${BESTIARY_TOTAL_ENTRIES}`, w / 2, py(476));
     lCtx.font = pixelFont(700, 34);
     lCtx.fillStyle = INK_SUB;
-    lCtx.fillText('SERES CATALOGADOS', w / 2, py(562));
+    lCtx.fillText('REGISTROS CATALOGADOS', w / 2, py(562));
 
     // Quick manual notes
     lCtx.textAlign = 'left';
@@ -1352,7 +1791,7 @@ export function drawBestiarySpreadPages(
     lCtx.fillStyle = INK_SOLID;
     const notes = [
       '• [X] Saca a Câmera Polaroid.',
-      '• Clique para fotografar seres.',
+      '• Fotografe seres, vilas e moradores.',
       '• [Z] Abre ou guarda o livro.',
     ];
     let noteY = py(724);
@@ -1427,15 +1866,17 @@ export function drawBestiarySpreadPages(
     BESTIARY_CATEGORIES.find((c) => c.id === entry.category) ?? BESTIARY_CATEGORIES[0];
 
   // ---------------- LEFT PAGE: POLAROID PHOTO + MASKING TAPE OR SILHOUETTE ----------------
-  lCtx.textAlign = 'left';
-  lCtx.font = pixelFont(700, 38);
-  lCtx.fillStyle = catMeta.accentHex;
-  lCtx.fillText(catMeta.shortTitle.toUpperCase(), px(64), py(108));
+  if (drawText) {
+    lCtx.textAlign = 'left';
+    lCtx.font = pixelFont(700, 38);
+    lCtx.fillStyle = catMeta.accentHex;
+    lCtx.fillText(catMeta.shortTitle.toUpperCase(), px(64), py(108));
 
-  lCtx.textAlign = 'right';
-  lCtx.fillStyle = INK_SOLID;
-  lCtx.font = pixelFont(700, 40);
-  lCtx.fillText(`#${String(entry.number).padStart(2, '0')}`, w - px(64), py(108));
+    lCtx.textAlign = 'right';
+    lCtx.fillStyle = INK_SOLID;
+    lCtx.font = pixelFont(700, 40);
+    lCtx.fillText(`#${String(entry.number).padStart(2, '0')}`, w - px(64), py(108));
+  }
 
   // Polaroid card backdrop tilted slightly (-2 deg)
   lCtx.save();
@@ -1492,11 +1933,12 @@ export function drawBestiarySpreadPages(
     lCtx.lineWidth = Math.max(2, ps(6));
     lCtx.strokeRect(photoX, photoY, photoW, photoH);
 
-    // Handwritten Polaroid caption
-    lCtx.fillStyle = INK_SOLID;
-    lCtx.textAlign = 'center';
-    lCtx.font = pixelFont(700, 34);
-    lCtx.fillText(entry.name.slice(0, 22), 0, cy0 + cardH - py(56));
+    if (drawText) {
+      lCtx.fillStyle = INK_SOLID;
+      lCtx.textAlign = 'center';
+      lCtx.font = pixelFont(700, 34);
+      lCtx.fillText(entry.name.slice(0, 22), 0, cy0 + cardH - py(56));
+    }
   } else {
     // Undiscovered: solid black silhouette inside framed parchment spot
     lCtx.fillStyle = '#cfb991';
@@ -1514,10 +1956,12 @@ export function drawBestiarySpreadPages(
       '#090808'
     );
 
-    lCtx.fillStyle = INK_SOLID;
-    lCtx.textAlign = 'center';
-    lCtx.font = pixelFont(700, 50);
-    lCtx.fillText('???', 0, cy0 + cardH - py(56));
+    if (drawText) {
+      lCtx.fillStyle = INK_SOLID;
+      lCtx.textAlign = 'center';
+      lCtx.font = pixelFont(700, 50);
+      lCtx.fillText('???', 0, cy0 + cardH - py(56));
+    }
   }
 
   // Masking tape strips holding the Polaroid onto the journal page
@@ -1536,6 +1980,10 @@ export function drawBestiarySpreadPages(
   drawTape(cx0 + cardW - px(74), cy0 + py(8), 0.56);
 
   lCtx.restore();
+
+  if (!drawText) {
+    return;
+  }
 
   // Bottom page number (left)
   lCtx.fillStyle = INK_SUB;
@@ -1564,15 +2012,23 @@ export function drawBestiarySpreadPages(
 
     rCtx.font = pixelFont(700, 38);
     rCtx.fillStyle = INK_SUB;
-    rCtx.fillText('ESPÉCIE DESCONHECIDA', px(64), py(362));
+    const unknownHeading =
+      entry.kind === 'town'
+        ? 'CIDADE DESCONHECIDA'
+        : entry.kind === 'resident'
+        ? 'MORADOR DESCONHECIDO'
+        : 'ESPÉCIE DESCONHECIDA';
+    rCtx.fillText(unknownHeading, px(64), py(362));
 
     rCtx.font = pixelFont(400, 36);
     rCtx.fillStyle = INK_SOLID;
-    const mysteryLines = wrapLines(
-      rCtx,
-      'Use a Câmera Polaroid [X] na floresta para fotografar este ser e revelar suas notas de campo.',
-      w - px(136)
-    );
+    const mysteryText =
+      entry.kind === 'town'
+        ? 'Use a Câmera Polaroid [X] diante desta cidade para registrar sua foto, atmosfera e encomendas.'
+        : entry.kind === 'resident'
+        ? 'Use a Câmera Polaroid [X] para fotografar este morador na cidade e revelar sua ficha.'
+        : 'Use a Câmera Polaroid [X] na floresta para fotografar este ser e revelar suas notas de campo.';
+    const mysteryLines = wrapLines(rCtx, mysteryText, w - px(136));
     mysteryLines.forEach((ln, idx) => {
       rCtx.fillText(ln, px(64), py(458) + idx * py(58));
     });
@@ -1595,7 +2051,7 @@ export function drawBestiarySpreadPages(
     rCtx.font = pixelFont(700, 32);
     rCtx.fillText(catMeta.shortTitle.toUpperCase(), px(80), py(112));
 
-    // Creature Name
+    // Entry Name
     rCtx.fillStyle = INK_SOLID;
     rCtx.font = pixelFont(700, 46);
     const nameLines = wrapLines(rCtx, entry.name, w - px(124));
@@ -1605,10 +2061,12 @@ export function drawBestiarySpreadPages(
 
     const afterNameY = py(198) + Math.max(1, nameLines.slice(0, 2).length) * py(60);
 
-    // Habitat sub-header (larger & crisp)
+    // Habitat / Region / Town sub-header (larger & crisp)
     rCtx.font = pixelFont(700, 32);
     rCtx.fillStyle = INK_SUB;
-    const habitatLines = wrapLines(rCtx, `Local: ${entry.habitat}`, w - px(124));
+    const habitatPrefix =
+      entry.kind === 'town' ? 'Região' : entry.kind === 'resident' ? 'Cidade' : 'Local';
+    const habitatLines = wrapLines(rCtx, `${habitatPrefix}: ${entry.habitat}`, w - px(124));
     habitatLines.slice(0, 2).forEach((ln, idx) => {
       rCtx.fillText(ln, px(60), afterNameY + py(14) + idx * py(44));
     });
@@ -1672,9 +2130,9 @@ export function drawBestiarySpreadPages(
 
 export const PHOTO_GALLERY_CANVAS_WIDTH = 1024;
 export const PHOTO_GALLERY_CANVAS_HEIGHT = 704;
-export const PHOTO_GALLERY_COLS = 6;
-export const PHOTO_GALLERY_ROWS = 4;
-export const PHOTO_GALLERY_MAX_SLOTS = PHOTO_GALLERY_COLS * PHOTO_GALLERY_ROWS; // 24 Polaroids
+export const PHOTO_GALLERY_COLS = 8;
+export const PHOTO_GALLERY_ROWS = 6;
+export const PHOTO_GALLERY_MAX_SLOTS = PHOTO_GALLERY_COLS * PHOTO_GALLERY_ROWS; // 48 Polaroids
 
 export interface PhotoGalleryPinEntry {
   kind: 'bestiary' | 'scenic';
@@ -1856,7 +2314,7 @@ export function drawCabinPhotoGalleryCanvas(
   ctx.font = `700 ${Math.max(12, Math.round(20 * s))}px ${BESTIARY_PIXEL_FONT_FAMILY}`;
   const countLabel =
     scenicCount > 0
-      ? `${creatureCount}/${BESTIARY_TOTAL_ENTRIES} SERES · +${scenicCount} FOTOS`
+      ? `${creatureCount}/${BESTIARY_TOTAL_ENTRIES} REGISTROS · +${scenicCount} FOTOS`
       : `${creatureCount}/${BESTIARY_TOTAL_ENTRIES} REGISTRADAS`;
   ctx.fillText(countLabel, hdrX + hdrW - Math.round(34 * sx), hdrY + Math.round(36 * sy));
 

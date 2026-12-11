@@ -319,7 +319,7 @@ export function getFirstDeliveryTutorialStep(
         id: 'deliver_order',
         heading: 'Entregar na Cidade',
         instruction: `Voe até ${activeContract.townName} seguindo o feixe de luz (ou [3] Mapa). Pouse perto do destinatário [E] e entregue a caixa [E]!`,
-        tip: 'Use [F] Lampião para afastar sombras na névoa.',
+        tip: 'Use o Botão Direito do mouse para ligar, escurecer ou apagar o lampião. Use Cura e Capa na Mochila [1].',
       };
     }
     return {
@@ -330,7 +330,7 @@ export function getFirstDeliveryTutorialStep(
       instruction: hud.isCarryingBox
         ? 'Saia da cabana até o píer e aperte [E] na Libélula Gigante para decolar!'
         : 'Aperte [5] para segurar a caixa, saia até o píer e aperte [E] na Libélula Gigante.',
-      tip: 'No ar: [Espaço] subir · [WASD] voar · [Ctrl] descer.',
+      tip: 'No ar: [Espaço] subir · [WASD] voar · [Ctrl] descer. Abra a Mochila [1] para beber Cura ou vestir a Capa.',
     };
   }
 
@@ -510,7 +510,7 @@ export const CAULDRON_RECIPE_BOOK: CauldronRecipeBookEntry[] = [
     id: 'cura_campestre',
     ingA: 'resina',
     ingB: 'flor_orvalho',
-    posterLabel: 'CURA [Q]',
+    posterLabel: 'CURA',
     name: 'Poção de Cura',
   },
   {
@@ -1118,7 +1118,7 @@ export function previewCraft(a: IngredientId, b: IngredientId): CraftResult {
       healthPotionGain: 1,
       healthGain: 15,
       title: 'Poção de Cura',
-      description: '+1 frasco de cura [Q] e +15 de vida imediata',
+      description: '+1 frasco de cura e +15 de vida imediata',
     };
   }
   if (pair === 'cogumelo_vidro+resina') {
@@ -1128,7 +1128,7 @@ export function previewCraft(a: IngredientId, b: IngredientId): CraftResult {
       healthPotionGain: 1,
       soundFlaskGain: 1,
       title: 'Frasco de Suspiro',
-      description: '+1 frasco de cura [Q] e +1 Frasco de Som [G]',
+      description: '+1 frasco de cura e +1 Frasco de Som [G]',
     };
   }
   if (pair === 'folha_cinza+resina') {
@@ -1138,7 +1138,7 @@ export function previewCraft(a: IngredientId, b: IngredientId): CraftResult {
       healthPotionGain: 1,
       sprintTonicGain: 1,
       title: 'Tônico Veloz',
-      description: '+1 frasco de cura [Q] e +1 Tônico de Corrida [K]',
+      description: '+1 frasco de cura e +1 Tônico de Corrida [K]',
     };
   }
   if (has('esporo_dourado') || has('lagrima_espelho') || has('seiva_salgueiro')) {
@@ -1147,7 +1147,7 @@ export function previewCraft(a: IngredientId, b: IngredientId): CraftResult {
       oilGain: 45,
       healthPotionGain: 2,
       title: 'Elixir Concentrado da Cidade',
-      description: '+2 frascos de cura [Q] e +45% de óleo no lampião',
+      description: '+2 frascos de cura e +45% de óleo no lampião',
     };
   }
   if (a === 'oleo_luminoso' || b === 'oleo_luminoso') {
@@ -1166,7 +1166,7 @@ export function previewCraft(a: IngredientId, b: IngredientId): CraftResult {
       kind: 'field_tonic',
       healthPotionGain: 1,
       title: 'Poção de Viagem',
-      description: '+1 frasco de cura [Q] na mochila',
+      description: '+1 frasco de cura na mochila',
     };
   }
 
@@ -1175,7 +1175,7 @@ export function previewCraft(a: IngredientId, b: IngredientId): CraftResult {
     oilGain: 20,
     healthPotionGain: 1,
     title: 'Extrato Puro de Ervas',
-    description: '+1 frasco de cura [Q] e +20% óleo',
+    description: '+1 frasco de cura e +20% óleo',
   };
 }
 

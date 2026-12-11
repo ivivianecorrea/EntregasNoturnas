@@ -114,9 +114,13 @@ const INITIAL_HUD: HudSnapshot = {
   polaroidDeveloping: false,
   bestiaryBookPhase: 'closed',
   bestiaryBookSpread: 0,
-  bestiaryBookTotalSpreads: 23,
+  bestiaryBookTotalSpreads: 41,
   bestiaryDiscoveredCount: 0,
-  bestiaryTotalCount: 22,
+  bestiaryTotalCount: 40,
+  bestiaryDiscoveredIds: [],
+  bestiaryPageBounds: null,
+  bestiaryFlipping: false,
+  bestiaryCurrentPhotoDataUrl: null,
   bestiaryAlertText: null,
   backpackOpen: false,
   backpackEmpty: true,
@@ -548,14 +552,12 @@ export default function App() {
               onToggleOverlay={(overlay) => engineRef.current?.toggleOverlay(overlay)}
               onToggleWateringCan={() => engineRef.current?.equipLeftHand('watering_can')}
               onToggleCarryBox={() => engineRef.current?.equipLeftHand('parcel_box')}
-              onUseHealingPotion={() => engineRef.current?.useHealingPotion()}
-              onToggleLanternMode={() => engineRef.current?.toggleLanternMode()}
               onUseOilFlask={() => engineRef.current?.useOilFlask()}
               onUseSoundFlask={() => engineRef.current?.useSoundFlask()}
               onUseFairySweet={() => engineRef.current?.useFairySweet()}
               onUseSprintTonic={() => engineRef.current?.useSprintTonic()}
               onUseHotTea={() => engineRef.current?.useHotTea()}
-              onToggleRaincoat={() => engineRef.current?.toggleRaincoat()}
+              onUnequipRaincoat={() => engineRef.current?.unequipRaincoat()}
               onTogglePolaroid={() => engineRef.current?.togglePolaroidViewfinder()}
               onShootPolaroid={() => engineRef.current?.capturePolaroidPhoto()}
               onAdjustPolaroidZoom={(deltaSteps) => engineRef.current?.adjustPolaroidZoom(deltaSteps)}
@@ -563,6 +565,7 @@ export default function App() {
               onBestiaryPrevPage={() => engineRef.current?.stepBestiaryPage(-1)}
               onBestiaryNextPage={() => engineRef.current?.stepBestiaryPage(1)}
               onBestiaryIndex={() => engineRef.current?.jumpBestiaryToSpread(0)}
+              onBestiaryJumpToSpread={(spread) => engineRef.current?.jumpBestiaryToSpread(spread)}
               onBestiaryCloseBook={() => engineRef.current?.closeBestiaryBook(false)}
               onRequestLock={() => engineRef.current?.requestPointerLock()}
               onSkipWakeCutscene={() => engineRef.current?.skipWakeCutscene()}
@@ -576,8 +579,8 @@ export default function App() {
               onSecondaryAction={() => engineRef.current?.triggerTouchSecondaryAction()}
               onJumpChange={(held) => engineRef.current?.setTouchJumpHeld(held)}
               onDescendChange={(held) => engineRef.current?.setTouchDescendHeld(held)}
-              onToggleRaincoat={() => engineRef.current?.toggleRaincoat()}
               onUseHotTea={() => engineRef.current?.useHotTea()}
+              onUnequipRaincoat={() => engineRef.current?.unequipRaincoat()}
               onTogglePolaroid={() => engineRef.current?.togglePolaroidViewfinder()}
               onShootPolaroid={() => engineRef.current?.capturePolaroidPhoto()}
               onAdjustPolaroidZoom={(deltaSteps) => engineRef.current?.adjustPolaroidZoom(deltaSteps)}
@@ -590,7 +593,7 @@ export default function App() {
           </>
         )}
 
-        {hud.mode === 'playing' && hud.activeOverlay !== 'none' && (
+        {hud.mode === 'playing' && (
           <RetroOverlayModal
             hud={hud}
             onClose={() => engineRef.current?.closeOverlay()}
@@ -598,7 +601,7 @@ export default function App() {
           />
         )}
 
-        {hud.mode === 'playing' && hud.activeStation !== 'none' && (
+        {hud.mode === 'playing' && (
           <CabinStationModal
             hud={hud}
             onClose={() => engineRef.current?.closeStationModal()}

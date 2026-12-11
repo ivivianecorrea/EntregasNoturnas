@@ -7,10 +7,12 @@ import type { IngredientId, IngredientInventory, PotionId, PotionInventory } fro
 
 export type BackpackItemKind =
   | 'potion'
+  | 'healing_potion'
   | 'empty_flask'
   | 'ingredient'
   | 'watering_can'
-  | 'bestiary';
+  | 'bestiary'
+  | 'raincoat';
 
 export interface BackpackItemEntry {
   key: string;
@@ -23,10 +25,13 @@ export interface BackpackItemEntry {
 
 export interface BackpackInventoryState {
   craftedPotions: PotionInventory;
+  healingPotions?: number;
   emptyFlasks: number;
   ingredients: IngredientInventory;
   hasWateringCan: boolean;
   hasBestiaryKit: boolean;
+  hasRaincoat?: boolean;
+  wearingRaincoat?: boolean;
 }
 
 export interface Backpack3DRig {
@@ -103,6 +108,84 @@ export function resolveBackpackSurfaceY(sampledYs: readonly number[], fallbackY:
     }
   }
   return Number.isFinite(maxY) ? maxY : fallbackY;
+}
+
+export function buildBackpackInventoryEntries(inv: BackpackInventoryState): BackpackItemEntry[] {
+  const entries: BackpackItemEntry[] = [];
+
+  const healingCount = Math.max(0, Math.floor(inv.healingPotions ?? 0));
+  if (healingCount > 0) {
+    entries.push({
+      key: 'healing_potion',
+      kind: 'healing_potion',
+      name: 'Beber Poção de Cura',
+      count: healingCount,
+    });
+  }
+
+  for (const pid of ALL_POTIONS) {
+    const count = inv.craftedPotions[pid] ?? 0;
+    if (count > 0) {
+      entries.push({
+        key: `potion:${pid}`,
+        kind: 'potion',
+        potionId: pid,
+        name: POTION_NAMES[pid],
+        count,
+      });
+    }
+  }
+
+  if (inv.emptyFlasks > 0) {
+    entries.push({
+      key: 'empty_flask',
+      kind: 'empty_flask',
+      name: 'Frasco Vazio',
+      count: inv.emptyFlasks,
+    });
+  }
+
+  if (inv.hasRaincoat && !inv.wearingRaincoat) {
+    entries.push({
+      key: 'raincoat',
+      kind: 'raincoat',
+      name: 'Capa de Chuva (Vestir)',
+      count: 1,
+    });
+  }
+
+  if (inv.hasWateringCan) {
+    entries.push({
+      key: 'watering_can',
+      kind: 'watering_can',
+      name: 'Regador',
+      count: 1,
+    });
+  }
+
+  if (inv.hasBestiaryKit) {
+    entries.push({
+      key: 'bestiary',
+      kind: 'bestiary',
+      name: 'Livro Bestiário',
+      count: 1,
+    });
+  }
+
+  for (const id of ALL_INGREDIENTS) {
+    const count = inv.ingredients[id] ?? 0;
+    if (count > 0) {
+      entries.push({
+        key: `ingredient:${id}`,
+        kind: 'ingredient',
+        ingredientId: id,
+        name: INGREDIENT_NAMES[id],
+        count,
+      });
+    }
+  }
+
+  return entries;
 }
 
 function smoothstep(edge0: number, edge1: number, x: number): number {
@@ -362,6 +445,84 @@ export function createBackpack3DRig(uniforms: Ps1Uniforms): Backpack3DRig {
     registerSlot(`potion:${pid}`, bottle.group, 0.17, bottle.setHighlighted);
   }
 
+  // Pre-build Crimson Healing Potion bottle slot
+  const healTex = makePixelTex(
+    16,
+    (ctx, s) => {
+      ctx.fillStyle = '#7a101d';
+      ctx.fillRect(0, 0, s, s);
+      ctx.fillStyle = '#db2538';
+      ctx.fillRect(1, 2, s - 2, s - 4);
+      ctx.fillStyle = '#ffb3be';
+      ctx.fillRect(3, 3, 2, 7);
+      ctx.fillRect(4, 3, 4, 2);
+      ctx.fillStyle = '#630b15';
+      ctx.fillRect(0, 13, s, 3);
+    },
+    textures
+  );
+  const healBodyMat = trackMat({
+    map: healTex,
+    color: 0xff4b5e,
+    emissive: 0x73101d,
+    emissiveIntensity: 0.9,
+  });
+  const healBodyHoverMat = trackMat({
+    map: healTex,
+    color: 0xff9aa5,
+    emissive: 0xff4d64,
+    emissiveIntensity: 1.75,
+  });
+  const healGlassMat = trackMat({
+    color: 0xd4ebf2,
+    emissive: 0x3b4d54,
+    emissiveIntensity: 0.25,
+  });
+  const healGlassHoverMat = trackMat({
+    color: 0xffffff,
+    emissive: 0x89aab5,
+    emissiveIntensity: 0.75,
+  });
+  const healCorkMat = trackMat({ color: 0x9e6a3b });
+
+  const healBottleGroup = new THREE.Group();
+  healBottleGroup.scale.setScalar(0.72);
+  const healLower = new THREE.Mesh(
+    trackGeo(new THREE.CylinderGeometry(0.082, 0.056, 0.075, 8)),
+    healBodyMat
+  );
+  healLower.position.y = 0.0375;
+  const healUpper = new THREE.Mesh(
+    trackGeo(new THREE.CylinderGeometry(0.044, 0.082, 0.075, 8)),
+    healBodyMat
+  );
+  healUpper.position.y = 0.1125;
+  const healNeck = new THREE.Mesh(
+    trackGeo(new THREE.CylinderGeometry(0.025, 0.03, 0.055, 6)),
+    healGlassMat
+  );
+  healNeck.position.y = 0.175;
+  const healRim = new THREE.Mesh(
+    trackGeo(new THREE.CylinderGeometry(0.036, 0.034, 0.018, 6)),
+    healGlassMat
+  );
+  healRim.position.y = 0.205;
+  const healCork = new THREE.Mesh(
+    trackGeo(new THREE.CylinderGeometry(0.024, 0.02, 0.038, 6)),
+    healCorkMat
+  );
+  healCork.position.y = 0.23;
+  healBottleGroup.add(healLower, healUpper, healNeck, healRim, healCork);
+
+  registerSlot('healing_potion', healBottleGroup, 0.17, (hovered) => {
+    const bMat = hovered ? healBodyHoverMat : healBodyMat;
+    const gMat = hovered ? healGlassHoverMat : healGlassMat;
+    healLower.material = bMat;
+    healUpper.material = bMat;
+    healNeck.material = gMat;
+    healRim.material = gMat;
+  });
+
   // Pre-build Empty Flask slot
   const emptyFlask = potionKit.createEmptyFlaskMesh({ scale: 0.72 });
   registerSlot('empty_flask', emptyFlask.group, 0.17, emptyFlask.setHighlighted);
@@ -520,6 +681,66 @@ export function createBackpack3DRig(uniforms: Ps1Uniforms): Backpack3DRig {
     bkClasp.material = hovered ? canBrassHoverMat : brassMat;
   });
 
+  // Pre-build 3D Low-Poly Folded Yellow Raincoat slot
+  const raincoatTex = makePixelTex(
+    16,
+    (ctx, s) => {
+      for (let y = 0; y < s; y++) {
+        for (let x = 0; x < s; x++) {
+          const seam = x === 0 || x === s - 1 || y === 7 || y === 8;
+          ctx.fillStyle = seam ? '#a8780e' : (x + y) % 3 === 0 ? '#f7d147' : '#dfa91e';
+          ctx.fillRect(x, y, 1, 1);
+        }
+      }
+    },
+    textures
+  );
+  const raincoatMat = trackMat({
+    color: 0xffffff,
+    map: raincoatTex,
+    emissive: 0x3b2c06,
+    emissiveIntensity: 0.45,
+  });
+  const raincoatHoverMat = trackMat({
+    color: 0xfff7cc,
+    map: raincoatTex,
+    emissive: 0xc2931d,
+    emissiveIntensity: 1.15,
+  });
+
+  const raincoatGroup = new THREE.Group();
+  const coatFoldBase = new THREE.Mesh(
+    trackGeo(new THREE.BoxGeometry(0.112, 0.036, 0.118)),
+    raincoatMat
+  );
+  coatFoldBase.position.y = 0.018;
+  const coatFoldTop = new THREE.Mesh(
+    trackGeo(new THREE.BoxGeometry(0.098, 0.022, 0.098)),
+    raincoatMat
+  );
+  coatFoldTop.position.set(0, 0.044, -0.004);
+  const coatHoodRoll = new THREE.Mesh(
+    trackGeo(new THREE.CylinderGeometry(0.022, 0.024, 0.088, 6)),
+    raincoatMat
+  );
+  coatHoodRoll.rotation.z = Math.PI * 0.5;
+  coatHoodRoll.position.set(0, 0.064, -0.022);
+  const coatClasp = new THREE.Mesh(
+    trackGeo(new THREE.BoxGeometry(0.034, 0.012, 0.032)),
+    brassMat
+  );
+  coatClasp.position.set(0, 0.056, 0.022);
+  raincoatGroup.add(coatFoldBase, coatFoldTop, coatHoodRoll, coatClasp);
+  raincoatGroup.rotation.y = 0.25;
+
+  registerSlot('raincoat', raincoatGroup, 0.145, (hovered) => {
+    const rMat = hovered ? raincoatHoverMat : raincoatMat;
+    coatFoldBase.material = rMat;
+    coatFoldTop.material = rMat;
+    coatHoodRoll.material = rMat;
+    coatClasp.material = hovered ? canBrassHoverMat : brassMat;
+  });
+
   const syncInventory = (inv: BackpackInventoryState): BackpackItemEntry[] => {
     activeEntries.length = 0;
     hitTargets.length = 0;
@@ -530,66 +751,15 @@ export function createBackpack3DRig(uniforms: Ps1Uniforms): Backpack3DRig {
       slot.setHighlighted(false);
     }
 
-    for (const pid of ALL_POTIONS) {
-      const count = inv.craftedPotions[pid] ?? 0;
-      if (count > 0) {
-        activeEntries.push({
-          key: `potion:${pid}`,
-          kind: 'potion',
-          potionId: pid,
-          name: POTION_NAMES[pid],
-          count,
-        });
-      }
-    }
-
-    if (inv.emptyFlasks > 0) {
-      activeEntries.push({
-        key: 'empty_flask',
-        kind: 'empty_flask',
-        name: 'Frasco Vazio',
-        count: inv.emptyFlasks,
-      });
-    }
-
-    if (inv.hasWateringCan) {
-      activeEntries.push({
-        key: 'watering_can',
-        kind: 'watering_can',
-        name: 'Regador',
-        count: 1,
-      });
-    }
-
-    if (inv.hasBestiaryKit) {
-      activeEntries.push({
-        key: 'bestiary',
-        kind: 'bestiary',
-        name: 'Livro Bestiário',
-        count: 1,
-      });
-    }
-
-    for (const id of ALL_INGREDIENTS) {
-      const count = inv.ingredients[id] ?? 0;
-      if (count > 0) {
-        activeEntries.push({
-          key: `ingredient:${id}`,
-          kind: 'ingredient',
-          ingredientId: id,
-          name: INGREDIENT_NAMES[id],
-          count,
-        });
-      }
-    }
+    activeEntries.push(...buildBackpackInventoryEntries(inv));
 
     const total = activeEntries.length;
     if (total === 0) return activeEntries;
 
     // Distribute items across up to 3 neat rows inside the 0.50m x 0.33m cavity
-    const cols = total <= 3 ? total : total <= 8 ? 4 : 5;
+    const cols = total <= 3 ? total : total <= 8 ? 4 : total <= 15 ? 5 : 6;
     const rows = Math.ceil(total / cols);
-    const xSpan = cols > 1 ? Math.min(0.42, (cols - 1) * 0.11) : 0;
+    const xSpan = cols > 1 ? Math.min(0.44, (cols - 1) * 0.11) : 0;
     const zSpan = rows > 1 ? Math.min(0.24, (rows - 1) * 0.115) : 0;
 
     for (let i = 0; i < total; i++) {

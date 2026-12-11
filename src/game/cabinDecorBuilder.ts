@@ -1790,7 +1790,7 @@ export function buildCozyCabinDecor(input: BuildCabinDecorInput): CabinDecorRefs
   bedGroup.add(dragonflyPlushGroup);
 
   // =========================================================================
-  // 10. POLAROID PHOTO GALLERY BOARD (Mural de Fotos na Parede Leste)
+  // 10. POLAROID PHOTO GALLERY BOARD (Mural de Fotos Acima da Cama - Parede Oeste)
   // =========================================================================
   const galleryCanvas = document.createElement('canvas');
   galleryCanvas.width = PHOTO_GALLERY_CANVAS_WIDTH;
@@ -1804,8 +1804,9 @@ export function buildCozyCabinDecor(input: BuildCabinDecorInput): CabinDecorRefs
   textures.push(galleryTex);
 
   const photoGalleryGroup = new THREE.Group();
-  photoGalleryGroup.position.set(3.245, 2.15, 1.48);
-  photoGalleryGroup.rotation.y = -Math.PI / 2; // local +Z faces cabin interior (-X)
+  // West wall inner surface sits at x = -3.275; offset cleanly into the room (+X) to eliminate any wall Z-fighting
+  photoGalleryGroup.position.set(-3.185, 2.36, 2.06);
+  photoGalleryGroup.rotation.y = Math.PI / 2; // local +Z faces cabin interior (+X) above the bed
 
   const galleryWoodMat = mats.makeMat({ color: 0x5c3720, map: mats.barkMat.map });
   const galleryTrimMat = mats.makeMat({ color: 0x3b2213, map: mats.barkMat.map });
@@ -1816,44 +1817,62 @@ export function buildCozyCabinDecor(input: BuildCabinDecorInput): CabinDecorRefs
       emissive: 0xffe4b8,
       emissiveMap: galleryTex,
       emissiveIntensity: 0.22,
+      polygonOffset: true,
+      polygonOffsetFactor: -1,
+      polygonOffsetUnits: -1,
     },
-    { affineScale: 0.28 }
+    { affineScale: 0.14 }
   );
 
-  // Recessed dark-oak backing slab & cork display face
+  // Rear wooden mounting cleats anchoring the offset frame cleanly onto the West wall
+  const cleatGeo = trackGeo(new THREE.BoxGeometry(0.11, 1.32, 0.056));
+  for (const cx of [-0.9, 0.9]) {
+    const cleat = new THREE.Mesh(cleatGeo, galleryTrimMat);
+    cleat.position.set(cx, 0, -0.064);
+    photoGalleryGroup.add(cleat);
+  }
+
+  // Thick dark-oak 3D backing slab & solid 3D corkboard display slab
   const galleryBack = new THREE.Mesh(
-    trackGeo(new THREE.BoxGeometry(2.14, 1.48, 0.04)),
+    trackGeo(new THREE.BoxGeometry(2.14, 1.48, 0.075)),
     galleryTrimMat
   );
   galleryBack.position.set(0, 0, 0);
 
   const galleryCorkFace = new THREE.Mesh(
-    trackGeo(new THREE.PlaneGeometry(2.04, 1.4)),
-    galleryDisplayMat
+    trackGeo(new THREE.BoxGeometry(2.04, 1.4, 0.032)),
+    [
+      galleryWoodMat,
+      galleryWoodMat,
+      galleryWoodMat,
+      galleryWoodMat,
+      galleryDisplayMat,
+      galleryWoodMat,
+    ]
   );
-  galleryCorkFace.position.set(0, 0, 0.023);
+  galleryCorkFace.position.set(0, 0, 0.052);
 
-  // 4 mitered wooden frame rails + bottom memorabilia ledge
+  // 4 mitered 3D wooden frame rails + deeper bottom memorabilia ledge
   const frameTop = new THREE.Mesh(
-    trackGeo(new THREE.BoxGeometry(2.24, 0.085, 0.075)),
+    trackGeo(new THREE.BoxGeometry(2.24, 0.085, 0.115)),
     galleryWoodMat
   );
-  frameTop.position.set(0, 0.74, 0.014);
+  frameTop.position.set(0, 0.74, 0.034);
 
   const frameBottomLedge = new THREE.Mesh(
-    trackGeo(new THREE.BoxGeometry(2.24, 0.08, 0.125)),
+    trackGeo(new THREE.BoxGeometry(2.24, 0.08, 0.175)),
     galleryWoodMat
   );
-  frameBottomLedge.position.set(0, -0.74, 0.036);
+  frameBottomLedge.position.set(0, -0.74, 0.064);
 
-  const frameSideGeo = trackGeo(new THREE.BoxGeometry(0.085, 1.42, 0.075));
+  const frameSideGeo = trackGeo(new THREE.BoxGeometry(0.085, 1.42, 0.115));
   const frameLeft = new THREE.Mesh(frameSideGeo, galleryWoodMat);
-  frameLeft.position.set(-1.075, 0, 0.014);
+  frameLeft.position.set(-1.075, 0, 0.034);
   const frameRight = new THREE.Mesh(frameSideGeo, galleryWoodMat);
-  frameRight.position.set(1.075, 0, 0.014);
+  frameRight.position.set(1.075, 0, 0.034);
 
-  // 4 brass corner brackets
-  const cornerGeo = trackGeo(new THREE.BoxGeometry(0.11, 0.11, 0.085));
+  // 4 brass corner brackets proud of the frame rails
+  const cornerGeo = trackGeo(new THREE.BoxGeometry(0.11, 0.11, 0.125));
   for (const [cx, cy] of [
     [-1.07, 0.74],
     [1.07, 0.74],
@@ -1861,28 +1880,28 @@ export function buildCozyCabinDecor(input: BuildCabinDecorInput): CabinDecorRefs
     [1.07, -0.74],
   ]) {
     const bracket = new THREE.Mesh(cornerGeo, mats.brassMat);
-    bracket.position.set(cx, cy, 0.018);
+    bracket.position.set(cx, cy, 0.038);
     photoGalleryGroup.add(bracket);
   }
 
   // Overhanging brass gallery sconce light bar above the board
-  const sconceArmGeo = trackGeo(new THREE.BoxGeometry(0.035, 0.035, 0.14));
+  const sconceArmGeo = trackGeo(new THREE.BoxGeometry(0.035, 0.035, 0.16));
   for (const ax of [-0.42, 0.42]) {
     const arm = new THREE.Mesh(sconceArmGeo, mats.brassMat);
-    arm.position.set(ax, 0.785, 0.075);
+    arm.position.set(ax, 0.785, 0.115);
     photoGalleryGroup.add(arm);
   }
   const sconceHood = new THREE.Mesh(
     trackGeo(new THREE.BoxGeometry(1.06, 0.045, 0.095)),
     mats.brassMat
   );
-  sconceHood.position.set(0, 0.8, 0.14);
+  sconceHood.position.set(0, 0.8, 0.185);
   sconceHood.rotation.x = 0.25;
   const sconceBulb = new THREE.Mesh(
     trackGeo(new THREE.BoxGeometry(0.96, 0.022, 0.055)),
     trackMat(new THREE.MeshBasicMaterial({ color: 0xffdf9a, fog: false }))
   );
-  sconceBulb.position.set(0, 0.78, 0.14);
+  sconceBulb.position.set(0, 0.78, 0.185);
   photoGalleryGroup.add(sconceHood, sconceBulb);
 
   // Bottom ledge souvenirs: spare Polaroid film box + brass pushpin tin
@@ -1890,31 +1909,31 @@ export function buildCozyCabinDecor(input: BuildCabinDecorInput): CabinDecorRefs
     trackGeo(new THREE.BoxGeometry(0.12, 0.036, 0.075)),
     mats.makeMat({ color: 0xe8dfd0 })
   );
-  spareFilmBox.position.set(-0.68, -0.68, 0.056);
+  spareFilmBox.position.set(-0.68, -0.682, 0.105);
   spareFilmBox.rotation.y = 0.14;
   const spareFilmStripe = new THREE.Mesh(
     trackGeo(new THREE.BoxGeometry(0.032, 0.038, 0.077)),
     mats.makeMat({ color: 0xd96b27 })
   );
-  spareFilmStripe.position.set(-0.65, -0.68, 0.056);
+  spareFilmStripe.position.set(-0.65, -0.682, 0.105);
   spareFilmStripe.rotation.y = 0.14;
 
   const pinTin = new THREE.Mesh(
     trackGeo(new THREE.CylinderGeometry(0.042, 0.046, 0.028, 6)),
     mats.brassMat
   );
-  pinTin.position.set(0.68, -0.686, 0.062);
+  pinTin.position.set(0.68, -0.686, 0.11);
   const redTackCap = new THREE.Mesh(
     trackGeo(new THREE.CylinderGeometry(0.014, 0.014, 0.016, 5)),
     mats.makeMat({ color: 0xb8322c })
   );
-  redTackCap.position.set(0.675, -0.668, 0.058);
+  redTackCap.position.set(0.675, -0.668, 0.106);
 
   const galleryHitProxy = new THREE.Mesh(
-    trackGeo(new THREE.BoxGeometry(2.26, 1.58, 0.42)),
+    trackGeo(new THREE.BoxGeometry(2.26, 1.58, 0.44)),
     hitProxyMat
   );
-  galleryHitProxy.position.set(0, 0, 0.14);
+  galleryHitProxy.position.set(0, 0, 0.16);
 
   photoGalleryGroup.add(
     galleryBack,
@@ -1938,9 +1957,9 @@ export function buildCozyCabinDecor(input: BuildCabinDecorInput): CabinDecorRefs
     kind: 'photo_gallery',
     label: 'Mural de Fotos Polaroid',
     hint: '[E] Ver Mural de Fotos',
-    x: 2.55,
-    y: baseY + 1.9,
-    z: 1.48,
+    x: -3.05,
+    y: baseY + 2.25,
+    z: 2.06,
     radius: 3.1,
   });
 

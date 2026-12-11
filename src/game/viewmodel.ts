@@ -16,7 +16,7 @@ import {
   createPs1Uniforms,
   type Ps1Uniforms,
 } from './ps1Materials';
-import type { IngredientId, PotionId } from './types';
+import type { BestiarySpreadScreenBounds, IngredientId, PotionId } from './types';
 
 export interface StudyPickupChoreographyPose {
   stage: 1 | 2 | 3 | 4;
@@ -184,6 +184,7 @@ export interface ViewmodelRig {
     discoveredIds: ReadonlyArray<string>,
     isBookOpen: boolean
   ) => BestiaryRayHit | null;
+  getBestiaryOpenPageBounds: () => BestiarySpreadScreenBounds | null;
   update: (
     elapsed: number,
     walkDistance: number,
@@ -904,7 +905,9 @@ export function createViewmodelRig(): ViewmodelRig {
     lastBestiarySpread = spread;
     lastBestiaryDiscoveredIds = discoveredIds;
     lastBestiaryPhotoImages = photoImages;
-    drawBestiarySpreadPages(leftPageCanvas, rightPageCanvas, spread, discoveredIds, photoImages);
+    drawBestiarySpreadPages(leftPageCanvas, rightPageCanvas, spread, discoveredIds, photoImages, {
+      drawText: false,
+    });
     leftPageTex.needsUpdate = true;
     rightPageTex.needsUpdate = true;
   };
@@ -919,7 +922,8 @@ export function createViewmodelRig(): ViewmodelRig {
       rightPageCanvas,
       lastBestiarySpread,
       lastBestiaryDiscoveredIds,
-      lastBestiaryPhotoImages
+      lastBestiaryPhotoImages,
+      { drawText: false }
     );
     leftPageTex.needsUpdate = true;
     rightPageTex.needsUpdate = true;
@@ -961,6 +965,52 @@ export function createViewmodelRig(): ViewmodelRig {
       return { kind: 'left_page' };
     }
     return null;
+  };
+
+  const tmpCornerVec = new THREE.Vector3();
+  const projectPlaneScreenRect = (plane: THREE.Mesh) => {
+    const hw = PAGE_W * 0.5;
+    const hh = PAGE_H * 0.5;
+    let minX = 1;
+    let maxX = -1;
+    let minY = 1;
+    let maxY = -1;
+    const corners: Array<[number, number]> = [
+      [-hw, hh],
+      [hw, hh],
+      [-hw, -hh],
+      [hw, -hh],
+    ];
+    for (const [cx, cy] of corners) {
+      tmpCornerVec.set(cx, cy, 0);
+      plane.localToWorld(tmpCornerVec);
+      tmpCornerVec.project(camera);
+      if (tmpCornerVec.x < minX) minX = tmpCornerVec.x;
+      if (tmpCornerVec.x > maxX) maxX = tmpCornerVec.x;
+      if (tmpCornerVec.y < minY) minY = tmpCornerVec.y;
+      if (tmpCornerVec.y > maxY) maxY = tmpCornerVec.y;
+    }
+    const leftPct = Math.round(((minX + 1) * 0.5) * 1000) / 10;
+    const rightPct = Math.round(((maxX + 1) * 0.5) * 1000) / 10;
+    const topPct = Math.round(((1 - maxY) * 0.5) * 1000) / 10;
+    const bottomPct = Math.round(((1 - minY) * 0.5) * 1000) / 10;
+    return {
+      leftPct,
+      topPct,
+      widthPct: Math.max(1, Math.round((rightPct - leftPct) * 10) / 10),
+      heightPct: Math.max(1, Math.round((bottomPct - topPct) * 10) / 10),
+    };
+  };
+
+  let lastBestiaryOpenT = 0;
+  const getBestiaryOpenPageBounds = (): BestiarySpreadScreenBounds | null => {
+    if (!bestiaryGroup.visible || lastBestiaryOpenT < 0.995) return null;
+    bestiaryGroup.updateMatrixWorld(true);
+    camera.updateMatrixWorld(true);
+    return {
+      left: projectPlaneScreenRect(leftPagePlane),
+      right: projectPlaneScreenRect(rightPagePlane),
+    };
   };
 
   let lastElapsed = -1;
@@ -1146,47 +1196,57 @@ export function createViewmodelRig(): ViewmodelRig {
     // 3) Readable 3D Bestiary Book in Left Hand
     if (showBestiary) {
       const openT = Math.max(0, Math.min(1, bestiaryOpenProgress));
+      lastBestiaryOpenT = openT;
       const smoothOpen = openT * openT * (3 - 2 * openT);
 
       // Closed pose: tucked neatly in left hand at bottom-left
-      // Open pose: closer, centered, and flatter toward camera so BOTH 1024x1280 pages read cleanly
+      // Open pose: closer, centered, and steady so DOM UI text aligns cleanly over 3D parchment
       const closedX = -0.31 + bobX * 0.7;
       const closedY = -0.21 + Math.sin(elapsed * 2.4) * 0.006 - bobY * 0.8;
       const closedZ = -0.44 + sneezeJoltZ;
 
-      const targetOpenScale = Math.min(1.24, Math.max(0.86, camera.aspect * 0.78));
-      const openX = 0.0 + bobX * 0.14;
-      const openY = 0.008 - bobY * 0.14;
-      const openZ = -0.312 + sneezeJoltZ * 0.3;
+      const openZ = -0.298;
+      const halfFovRad = THREE.MathUtils.degToRad(camera.fov * 0.5);
+      const visibleH = 2 * Math.abs(openZ) * Math.tan(halfFovRad);
+      const visibleW = visibleH * Math.max(0.45, camera.aspect);
+      const targetOpenScale = Math.min(
+        1.26,
+        Math.max(0.55, Math.min((visibleH * 0.72) / COVER_H, (visibleW * 0.9) / (COVER_W * 2)))
+      );
+      const swayDamp = 1 - smoothOpen;
+      const openX = 0.0;
+      const openY = 0.022;
 
       bestiaryGroup.position.set(
         THREE.MathUtils.lerp(closedX, openX, smoothOpen),
         THREE.MathUtils.lerp(closedY, openY, smoothOpen),
-        THREE.MathUtils.lerp(closedZ, openZ, smoothOpen)
+        THREE.MathUtils.lerp(closedZ, openZ + sneezeJoltZ * 0.15 * swayDamp, smoothOpen)
       );
       bestiaryGroup.rotation.set(
-        THREE.MathUtils.lerp(-0.42, -0.04, smoothOpen) + sneezePitch * 0.4,
+        THREE.MathUtils.lerp(-0.42, -0.02, smoothOpen) + sneezePitch * 0.4 * swayDamp,
         THREE.MathUtils.lerp(0.32, 0.0, smoothOpen),
         THREE.MathUtils.lerp(0.18, 0.0, smoothOpen)
       );
       bestiaryGroup.scale.setScalar(THREE.MathUtils.lerp(0.9, targetOpenScale, smoothOpen));
 
-      // Hinged cover swings open ~172 deg toward left (-X) so pages lie nearly flat facing camera
-      frontCoverPivot.rotation.y = THREE.MathUtils.lerp(0, -Math.PI * 0.955, smoothOpen);
-      rightSideGroup.rotation.y = THREE.MathUtils.lerp(0, -0.075, smoothOpen);
+      // Hinged cover swings open ~175 deg toward left (-X) so pages lie nearly coplanar facing camera
+      frontCoverPivot.rotation.y = THREE.MathUtils.lerp(0, -Math.PI * 0.975, smoothOpen);
+      rightSideGroup.rotation.y = THREE.MathUtils.lerp(0, -0.04, smoothOpen);
 
       // Animated turning page sheet
       if (bestiaryFlipProgress > 0.01 && bestiaryFlipProgress < 0.99 && smoothOpen > 0.7) {
         flipPagePivot.visible = true;
         const ft = bestiaryFlipProgress;
         const fSmooth = ft * ft * (3 - 2 * ft);
-        const startA = bestiaryFlipDirection >= 0 ? -0.075 : -Math.PI * 0.955;
-        const endA = bestiaryFlipDirection >= 0 ? -Math.PI * 0.955 : -0.075;
+        const startA = bestiaryFlipDirection >= 0 ? -0.04 : -Math.PI * 0.975;
+        const endA = bestiaryFlipDirection >= 0 ? -Math.PI * 0.975 : -0.04;
         flipPagePivot.rotation.y = THREE.MathUtils.lerp(startA, endA, fSmooth);
         flipPagePivot.rotation.z = Math.sin(fSmooth * Math.PI) * 0.08 * bestiaryFlipDirection;
       } else {
         flipPagePivot.visible = false;
       }
+    } else {
+      lastBestiaryOpenT = 0;
     }
 
     if (showBox) {
@@ -1316,6 +1376,7 @@ export function createViewmodelRig(): ViewmodelRig {
     setPolaroidCapturedImage,
     refreshBestiarySpread,
     raycastBestiaryClick,
+    getBestiaryOpenPageBounds,
     update,
     dispose: () => {
       rigDisposed = true;

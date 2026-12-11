@@ -9,6 +9,7 @@ import type { AabbCollider, DeliveryOrder } from './types';
 export { TOWN_A, TOWN_B, TOWN_C };
 export const WORLD_RADIUS = 560;
 export const PLAYER_RADIUS = 0.45;
+export const PLAYER_COLLISION_HEIGHT = 1.72;
 export const PLAYER_EYE_HEIGHT = 1.68;
 export const WALK_SPEED = 5.4;
 export const EXHAUSTED_WALK_SPEED = 3.5;
@@ -143,38 +144,60 @@ function addModularTownBlockColliders(
   }
 }
 
+export const CABIN_DOOR_HINGE_X = -0.75;
+export const CABIN_DOOR_HINGE_Z = 3.45;
+export const CABIN_DOOR_HALF_WIDTH = 0.76;
+export const CABIN_DOOR_HALF_THICKNESS = 0.14;
+export const CABIN_DOOR_MAX_OPEN_ANGLE = 1.62;
+
 export function createStaticColliders(): AabbCollider[] {
-  // Cabin is 7m wide (-3.5..3.5), 7m deep (-3.5..3.5), with an open 2.8m wide front doorway at +Z (-1.4..1.4)
+  // Cabin is 7m wide (-3.5..3.5), 7m deep (-3.5..3.5), with hinged door opening x in [-0.80, +0.80]
   const colliders: AabbCollider[] = [
-    // Cabin back wall
-    { minX: -3.7, maxX: 3.7, minZ: -3.7, maxZ: -3.2, maxY: 4.0 },
-    // Cabin left wall
-    { minX: -3.7, maxX: -3.2, minZ: -3.7, maxZ: 3.7, maxY: 4.0 },
-    // Cabin right wall
-    { minX: 3.2, maxX: 3.7, minZ: -3.7, maxZ: 3.7, maxY: 4.0 },
-    // Cabin front-left wall (leaves doorway open from x=-1.4 to x=+1.4)
-    { minX: -3.7, maxX: -1.35, minZ: 3.2, maxZ: 3.7, maxY: 4.0 },
-    // Cabin front-right wall
-    { minX: 1.35, maxX: 3.7, minZ: 3.2, maxZ: 3.7, maxY: 4.0 },
-    // Cabin doorway side-frame trims (leave clear 1.60m hinged door opening x in [-0.80, +0.80])
-    { minX: -1.38, maxX: -0.8, minZ: 3.24, maxZ: 3.66, maxY: 4.0 },
-    { minX: 0.8, maxX: 1.38, minZ: 3.24, maxZ: 3.66, maxY: 4.0 },
+    // Reinforced Cabin outer walls (0.62m thick, 6.5m tall, prioritized after interior props)
+    // Back wall
+    { minX: -3.82, maxX: 3.82, minZ: -3.82, maxZ: -3.2, maxY: 6.5, isWall: true },
+    // Left (West) wall (behind bed, bookshelves, photo gallery board)
+    { minX: -3.82, maxX: -3.2, minZ: -3.82, maxZ: 3.82, maxY: 6.5, isWall: true },
+    // Right (East) wall
+    { minX: 3.2, maxX: 3.82, minZ: -3.82, maxZ: 3.82, maxY: 6.5, isWall: true },
+    // Front-left wall + doorway trim (solid up to x = -0.80)
+    { minX: -3.82, maxX: -0.8, minZ: 3.2, maxZ: 3.82, maxY: 6.5, isWall: true },
+    // Front-right wall + doorway trim (solid from x = +0.80)
+    { minX: 0.8, maxX: 3.82, minZ: 3.2, maxZ: 3.82, maxY: 6.5, isWall: true },
+    // Doorway lintel / header above the door opening (blocks jumping through upper doorway)
+    { minX: -0.85, maxX: 0.85, minZ: 3.2, maxZ: 3.82, minY: 2.65, maxY: 6.5, isWall: true },
     // Interior workbench (left-back)
-    { minX: -3.1, maxX: -1.5, minZ: -2.9, maxZ: -1.7, maxY: 1.2 },
-    // Interior potion shelf (left wall between cauldron and bed)
-    { minX: -3.25, maxX: -2.6, minZ: -1.35, maxZ: 0.05, maxY: 2.25 },
+    { minX: -3.5, maxX: -1.5, minZ: -3.5, maxZ: -1.7, maxY: 1.2 },
+    // Interior potion shelf (left wall between cauldron and bookcase)
+    { minX: -3.55, maxX: -2.6, minZ: -1.35, maxZ: 0.05, maxY: 2.25 },
     // Interior oil tank (right-back)
-    { minX: 1.7, maxX: 3.1, minZ: -2.9, maxZ: -1.7, maxY: 1.4 },
-    // Interior bed (left-front corner, headboard flush against the front wall)
-    { minX: -3.1, maxX: -1.7, minZ: 1.18, maxZ: 3.2, maxY: 0.8 },
+    { minX: 1.7, maxX: 3.5, minZ: -3.5, maxZ: -1.7, maxY: 1.4 },
+    // Interior bed (left-front corner; flush into wall corner so side collision only pushes inward, walkable top mattress at y=0.75)
+    {
+      minX: -3.65,
+      maxX: -1.75,
+      minZ: 1.2,
+      maxZ: 3.65,
+      maxY: 0.68,
+      walkableTopY: 0.75,
+    },
+    // Photo Gallery Board mounted above the bed on the West wall (solid physical frame + ledge)
+    {
+      minX: -3.55,
+      maxX: -3.02,
+      minZ: 0.94,
+      maxZ: 3.18,
+      minY: 1.58,
+      maxY: 3.16,
+    },
     // Interior packing station workbench (right-front corner)
-    { minX: 1.75, maxX: 3.15, minZ: 0.4, maxZ: 2.2, maxY: 1.25 },
+    { minX: 1.75, maxX: 3.5, minZ: 0.4, maxZ: 2.2, maxY: 1.25 },
     // Interior study desk & chair (east window nook)
-    { minX: 2.26, maxX: 3.18, minZ: -1.28, maxZ: -0.02, maxY: 1.18 },
+    { minX: 2.26, maxX: 3.5, minZ: -1.28, maxZ: -0.02, maxY: 1.18 },
     // Relocated low bookcase (west wall gap between potion shelf and bed)
-    { minX: -3.25, maxX: -2.74, minZ: 0.08, maxZ: 1.12, maxY: 1.2 },
+    { minX: -3.55, maxX: -2.74, minZ: 0.08, maxZ: 1.12, maxY: 1.2 },
     // Interior coat & hat rack beside the front doorway (right side)
-    { minX: 1.54, maxX: 2.04, minZ: 2.76, maxZ: 3.22, maxY: 1.85 },
+    { minX: 1.54, maxX: 2.04, minZ: 2.76, maxZ: 3.5, maxY: 1.85 },
   ];
 
   addModularTownBlockColliders(colliders, TOWN_A.x, TOWN_A.z);
@@ -185,17 +208,127 @@ export function createStaticColliders(): AabbCollider[] {
 }
 
 export function createCabinDoorCollider(): AabbCollider {
-  return {
-    minX: -0.85,
-    maxX: 0.85,
-    minZ: 3.26,
-    maxZ: 3.64,
+  const collider: AabbCollider = {
+    minX: -0.8,
+    maxX: 0.8,
+    minZ: 3.31,
+    maxZ: 3.59,
     maxY: 4.0,
   };
+  syncCabinDoorCollider(collider, 0);
+  return collider;
 }
 
 export function syncCabinDoorCollider(collider: AabbCollider, openProgress: number): void {
-  collider.maxY = openProgress >= 0.65 ? -10 : 4.0;
+  const t = Number.isFinite(openProgress) ? Math.max(0, Math.min(1, openProgress)) : 0;
+  const angleY = -t * CABIN_DOOR_MAX_OPEN_ANGLE;
+  const cosY = Math.cos(angleY);
+  const sinY = Math.sin(angleY);
+
+  // Hinge sits at (-0.75, 3.45); leaf extends along local +X by 2 * CABIN_DOOR_HALF_WIDTH
+  const centerX = CABIN_DOOR_HINGE_X + CABIN_DOOR_HALF_WIDTH * cosY;
+  const centerZ = CABIN_DOOR_HINGE_Z - CABIN_DOOR_HALF_WIDTH * sinY;
+
+  collider.obb = {
+    centerX,
+    centerZ,
+    halfW: CABIN_DOOR_HALF_WIDTH,
+    halfD: CABIN_DOOR_HALF_THICKNESS,
+    angleY,
+  };
+
+  const extX = Math.abs(CABIN_DOOR_HALF_WIDTH * cosY) + Math.abs(CABIN_DOOR_HALF_THICKNESS * sinY);
+  const extZ = Math.abs(CABIN_DOOR_HALF_WIDTH * sinY) + Math.abs(CABIN_DOOR_HALF_THICKNESS * cosY);
+  collider.minX = centerX - extX;
+  collider.maxX = centerX + extX;
+  collider.minZ = centerZ - extZ;
+  collider.maxZ = centerZ + extZ;
+  collider.maxY = 4.0;
+}
+
+function resolveCircleAgainstCollider(
+  outX: number,
+  outZ: number,
+  y: number,
+  radius: number,
+  box: AabbCollider
+): { x: number; z: number } {
+  if (y >= box.maxY) return { x: outX, z: outZ };
+  if (box.minY !== undefined && y + PLAYER_COLLISION_HEIGHT <= box.minY) {
+    return { x: outX, z: outZ };
+  }
+
+  if (box.obb) {
+    const { centerX, centerZ, halfW, halfD, angleY } = box.obb;
+    const cosY = Math.cos(angleY);
+    const sinY = Math.sin(angleY);
+    const dxW = outX - centerX;
+    const dzW = outZ - centerZ;
+    // Transform into local door coordinates
+    const localX = dxW * cosY - dzW * sinY;
+    const localZ = dxW * sinY + dzW * cosY;
+
+    const clampedX = Math.max(-halfW, Math.min(localX, halfW));
+    const clampedZ = Math.max(-halfD, Math.min(localZ, halfD));
+    const penX = localX - clampedX;
+    const penZ = localZ - clampedZ;
+    const distSq = penX * penX + penZ * penZ;
+
+    if (distSq < radius * radius) {
+      let pushLocalX = 0;
+      let pushLocalZ = 0;
+      const dist = Math.sqrt(distSq);
+      if (dist > 0.0001) {
+        const push = radius - dist;
+        pushLocalX = (penX / dist) * push;
+        pushLocalZ = (penZ / dist) * push;
+      } else {
+        const leftPen = Math.abs(localX + halfW);
+        const rightPen = Math.abs(halfW - localX);
+        const backPen = Math.abs(localZ + halfD);
+        const frontPen = Math.abs(halfD - localZ);
+        const minPen = Math.min(leftPen, rightPen, backPen, frontPen);
+        if (minPen === leftPen) pushLocalX = -halfW - radius - localX;
+        else if (minPen === rightPen) pushLocalX = halfW + radius - localX;
+        else if (minPen === backPen) pushLocalZ = -halfD - radius - localZ;
+        else pushLocalZ = halfD + radius - localZ;
+      }
+      return {
+        x: outX + pushLocalX * cosY + pushLocalZ * sinY,
+        z: outZ - pushLocalX * sinY + pushLocalZ * cosY,
+      };
+    }
+    return { x: outX, z: outZ };
+  }
+
+  const closestX = Math.max(box.minX, Math.min(outX, box.maxX));
+  const closestZ = Math.max(box.minZ, Math.min(outZ, box.maxZ));
+  const dx = outX - closestX;
+  const dz = outZ - closestZ;
+  const distSq = dx * dx + dz * dz;
+
+  if (distSq < radius * radius) {
+    const dist = Math.sqrt(distSq);
+    if (dist > 0.0001) {
+      const push = radius - dist;
+      return {
+        x: outX + (dx / dist) * push,
+        z: outZ + (dz / dist) * push,
+      };
+    }
+    // Inside AABB: push out along nearest edge
+    const leftPen = Math.abs(outX - box.minX);
+    const rightPen = Math.abs(box.maxX - outX);
+    const topPen = Math.abs(outZ - box.minZ);
+    const botPen = Math.abs(box.maxZ - outZ);
+    const minPen = Math.min(leftPen, rightPen, topPen, botPen);
+    if (minPen === leftPen) return { x: box.minX - radius, z: outZ };
+    if (minPen === rightPen) return { x: box.maxX + radius, z: outZ };
+    if (minPen === topPen) return { x: outX, z: box.minZ - radius };
+    return { x: outX, z: box.maxZ + radius };
+  }
+
+  return { x: outX, z: outZ };
 }
 
 export function resolveHorizontalCollision(
@@ -208,32 +341,19 @@ export function resolveHorizontalCollision(
   let outX = x;
   let outZ = z;
 
-  for (const box of colliders) {
-    if (y >= box.maxY) continue;
-    const closestX = Math.max(box.minX, Math.min(outX, box.maxX));
-    const closestZ = Math.max(box.minZ, Math.min(outZ, box.maxZ));
-    const dx = outX - closestX;
-    const dz = outZ - closestZ;
-    const distSq = dx * dx + dz * dz;
-
-    if (distSq < radius * radius) {
-      const dist = Math.sqrt(distSq);
-      if (dist > 0.0001) {
-        const push = radius - dist;
-        outX += (dx / dist) * push;
-        outZ += (dz / dist) * push;
-      } else {
-        // Inside AABB: push out along nearest edge
-        const leftPen = Math.abs(outX - box.minX);
-        const rightPen = Math.abs(box.maxX - outX);
-        const topPen = Math.abs(outZ - box.minZ);
-        const botPen = Math.abs(box.maxZ - outZ);
-        const minPen = Math.min(leftPen, rightPen, topPen, botPen);
-        if (minPen === leftPen) outX = box.minX - radius;
-        else if (minPen === rightPen) outX = box.maxX + radius;
-        else if (minPen === topPen) outZ = box.minZ - radius;
-        else outZ = box.maxZ + radius;
-      }
+  // Multi-pass solver resolving interior props first and structural walls last so props never push player through walls
+  for (let pass = 0; pass < 4; pass++) {
+    for (const box of colliders) {
+      if (box.isWall) continue;
+      const res = resolveCircleAgainstCollider(outX, outZ, y, radius, box);
+      outX = res.x;
+      outZ = res.z;
+    }
+    for (const box of colliders) {
+      if (!box.isWall) continue;
+      const res = resolveCircleAgainstCollider(outX, outZ, y, radius, box);
+      outX = res.x;
+      outZ = res.z;
     }
   }
 
@@ -247,6 +367,43 @@ export function resolveHorizontalCollision(
   }
 
   return { x: outX, z: outZ };
+}
+
+export function cabinCeilingMaxYAt(x: number, z: number): number {
+  if (Math.abs(x) < 3.45 && Math.abs(z) < 3.45) {
+    const roofInnerY = 5.35 - Math.abs(x) * 0.56;
+    return Math.max(1.4, roofInnerY - PLAYER_COLLISION_HEIGHT);
+  }
+  return Infinity;
+}
+
+export function walkableSurfaceHeightAt(
+  x: number,
+  y: number,
+  z: number,
+  prevY: number,
+  colliders: AabbCollider[]
+): number {
+  let surfaceY = floorHeightAt(x, z);
+  const footMargin = 0.16;
+
+  for (const box of colliders) {
+    if (box.walkableTopY === undefined) continue;
+    if (
+      x >= box.minX - footMargin &&
+      x <= box.maxX + footMargin &&
+      z >= box.minZ - footMargin &&
+      z <= box.maxZ + footMargin
+    ) {
+      if (prevY >= box.walkableTopY - 0.14 || y >= box.walkableTopY - 0.1) {
+        if (box.walkableTopY > surfaceY) {
+          surfaceY = box.walkableTopY;
+        }
+      }
+    }
+  }
+
+  return surfaceY;
 }
 
 export function sanitizeMountedTakeoffState(
@@ -508,25 +665,38 @@ export function stepPlayerMovement(
   body.vy -= GRAVITY * clampedDt;
 
   const prevGrounded = body.grounded;
-  const nextX = body.x + body.vx * clampedDt;
-  const nextZ = body.z + body.vz * clampedDt;
-  const resolved = resolveHorizontalCollision(nextX, body.y, nextZ, PLAYER_RADIUS, colliders);
-  body.x = resolved.x;
-  body.z = resolved.z;
-
-  const floorY = floorHeightAt(body.x, body.z);
-  body.y += body.vy * clampedDt;
+  const moveDist = Math.hypot(body.vx * clampedDt, body.vz * clampedDt);
+  const subSteps = Math.max(1, Math.ceil(moveDist / 0.12));
+  const subDt = clampedDt / subSteps;
 
   let landed = false;
-  if (body.y <= floorY) {
-    body.y = floorY;
-    if (!prevGrounded && body.vy < -3.0) {
-      landed = true;
+  for (let s = 0; s < subSteps; s++) {
+    const prevY = body.y;
+    const nextX = body.x + body.vx * subDt;
+    const nextZ = body.z + body.vz * subDt;
+    const resolved = resolveHorizontalCollision(nextX, body.y, nextZ, PLAYER_RADIUS, colliders);
+    body.x = resolved.x;
+    body.z = resolved.z;
+
+    let nextY = body.y + body.vy * subDt;
+    const ceilingY = cabinCeilingMaxYAt(body.x, body.z);
+    if (nextY > ceilingY) {
+      nextY = ceilingY;
+      if (body.vy > 0) body.vy = 0;
     }
-    body.vy = 0;
-    body.grounded = true;
-  } else {
-    body.grounded = false;
+
+    const surfaceY = walkableSurfaceHeightAt(body.x, nextY, body.z, prevY, colliders);
+    if (nextY <= surfaceY) {
+      body.y = surfaceY;
+      if (!prevGrounded && body.vy < -3.0) {
+        landed = true;
+      }
+      body.vy = 0;
+      body.grounded = true;
+    } else {
+      body.y = nextY;
+      body.grounded = false;
+    }
   }
 
   if (body.grounded) {
